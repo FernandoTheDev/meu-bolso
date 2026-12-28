@@ -812,18 +812,53 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * v18: dinheiro nunca trunca nem quebra — 1 linha, sem reticências, e a
-     * fonte encolhe (autosize, Android 8+) até caber na largura da coluna.
+     * Dinheiro nunca trunca nem quebra: 1 linha, sem reticências, e a fonte
+     * encolhe até caber na largura real da view. O autosize do Android não
+     * encolheu no aparelho (projeção de milhões cortava o "R"), então a
+     * medida é manual: mede o texto no tamanho máximo e escala a fonte.
+     * Reage a mudança de texto (saldo animado, refresh) e de largura.
      */
-    TextView fitMoney(TextView t, float maxSp) {
+    TextView fitMoney(final TextView t, final float maxSp) {
         t.setSingleLine(true);
         t.setEllipsize(null);
-        if (Build.VERSION.SDK_INT >= 26) {
-            t.setAutoSizeTextTypeUniformWithConfiguration(10,
-                    Math.max(11, (int) Math.ceil(maxSp)), 1,
-                    android.util.TypedValue.COMPLEX_UNIT_SP);
+        if (t.getTag() == null) {
+            t.setTag(Float.valueOf(maxSp));
+            t.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence c, int a, int b, int n) { }
+                public void onTextChanged(CharSequence c, int a, int b, int n) { }
+                public void afterTextChanged(Editable e) { shrinkToFit(t); }
+            });
+            t.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                public void onLayoutChange(View v, int l, int tp, int r, int b,
+                                           int ol, int ot, int orr, int ob) {
+                    if (r - l != orr - ol) shrinkToFit(t);
+                }
+            });
+        } else {
+            t.setTag(Float.valueOf(maxSp));
         }
+        t.post(new Runnable() { public void run() { shrinkToFit(t); } });
         return t;
+    }
+
+    void shrinkToFit(TextView t) {
+        Object tag = t.getTag();
+        if (!(tag instanceof Float)) return;
+        float maxSp = (Float) tag;
+        int avail = t.getWidth() - t.getPaddingLeft() - t.getPaddingRight();
+        CharSequence text = t.getText();
+        if (avail <= 0 || text == null || text.length() == 0) return;
+        float scaled = getResources().getDisplayMetrics().scaledDensity;
+        Paint paint = new Paint(t.getPaint());
+        paint.setTextSize(maxSp * scaled);
+        float measured = paint.measureText(text.toString());
+        float size = maxSp;
+        if (measured > avail) {
+            size = Math.max(9f, maxSp * avail / measured * 0.99f);
+        }
+        if (Math.abs(t.getTextSize() / scaled - size) > 0.1f) {
+            t.setTextSize(size);
+        }
     }
 
     /** v18: fração de barra — 0% é vazio de verdade, 100% cheio sem passar;
@@ -2288,8 +2323,9 @@ public class MainActivity extends Activity {
         balTop.addView(eye);
         bal.addView(balTop);
         addSpace(bal, 10);
-        homeBalValue = num(tvW(hideBalance ? "R$ ••••••" : money(0), 40, Color.WHITE, 800));
-        bal.addView(homeBalValue);
+        homeBalValue = fitMoney(num(tvW(hideBalance ? "R$ ••••••" : money(0), 40, Color.WHITE, 800)), 40);
+        bal.addView(homeBalValue, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         if (!hideBalance) {
             animateMoney(homeBalValue, 0, balance());
             lastBalanceShown = balance();
@@ -2439,13 +2475,13 @@ public class MainActivity extends Activity {
                 mid.setPadding(dp(12), 0, dp(8), 0);
                 mid.addView(oneLine(tvW(pr.name, 15.5f, INK, 600)));
                 addSpace(mid, 2);
-                mid.addView(oneLine(tvW("gastou no mês", 12.5f, MUTED, 500)));
+                mid.addView(fitMoney(tvW("gastou no mês", 12.5f, MUTED, 500), 12.5f));
                 r.addView(mid, weightLp());
                 r.setLayoutParams(rowLp());
                 // v16: saiu/entrou empilhados à direita com largura explícita —
                 // "entrou R$ 3.900,00" não trunca mais ("R$ 3.90..." na v15)
                 LinearLayout vals = col();
-                vals.setLayoutParams(lp(dp(152), ViewGroup.LayoutParams.WRAP_CONTENT));
+                vals.setLayoutParams(lp(dp(148), ViewGroup.LayoutParams.WRAP_CONTENT));
                 TextView outV = fitMoney(num(tvW(signedMoney(monthOutOf(pr.id), false), 15.5f,
                         signedColor(monthOutOf(pr.id), false), 700)), 15.5f);
                 outV.setGravity(Gravity.END);
@@ -3006,7 +3042,7 @@ public class MainActivity extends Activity {
         cur.setLayoutParams(cp);
         cur.addView(eyebrow("Saldo atual no app", Color.rgb(170, 205, 195)));
         addSpace(cur, 6);
-        cur.addView(num(tvW(money(balance()), 31, Color.WHITE, 800)));
+        cur.addView(fitMoney(num(tvW(money(balance()), 31, Color.WHITE, 800)), 31));
         c.addView(cur);
 
         c.addView(eyebrow("Quanto você tem hoje (R$)", MUTED));
@@ -3559,8 +3595,8 @@ public class MainActivity extends Activity {
 
         statsDynamic.addView(eyebrow("Sobrou em " + rangeLabel, MUTED));
         addSpace(statsDynamic, 8);
-        TextView left = num(tvW(money(leftVal), 42,
-                leftVal < 0 ? RED : (leftVal == 0 ? INK : PRIMARY), 800));
+        TextView left = fitMoney(num(tvW(money(leftVal), 42,
+                leftVal < 0 ? RED : (leftVal == 0 ? INK : PRIMARY), 800)), 42);
         statsDynamic.addView(left);
         if (lastStatsShown != leftVal) {
             long from = lastStatsShown == Long.MIN_VALUE ? 0 : lastStatsShown;
@@ -3758,7 +3794,7 @@ public class MainActivity extends Activity {
                         12.5f, MUTED, 500), 12.5f));
                 r.addView(mid, weightLp());
                 LinearLayout vals = col();
-                vals.setLayoutParams(lp(dp(152), ViewGroup.LayoutParams.WRAP_CONTENT));
+                vals.setLayoutParams(lp(dp(148), ViewGroup.LayoutParams.WRAP_CONTENT));
                 TextView outV = fitMoney(num(tvW(signedMoney(sumFiltered(false, rangeFrom, rangeTo, null, pr.id), false), 15.5f,
                         signedColor(sumFiltered(false, rangeFrom, rangeTo, null, pr.id), false), 700)), 15.5f);
                 outV.setGravity(Gravity.END);
@@ -3987,7 +4023,7 @@ public class MainActivity extends Activity {
         LinearLayout c = col();
         c.addView(eyebrow("Total em " + rangeLabel, MUTED));
         addSpace(c, 8);
-        c.addView(num(tvW(money(total), 40, PRIMARY, 800)));
+        c.addView(fitMoney(num(tvW(money(total), 40, PRIMARY, 800)), 40));
         addSpace(c, 6);
         c.addView(tvW(pct + "% de todos os gastos do período", 14, MUTED, 500));
         addSpace(c, 26);
@@ -4083,8 +4119,8 @@ public class MainActivity extends Activity {
         LinearLayout c = col();
         c.addView(eyebrow("Sobrou no mês", MUTED));
         addSpace(c, 8);
-        c.addView(num(tvW(money(in - out), 40,
-                in - out < 0 ? RED : (in - out == 0 ? INK : PRIMARY), 800)));
+        c.addView(fitMoney(num(tvW(money(in - out), 40,
+                in - out < 0 ? RED : (in - out == 0 ? INK : PRIMARY), 800)), 40));
         addSpace(c, 26);
         c.addView(divider());
         c.addView(statLineSigned("Entradas", in, true));
@@ -4270,7 +4306,7 @@ public class MainActivity extends Activity {
         LinearLayout c = col();
         c.addView(eyebrow("Média por " + WEEKDAY_SHORT[idx] + " (90 dias)", MUTED));
         addSpace(c, 8);
-        c.addView(num(tvW(money(weekdayAvg(st, idx)), 40, PRIMARY, 800)));
+        c.addView(fitMoney(num(tvW(money(weekdayAvg(st, idx)), 40, PRIMARY, 800)), 40));
         addSpace(c, 26);
         c.addView(divider());
         c.addView(statLine("Total no período", money(st[0][idx]), INK));
@@ -4633,6 +4669,12 @@ public class MainActivity extends Activity {
     // v15: oferta feita pelo assistente aguardando confirmação ("Quer que eu
     // monte um plano...?" -> "Sim" executa o plano, nunca encerra genérico)
     String pendingOffer = null;
+    // 1.0.1: contexto comparativo (família/direção/métrica da última
+    // pergunta) para continuações como "e quem gastou menos?" e
+    // "e o contrário?" responderem o que foi perguntado.
+    String lastCompFamily = null;
+    int lastCompDir = ComparativeBrain.NONE;
+    boolean lastCompIncome = false;
 
     AssistantBrain brain() {
         if (brain == null) {
@@ -6047,6 +6089,403 @@ public class MainActivity extends Activity {
         return monthSummaryAnswer();
     }
 
+
+    List<String> profileNames() {
+        List<String> names = new ArrayList<String>();
+        for (Profile pr : profiles) names.add(pr.name);
+        return names;
+    }
+
+    long[] profileSpent() {
+        long[] v = new long[profiles.size()];
+        for (int i = 0; i < profiles.size(); i++) v[i] = monthOutOf(profiles.get(i).id);
+        return v;
+    }
+
+    long[] profileBrought() {
+        long[] v = new long[profiles.size()];
+        for (int i = 0; i < profiles.size(); i++) v[i] = monthInOf(profiles.get(i).id);
+        return v;
+    }
+
+    /**
+     * Perguntas de motivo (1.0.2): "pq Fernando gastou mais?" pede a
+     * causa nos lançamentos, não confirmação. Roda antes do comparativo
+     * para motivo nunca virar "isso, foi X". Retorna null se não for
+     * pergunta de motivo sobre os dados.
+     */
+    String whyAnswer(String norm) {
+        if (!ComparativeBrain.isWhy(norm)) return null;
+        int dir = ComparativeBrain.direction(norm, lastCompDir);
+
+        // caixinha longe da meta
+        if (norm.contains("caixinha") || norm.contains("meta")
+                || norm.contains("objetivo")) {
+            Box citedBox = null;
+            for (Box bx : boxes) {
+                if (norm.contains(AssistantBrain.normalize(bx.name))) citedBox = bx;
+            }
+            if (citedBox == null && !boxes.isEmpty()) {
+                // a mais longe da meta, em %
+                long worst = Long.MAX_VALUE;
+                for (Box bx : boxes) {
+                    long pct = bx.target > 0 ? boxSaved(bx) * 100 / bx.target : 0;
+                    if (pct < worst) { worst = pct; citedBox = bx; }
+                }
+            }
+            if (citedBox != null) {
+                int deposits = 0;
+                long lastDep = 0;
+                long lastTs = 0;
+                for (Tx t : txs) {
+                    if ("box".equals(t.kind) && citedBox.id.equals(t.refId)
+                            && !t.income) {
+                        deposits++;
+                        if (t.ts >= lastTs) { lastTs = t.ts; lastDep = t.cents; }
+                    }
+                }
+                int monthsLeft = 0;
+                if (citedBox.deadlineTs > System.currentTimeMillis()) {
+                    monthsLeft = (int) Math.max(1, Math.round(
+                            (citedBox.deadlineTs - System.currentTimeMillis())
+                                    / (30.0 * 24 * 3600 * 1000)));
+                }
+                lastIntent = "caixinha_status";
+                return ComparativeBrain.whyBox(citedBox.name, boxSaved(citedBox),
+                        citedBox.target, deposits, lastDep, monthsLeft);
+            }
+        }
+
+        // saldo caiu
+        if (norm.contains("saldo")) {
+            List<ComparativeBrain.Item> cats = new ArrayList<ComparativeBrain.Item>();
+            for (Map.Entry<String, Long> en : monthOutByCat().entrySet()) {
+                cats.add(new ComparativeBrain.Item(en.getKey(), en.getValue()));
+            }
+            lastIntent = "saldo";
+            return ComparativeBrain.whyBalance(balance(), monthIn(), monthOut(),
+                    pendingFixedTotal(), cats);
+        }
+
+        // categoria que pesa (nome citado ou "categoria")
+        String citedCat = null;
+        for (String cat : monthOutByCat().keySet()) {
+            if (norm.contains(AssistantBrain.normalize(cat))) citedCat = cat;
+        }
+        if (citedCat != null || (norm.contains("categoria")
+                && (norm.contains("pesa") || norm.contains("pesando")
+                || norm.contains("caro") || norm.contains("gast")))) {
+            if (citedCat == null && !monthOutByCat().isEmpty()) {
+                citedCat = monthOutByCat().keySet().iterator().next();
+            }
+            if (citedCat != null) {
+                long total = 0;
+                int count = 0;
+                Tx biggest = null;
+                Map<String, Long> byPerson = new HashMap<String, Long>();
+                for (Tx t : txs) {
+                    if (!t.income && sameMonth(t.ts) && countable(t)
+                            && citedCat.equals(t.cat)) {
+                        total += t.cents;
+                        count++;
+                        if (biggest == null || t.cents > biggest.cents) biggest = t;
+                        Long v = byPerson.get(t.profileName);
+                        byPerson.put(t.profileName, (v == null ? 0 : v) + t.cents);
+                    }
+                }
+                String topPerson = null;
+                long topCents = 0;
+                for (Map.Entry<String, Long> en : byPerson.entrySet()) {
+                    if (en.getValue() > topCents) {
+                        topCents = en.getValue();
+                        topPerson = en.getKey();
+                    }
+                }
+                lastIntent = "comparar_categorias";
+                return ComparativeBrain.whyCategory(citedCat, total, monthOut(),
+                        count, biggest == null ? null : biggest.desc,
+                        biggest == null ? 0 : biggest.cents, topPerson, topCents);
+            }
+        }
+
+        // pessoa: citada, ou extremo na direção, ou quem está usando
+        Profile citedProfile = null;
+        for (Profile pr : profiles) {
+            if (norm.contains(AssistantBrain.normalize(pr.name))) citedProfile = pr;
+        }
+        boolean personWhy = citedProfile != null || norm.contains("quem")
+                || norm.contains("gast") || norm.contains("tanto");
+        if (personWhy && !norm.contains("mes")) {
+            Profile subject = citedProfile;
+            if (subject == null && profiles.size() >= 2
+                    && dir != ComparativeBrain.NONE) {
+                long[] spent = profileSpent();
+                List<ComparativeBrain.Item> items =
+                        new ArrayList<ComparativeBrain.Item>();
+                for (int i = 0; i < profiles.size(); i++) {
+                    items.add(new ComparativeBrain.Item(profiles.get(i).name, spent[i]));
+                }
+                subject = profiles.get(ComparativeBrain.extremeIndex(items, dir));
+            }
+            if (subject == null) subject = activeProfile();
+            // premissa errada: citou quem não é o extremo pedido
+            if (citedProfile != null && dir != ComparativeBrain.NONE
+                    && profiles.size() >= 2) {
+                long[] spent = profileSpent();
+                List<ComparativeBrain.Item> items =
+                        new ArrayList<ComparativeBrain.Item>();
+                for (int i = 0; i < profiles.size(); i++) {
+                    items.add(new ComparativeBrain.Item(profiles.get(i).name, spent[i]));
+                }
+                int win = ComparativeBrain.extremeIndex(items, dir);
+                if (!profiles.get(win).id.equals(citedProfile.id)
+                        && spent[win] != monthOutOf(citedProfile.id)) {
+                    subject = profiles.get(win);
+                    String prefix = "Na verdade quem gastou "
+                            + (dir == ComparativeBrain.LESS ? "menos" : "mais")
+                            + " foi " + subject.name + ", não "
+                            + citedProfile.name + " (" + money(monthOutOf(citedProfile.id))
+                            + "). ";
+                    return prefix + whyPersonText(subject, dir);
+                }
+            }
+            lastIntent = "comparar_pessoas";
+            if (dir != ComparativeBrain.NONE) {
+                lastCompFamily = "pessoa";
+                lastCompDir = dir;
+                lastCompIncome = false;
+            }
+            return whyPersonText(subject, dir);
+        }
+
+        // mês caro / gastou tanto no mês
+        if (norm.contains("mes") || norm.contains("tanto")
+                || norm.contains("caro")) {
+            Calendar prev = Calendar.getInstance();
+            prev.add(Calendar.MONTH, -1);
+            long prevOut = 0;
+            for (Tx t : txs) {
+                if (t.income || !countable(t)) continue;
+                Calendar c = Calendar.getInstance();
+                c.setTimeInMillis(t.ts);
+                if (c.get(Calendar.YEAR) == prev.get(Calendar.YEAR)
+                        && c.get(Calendar.MONTH) == prev.get(Calendar.MONTH)) {
+                    prevOut += t.cents;
+                }
+            }
+            Tx biggest = null;
+            for (Tx t : txs) {
+                if (!t.income && sameMonth(t.ts) && countable(t)
+                        && (biggest == null || t.cents > biggest.cents)) {
+                    biggest = t;
+                }
+            }
+            List<ComparativeBrain.Item> cats = new ArrayList<ComparativeBrain.Item>();
+            for (Map.Entry<String, Long> en : monthOutByCat().entrySet()) {
+                cats.add(new ComparativeBrain.Item(en.getKey(), en.getValue()));
+            }
+            lastIntent = "mes_mais_caro";
+            return ComparativeBrain.whyMonth(monthOut(), prevOut, cats,
+                    biggest == null ? null : biggest.desc,
+                    biggest == null ? 0 : biggest.cents);
+        }
+        return null;
+    }
+
+    /** Monta os dados da pessoa e compõe a explicação do motivo. */
+    String whyPersonText(Profile subject, int dir) {
+        Map<String, Long> byCat = new HashMap<String, Long>();
+        Tx biggest = null;
+        int count = 0;
+        java.util.Set<String> days = new java.util.HashSet<String>();
+        for (Tx t : txs) {
+            if (!t.income && sameMonth(t.ts) && countable(t)
+                    && subject.id.equals(t.profileId)) {
+                Long v = byCat.get(t.cat);
+                byCat.put(t.cat, (v == null ? 0 : v) + t.cents);
+                count++;
+                Calendar c = Calendar.getInstance();
+                c.setTimeInMillis(t.ts);
+                days.add(c.get(Calendar.YEAR) + "-" + c.get(Calendar.DAY_OF_YEAR));
+                if (biggest == null || t.cents > biggest.cents) biggest = t;
+            }
+        }
+        List<ComparativeBrain.Item> cats = new ArrayList<ComparativeBrain.Item>();
+        for (Map.Entry<String, Long> en : byCat.entrySet()) {
+            cats.add(new ComparativeBrain.Item(en.getKey(), en.getValue()));
+        }
+        cats = ComparativeBrain.sorted(cats, ComparativeBrain.MORE);
+        String otherName = null;
+        long otherSpent = 0;
+        for (Profile pr : profiles) {
+            if (!pr.id.equals(subject.id)
+                    && (otherName == null || monthOutOf(pr.id) > otherSpent)) {
+                otherName = pr.name;
+                otherSpent = monthOutOf(pr.id);
+            }
+        }
+        return ComparativeBrain.whyPerson(subject.name, monthOutOf(subject.id),
+                cats, biggest == null ? null : biggest.desc,
+                biggest == null ? 0 : biggest.cents, count, days.size(),
+                otherName, otherSpent, dir);
+    }
+
+    /**
+     * Comparativos com direção e contexto (1.0.1). Retorna null quando a
+     * pergunta não é comparativa, deixando o fluxo normal seguir.
+     */
+    String comparativeAnswer(String q, String norm) {
+        int dir = ComparativeBrain.direction(norm, lastCompDir);
+        boolean opposite = norm.contains("contrario") || norm.contains("oposto")
+                || norm.contains("inverso") || norm.contains("outro lado");
+        boolean pronoun = norm.equals("e ela") || norm.equals("e ele")
+                || norm.equals("e a outra") || norm.equals("e o outro");
+        boolean continuation = opposite || pronoun
+                || norm.startsWith("e quem") || norm.startsWith("e qual");
+
+        // ---- pessoas: quem gastou/trouxe mais ou menos ----
+        boolean personMetric = norm.contains("gast") || norm.contains("trouxe")
+                || norm.contains("entr") || norm.contains("receb") || norm.contains("ganh");
+        boolean personAsk = dir != ComparativeBrain.NONE && personMetric
+                && (norm.contains("quem") || norm.contains("qual de")
+                || norm.contains("qual dos") || continuation);
+        String cited = null;
+        for (Profile pr : profiles) {
+            if (norm.contains(AssistantBrain.normalize(pr.name))) cited = pr.name;
+        }
+        boolean personConfirm = dir != ComparativeBrain.NONE && personMetric
+                && cited != null && !norm.contains("quem");
+        if ((personAsk || personConfirm || (pronoun && "pessoa".equals(lastCompFamily)))
+                && profiles.size() >= 2) {
+            boolean income = (norm.contains("trouxe") || norm.contains("entr")
+                    || norm.contains("receb") || norm.contains("ganh"))
+                    && !norm.contains("gast");
+            if (continuation && !norm.contains("gast") && !norm.contains("trouxe")
+                    && !norm.contains("entr")) income = lastCompIncome;
+            int useDir = dir == ComparativeBrain.NONE
+                    ? (lastCompDir == ComparativeBrain.MORE
+                    ? ComparativeBrain.LESS : ComparativeBrain.MORE) : dir;
+            String ans;
+            if (personConfirm) {
+                ans = ComparativeBrain.confirmPerson(profileNames(), profileSpent(),
+                        profileBrought(), income, useDir, norm);
+            } else if (pronoun) {
+                // "e ela?" depois de "quem gastou mais?": responde a outra
+                // pessoa pelo nome, com o valor e a posição dela.
+                List<ComparativeBrain.Item> items = new ArrayList<ComparativeBrain.Item>();
+                long[] vals = income ? profileBrought() : profileSpent();
+                for (int i = 0; i < profiles.size(); i++) {
+                    items.add(new ComparativeBrain.Item(profiles.get(i).name, vals[i]));
+                }
+                int prevWin = ComparativeBrain.extremeIndex(items, lastCompDir);
+                String other = null;
+                for (int i = 0; i < profiles.size(); i++) {
+                    if (i != prevWin) { other = profiles.get(i).name; break; }
+                }
+                ans = other == null ? null : ComparativeBrain.confirmPerson(
+                        profileNames(), profileSpent(), profileBrought(), income,
+                        useDir, AssistantBrain.normalize(other));
+            } else {
+                ans = ComparativeBrain.personAnswer(profileNames(), profileSpent(),
+                        profileBrought(), income, useDir);
+            }
+            if (ans != null) {
+                lastCompFamily = "pessoa";
+                lastCompDir = useDir;
+                lastCompIncome = income;
+                lastIntent = "comparar_pessoas";
+                return ans;
+            }
+        }
+
+        // ---- categoria que mais/menos pesa ----
+        boolean categoryAsk = dir != ComparativeBrain.NONE
+                && (norm.contains("categoria") || norm.contains("onde")
+                || norm.contains("em que") || norm.contains("o que"))
+                && (norm.contains("pesa") || norm.contains("pesando")
+                || norm.contains("gast") || norm.contains("dinheiro"))
+                && !norm.contains("quem") && !norm.contains("dia")
+                && !norm.contains("semana") && !norm.contains("mes ");
+        if (categoryAsk || (opposite && "categoria".equals(lastCompFamily))) {
+            Map<String, Long> byCat = monthOutByCat();
+            if (!byCat.isEmpty()) {
+                List<ComparativeBrain.Item> items = new ArrayList<ComparativeBrain.Item>();
+                for (Map.Entry<String, Long> en : byCat.entrySet()) {
+                    items.add(new ComparativeBrain.Item(en.getKey(), en.getValue()));
+                }
+                int useDir = dir == ComparativeBrain.NONE ? ComparativeBrain.MORE : dir;
+                lastCompFamily = "categoria";
+                lastCompDir = useDir;
+                lastIntent = "comparar_categorias";
+                return ComparativeBrain.rankingAnswer("Categoria", items, useDir, false,
+                        "A categoria que mais pesa neste mês",
+                        "A categoria que menos pesa neste mês");
+            }
+        }
+
+        // ---- dia da semana mais/menos caro ----
+        if (dir != ComparativeBrain.NONE && (norm.contains("dia") || norm.contains("semana"))
+                && (norm.contains("gast") || norm.contains("caro") || norm.contains("barato")
+                || norm.contains("economico") || norm.contains("leve"))) {
+            lastCompFamily = "dia";
+            lastCompDir = dir;
+            lastIntent = "dia_semana";
+            return weekdayAnswer(dir);
+        }
+        if (opposite && "dia".equals(lastCompFamily)) {
+            lastCompDir = dir;
+            return weekdayAnswer(dir);
+        }
+
+        // ---- mês mais/menos caro (ou que mais/menos sobrou) ----
+        if (dir != ComparativeBrain.NONE && norm.contains("mes")
+                && (norm.contains("caro") || norm.contains("barato")
+                || norm.contains("gast") || norm.contains("sobr"))) {
+            lastCompFamily = "mes";
+            lastCompDir = dir;
+            lastIntent = "mes_mais_caro";
+            return monthRecordAnswer(dir, norm.contains("sobr"));
+        }
+        if (opposite && "mes".equals(lastCompFamily)) {
+            lastCompDir = dir;
+            return monthRecordAnswer(dir, false);
+        }
+
+        // ---- caixinha mais perto/longe da meta ----
+        if (norm.contains("caixinha")
+                && (norm.contains("perto") || norm.contains("longe")
+                || norm.contains("distante") || norm.contains("meta")
+                || norm.contains("objetivo")) && dir != ComparativeBrain.NONE
+                && boxes.size() >= 2) {
+            List<ComparativeBrain.Item> items = new ArrayList<ComparativeBrain.Item>();
+            for (Box bx : boxes) {
+                long pct = bx.target > 0 ? Math.min(100, boxSaved(bx) * 100 / bx.target) : 0;
+                items.add(new ComparativeBrain.Item(bx.name, pct));
+            }
+            lastCompFamily = "caixinha";
+            lastCompDir = dir;
+            lastIntent = "caixinha_status";
+            return ComparativeBrain.rankingAnswer("Caixinha", items, dir, true,
+                    "A caixinha mais perto da meta", "A caixinha mais longe da meta");
+        }
+
+        // ---- conta com maior/menor saldo ----
+        if (norm.contains("conta") && norm.contains("saldo")
+                && dir != ComparativeBrain.NONE
+                && features().accounts.size() >= 2) {
+            List<ComparativeBrain.Item> items = new ArrayList<ComparativeBrain.Item>();
+            for (BolsoFeatures.Account ac : features().accounts) {
+                items.add(new ComparativeBrain.Item(ac.name, features().accountBalance(ac.id)));
+            }
+            lastCompFamily = "conta";
+            lastCompDir = dir;
+            lastIntent = "contas_saldo";
+            return ComparativeBrain.rankingAnswer("Conta", items, dir, false,
+                    "A conta com maior saldo", "A conta com menor saldo");
+        }
+        return null;
+    }
+
     String assistantAnswer(String q) {
         String norm = AssistantBrain.normalize(q);
         // v15: confirmação de oferta pendente executa a ação oferecida
@@ -6122,6 +6561,26 @@ public class MainActivity extends Activity {
             lastAssistantAnswer = ans;
             return ans;
         }
+        // 1.0.2: pergunta de motivo ("pq X gastou mais?") responde a
+        // causa nos lançamentos, nunca confirmação — antes do
+        // comparativo, que via nome + direção e confirmava.
+        String why = whyAnswer(norm);
+        if (why != null) {
+            pendingOffer = detectOffer(why);
+            lastQuestion = q;
+            lastAssistantAnswer = why;
+            return why;
+        }
+        // 1.0.1: comparativos com direção (mais/menos), confirmação com
+        // entidade e continuações — antes do classificador, que não
+        // distingue "menos" de "mais" e repetia o template.
+        String comparative = comparativeAnswer(q, norm);
+        if (comparative != null) {
+            pendingOffer = detectOffer(comparative);
+            lastQuestion = q;
+            lastAssistantAnswer = comparative;
+            return comparative;
+        }
         // raciocínio composto com ferramentas internas
         String compound = compoundAnswer(q, norm);
         if (compound != null) {
@@ -6196,12 +6655,12 @@ public class MainActivity extends Activity {
         }
         // enriquecimento generativo seguro (só linguagem, sem fato novo)
         answer = enrichGenerative(answer, q);
-        // anti-repetição: mesma resposta para pergunta diferente ganha variação
+        // anti-repetição: mesma resposta para pergunta diferente não sai
+        // igual — recompõe com foco no número, sem fingir que conferiu.
         if (answer != null && answer.equals(lastAssistantAnswer)
                 && lastQuestion != null && !q.equals(lastQuestion)) {
-            answer = pick("Recalculando aqui: ", "Olhando de novo os números: ",
-                    "Conferi outra vez: ") + answer
-                    + " Se era outra coisa que você quis dizer, me fala de outro jeito que eu ajusto.";
+            answer = "É o mesmo número da pergunta anterior, " + firstName() + ": "
+                    + Character.toLowerCase(answer.charAt(0)) + answer.substring(1);
         }
         pendingOffer = detectOffer(answer);
         lastQuestion = q;
@@ -6565,8 +7024,8 @@ public class MainActivity extends Activity {
         }
 
         // ---------- análises de tempo ----------
-        if ("dia_semana".equals(intent)) return weekdayAnswer();
-        if ("mes_mais_caro".equals(intent)) return monthRecordAnswer();
+        if ("dia_semana".equals(intent)) return weekdayAnswer(ComparativeBrain.direction(norm, lastCompDir));
+        if ("mes_mais_caro".equals(intent)) return monthRecordAnswer(ComparativeBrain.direction(norm, lastCompDir), norm.contains("sobr"));
         if ("dias_sem_gastar".equals(intent)) return noSpendAnswer();
         if ("melhor_dia_compras".equals(intent)) return bestShoppingAnswer();
         if ("semana_gasto".equals(intent)) return weekOfMonthAnswer();
@@ -6650,18 +7109,16 @@ public class MainActivity extends Activity {
         }
         if ("comparar_pessoas".equals(intent)) {
             if (profiles.size() < 2) return "Por enquanto só há um perfil na casa. Adicione outra pessoa na aba Perfil para comparar.";
-            StringBuilder sb = new StringBuilder();
-            Profile top = null;
-            long topVal = -1;
-            for (Profile pr : profiles) {
-                long v = monthOutOf(pr.id);
-                if (v > topVal) { topVal = v; top = pr; }
-                if (sb.length() > 0) sb.append(" ");
-                sb.append(pr.name).append(" gastou ").append(money(v))
-                        .append(" e trouxe ").append(money(monthInOf(pr.id))).append(" de entradas.");
-            }
-            if (top != null && topVal > 0) sb.append(" Quem mais gastou foi ").append(top.name).append(".");
-            return sb.toString();
+            int dir = ComparativeBrain.direction(norm, lastCompDir);
+            if (dir == ComparativeBrain.NONE) dir = ComparativeBrain.MORE;
+            boolean income = (norm.contains("trouxe") || norm.contains("entr")
+                    || norm.contains("receb") || norm.contains("ganh"))
+                    && !norm.contains("gast");
+            lastCompFamily = "pessoa";
+            lastCompDir = dir;
+            lastCompIncome = income;
+            return ComparativeBrain.personAnswer(profileNames(), profileSpent(),
+                    profileBrought(), income, dir);
         }
         if ("comparar_categorias".equals(intent)) {
             if (e.categories.size() < 2) {
@@ -7062,16 +7519,33 @@ public class MainActivity extends Activity {
     }
 
     String weekdayAnswer() {
+        return weekdayAnswer(ComparativeBrain.NONE);
+    }
+
+    String weekdayAnswer(int dir) {
         long since = System.currentTimeMillis() - 90L * 24 * 3600 * 1000;
         long[][] st = weekdayStats(null, since);
         long total = 0;
         for (long v : st[0]) total += v;
         if (total == 0) return "Ainda não há gastos lançados nos últimos 90 dias pra eu ver o padrão por dia da semana. Lança uns gastos que eu descubro seu dia mais caro.";
-        int maxI = 0, minI = 0;
-        for (int i = 1; i < 7; i++) {
-            if (weekdayAvg(st, i) > weekdayAvg(st, maxI)) maxI = i;
-            if (weekdayAvg(st, i) < weekdayAvg(st, minI)) minI = i;
+        List<ComparativeBrain.Item> items = new ArrayList<ComparativeBrain.Item>();
+        for (int i = 0; i < 7; i++) {
+            items.add(new ComparativeBrain.Item(WEEKDAY_NAMES[i], weekdayAvg(st, i)));
         }
+        if (dir == ComparativeBrain.LESS) {
+            return "Nos últimos 90 dias, " + ComparativeBrain.rankingAnswer(
+                    "Dia da semana", items, dir, false,
+                    "seu dia mais caro", "seu dia mais econômico")
+                    + " (média por dia).";
+        }
+        if (dir == ComparativeBrain.MORE) {
+            return "Nos últimos 90 dias, " + ComparativeBrain.rankingAnswer(
+                    "Dia da semana", items, dir, false,
+                    "seu dia mais caro", "seu dia mais econômico")
+                    + " (média por dia).";
+        }
+        int maxI = ComparativeBrain.extremeIndex(items, ComparativeBrain.MORE);
+        int minI = ComparativeBrain.extremeIndex(items, ComparativeBrain.LESS);
         return "Nos últimos 90 dias, seu dia mais caro é " + WEEKDAY_NAMES[maxI]
                 + ": média de " + money(weekdayAvg(st, maxI)) + " por " + WEEKDAY_SHORT[maxI]
                 + " (" + money(st[0][maxI]) + " no total). O mais econômico é "
@@ -7101,8 +7575,24 @@ public class MainActivity extends Activity {
     }
 
     String monthRecordAnswer() {
+        return monthRecordAnswer(ComparativeBrain.NONE, false);
+    }
+
+    String monthRecordAnswer(int dir, boolean leftover) {
         java.util.TreeMap<Integer, long[]> hist = monthHistory();
         if (hist.isEmpty()) return "Ainda não há lançamentos pra comparar meses. Conforme você lança, eu guardo o histórico e te conto qual foi o mês mais caro.";
+        List<ComparativeBrain.Item> items = new ArrayList<ComparativeBrain.Item>();
+        for (Map.Entry<Integer, long[]> e : hist.entrySet()) {
+            long v = leftover ? e.getValue()[0] - e.getValue()[1] : e.getValue()[1];
+            items.add(new ComparativeBrain.Item(monthLabelOfKey(e.getKey()), v));
+        }
+        if (dir != ComparativeBrain.NONE) {
+            String ans = ComparativeBrain.rankingAnswer("Mês", items, dir, false,
+                    leftover ? "o mês em que mais sobrou" : "seu mês mais caro",
+                    leftover ? "o mês em que menos sobrou" : "seu mês menos caro");
+            if (hist.size() == 1) ans += " Por enquanto só tenho esse mês de histórico.";
+            return ans;
+        }
         int worstKey = -1, bestKey = -1;
         long worst = -1, bestLeft = Long.MIN_VALUE;
         for (Map.Entry<Integer, long[]> e : hist.entrySet()) {
@@ -8060,7 +8550,11 @@ public class MainActivity extends Activity {
         aboutMid.setPadding(dp(12), 0, dp(8), 0);
         aboutMid.addView(wordmark(18, INK));
         addSpace(aboutMid, 2);
-        aboutMid.addView(tvW("Meu Bolso • versão 13.0", 12.5f, MUTED, 500));
+        String versionName = "1.0.0";
+        try {
+            versionName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) { }
+        aboutMid.addView(tvW("Meu Bolso • versão " + versionName, 12.5f, MUTED, 500));
         aboutRow.addView(aboutMid, weightLp());
         aboutCard.addView(aboutRow);
         View div2 = divider();
@@ -8427,7 +8921,7 @@ public class MainActivity extends Activity {
         hero.setPadding(dp(22), dp(20), dp(22), dp(20));
         hero.addView(eyebrow("Total fixo do mês", Color.rgb(170, 205, 195)));
         addSpace(hero, 6);
-        hero.addView(num(tvW(money(total), 34, Color.WHITE, 800)));
+        hero.addView(fitMoney(num(tvW(money(total), 34, Color.WHITE, 800)), 34));
         addSpace(hero, 6);
         String nextTxt;
         List<FixedCost> pend = pendingFixedThisMonth();
@@ -8671,7 +9165,7 @@ public class MainActivity extends Activity {
         mid.setPadding(dp(13), 0, dp(10), 0);
         mid.addView(oneLine(tvW(b.name, 15.5f, INK, 600)));
         addSpace(mid, 3);
-        mid.addView(oneLine(num(tvW(moneyCompact(saved) + " de " + moneyCompact(b.target) + " • " + pct + "%", 12.5f, MUTED, 500))));
+        mid.addView(fitMoney(num(tvW(moneyCompact(saved) + " de " + moneyCompact(b.target) + " • " + pct + "%", 12.5f, MUTED, 500)), 12.5f));
         r.addView(mid, weightLp());
         r.addView(icon(R.drawable.ic_chevron_right, 20, MUTED));
         block.addView(r);
@@ -8703,7 +9197,7 @@ public class MainActivity extends Activity {
         hero.setPadding(dp(22), dp(20), dp(22), dp(20));
         hero.addView(eyebrow("Guardado nas caixinhas", Color.rgb(170, 205, 195)));
         addSpace(hero, 6);
-        hero.addView(num(tvW(money(totalSaved), 34, Color.WHITE, 800)));
+        hero.addView(fitMoney(num(tvW(money(totalSaved), 34, Color.WHITE, 800)), 34));
         addSpace(hero, 6);
         TextView nt = tvW(boxes.isEmpty()
                 ? "Guarde de pouquinho para uma viagem, um presente, o que for."
