@@ -1,0 +1,27 @@
+{
+  "rows_in_files": {
+    "gigaverbo0": 411992,
+    "gigaverbo2": 411992,
+    "aira": 50000,
+    "wikichat": 27984,
+    "orca": 64081,
+    "wikipedia": 185375
+  },
+  "conversations_kept": 306222,
+  "conversation_tokens_words": 30103532,
+  "conversations_per_source": {
+    "Polygl0t/gigaverbo-v2-sft (general)": 220000,
+    "nicholasKluge/instruct-aira-dataset-v3 (portuguese)": 45000,
+    "Antonio23AI/Wiki-Chat-PT": 19548,
+    "rhaymison/orca-math-portuguese-64k": 21674
+  },
+  "conversations_finance_keyword": 49341,
+  "texts_kept": 67276,
+  "text_tokens_words": 2950202,
+  "texts_per_source": {
+    "wikimedia/wikipedia (20231101.pt)": 67276
+  },
+  "total_items": 373498,
+  "total_tokens_words": 33053734,
+  "seconds": 228.3
+}
