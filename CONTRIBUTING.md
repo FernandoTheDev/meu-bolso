@@ -70,6 +70,28 @@ Fonte, modelo e ícones do launcher ficam codificados em
 `./tools/encode-assets.sh` e inclua os arquivos atualizados no mesmo
 commit da mudança.
 
+## Versionamento
+
+A versão do app segue SemVer, no formato `X.Y.Z`:
+
+- `X` (MAJOR) sobe em mudança incompatível ou mudança grande de
+  produto, daquelas que mudam o que o app é.
+- `Y` (MINOR) sobe quando entra recurso novo compatível com o que já
+  existia.
+- `Z` (PATCH) sobe em correção de bug e ajuste fino, sem recurso novo.
+
+O `versionName` no manifest é essa versão. O `versionCode` do
+Android é outra coisa: um número inteiro que sobe de 1 em 1 a cada
+APK entregue, sem exceção, porque é ele que o aparelho usa para saber
+que a atualização é mais nova.
+
+Cada release aceita na `master` ganha uma tag no GitHub no formato
+`vX.Y.Z`, apontando para o commit do merge.
+
+A linha antiga de versões (até a 18.0) foi o desenvolvimento inicial.
+A próxima entrega vira a base `1.0.0` e daí em diante vale a regra
+acima.
+
 ## Branches e merge
 
 A `master` é a branch estável: é o que está valendo. Ninguém faz push

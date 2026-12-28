@@ -28,8 +28,13 @@ a lista de commits conta como o projeto é montado.
 
 Depois disso, cada atualização entra com o prefixo certo (`feat:`,
 `fix:`, `refactor:`, `docs:`, `chore:`, `test:`), um assunto por
-commit, como está no `CONTRIBUTING.md`. Versão nova do app sobe o
-`versionCode`/`versionName` no manifest no mesmo commit da mudança.
+commit, como está no `CONTRIBUTING.md`. A versão do app é SemVer
+(`X.Y.Z`): MAJOR para mudança incompatível ou grande de produto,
+MINOR para recurso novo compatível, PATCH para correção. O
+`versionCode` sobe de 1 em 1 a cada APK entregue, e cada release
+aceita na `master` ganha tag `vX.Y.Z`. A versão 18.0 do
+desenvolvimento inicial vira a base `1.0.0` na próxima entrega.
+Detalhe no `CONTRIBUTING.md`.
 
 ## Branches no envio inicial
 
