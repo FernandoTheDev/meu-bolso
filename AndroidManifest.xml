@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="br.com.fernandothedev.exemplo"
+    android:versionCode="18"
+    android:versionName="18.0">
+
+    <!-- Só para os lembretes do assistente, pedidos com consentimento no app -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Só para desbloquear o app com biometria, se o usuário ativar o PIN (permissão normal, sem prompt) -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
+    <uses-sdk
+        android:minSdkVersion="24"
+        android:targetSdkVersion="34" />
+
+    <application
+        android:label="Meu Bolso"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:allowBackup="true"
+        android:theme="@style/Theme.Bolso">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <receiver
+            android:name=".CheckinReceiver"
+            android:exported="false" />
+    </application>
+</manifest>
