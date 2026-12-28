@@ -72,15 +72,16 @@ commit da mudança.
 
 ## Branches e merge
 
-A `main` é a branch estável: é o que está valendo. Ninguém faz push
+A `master` é a branch estável: é o que está valendo. Ninguém faz push
 direto nela.
 
-O trabalho entra por branch separada e pull request:
+A `dev` é a branch de integração, onde o trabalho se junta antes de
+virar versão. Cada assunto nasce em branch própria e entra na `dev`:
 
-- `dev` para o trabalho em andamento do projeto
 - `feat/nome-curto` para recurso novo
 - `fix/nome-curto` para correção
 
-Terminou, abre o pull request para a `main`. Quem revisa e aceita o
-merge é o mantenedor do projeto. Se ele pedir ajuste, o ajuste vai na
-mesma branch, e o merge só acontece depois do aceite.
+Quando a `dev` está pronta, abre o pull request da `dev` para a
+`master`. Quem revisa e aceita o merge é o mantenedor do projeto. Se
+ele pedir ajuste, o ajuste vai na branch do assunto (ou na `dev`, se
+for ajuste de integração), e o merge só acontece depois do aceite.

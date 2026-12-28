@@ -33,8 +33,9 @@ commit, como está no `CONTRIBUTING.md`. Versão nova do app sobe o
 
 ## Branches no envio inicial
 
-A `main` não recebe push direto, nem no começo. O envio inicial sobe
-na branch `dev`, com os commits na ordem acima, e abre um pull request
-da `dev` para a `main`. O Fernando revisa e aceita o merge. Depois
-disso vale o fluxo normal: `feat/...` e `fix/...` com pull request
-para a `main`, merge só com o aceite dele.
+A `master` é a branch estável e não recebe push direto, nem no
+começo. O envio inicial sobe na branch `dev`, com os commits na ordem
+acima, e abre um pull request da `dev` para a `master`. O Fernando
+revisa e aceita o merge. Depois disso vale o fluxo normal: cada
+assunto nasce em `feat/...` ou `fix/...`, entra na `dev`, e da `dev`
+sai o pull request para a `master`, merge só com o aceite dele.
