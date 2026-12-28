@@ -1,0 +1,39 @@
+# Build e cache local (toolchain baixada pelo setup fica aqui)
+build/
+.cache/
+*.apk
+*.aab
+*.dex
+*.class
+
+# Assinatura e segredos: nunca versionar
+*.keystore
+*.jks
+*.pem
+*.key
+.env
+
+# Assets binários decodificados no build.
+# As cópias versionadas ficam em assets-encoded/ (base64 + hash).
+assets/fonts/*.ttf
+assets/model/*.bin
+res/mipmap-*/**/*.png
+
+# Dados brutos de treino e caches: grandes e regeráveis pelos scripts
+# em training/ (fontes e licenças em training/data/SOURCES.md)
+training/data/*.jsonl
+training/data/*.bin
+training/data/*.log
+training/data/*.tsv
+training/stress_cases.tsv
+__pycache__/
+*.pyc
+
+# Registro local de sincronização do conector GitHub
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
+
+# Sistema e editor
+.DS_Store
+.idea/
+*.iml

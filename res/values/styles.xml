@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tema bolso.: fundo da janela petróleo, combinando com a splash.
+         Em runtime, applyThemeMode() troca o fundo da janela/decorView
+         para a cor exata do tema ativo (claro/escuro/sistema), então
+         nenhum resize (teclado, troca de tema) revela área de outra cor. -->
+    <style name="Theme.Bolso" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B3D3A</item>
+        <item name="android:statusBarColor">#0B3D3A</item>
+        <item name="android:navigationBarColor">#0B3D3A</item>
+        <item name="android:colorAccent">#B7F04A</item>
+        <item name="android:textColorPrimary">#141414</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
