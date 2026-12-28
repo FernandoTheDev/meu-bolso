@@ -70,17 +70,40 @@ Fonte, modelo e ícones do launcher ficam codificados em
 `./tools/encode-assets.sh` e inclua os arquivos atualizados no mesmo
 commit da mudança.
 
+## Versionamento
+
+A versão do app segue SemVer, no formato `X.Y.Z`:
+
+- `X` (MAJOR) sobe em mudança incompatível ou mudança grande de
+  produto, daquelas que mudam o que o app é.
+- `Y` (MINOR) sobe quando entra recurso novo compatível com o que já
+  existia.
+- `Z` (PATCH) sobe em correção de bug e ajuste fino, sem recurso novo.
+
+O `versionName` no manifest é essa versão. O `versionCode` do
+Android é outra coisa: um número inteiro que sobe de 1 em 1 a cada
+APK entregue, sem exceção, porque é ele que o aparelho usa para saber
+que a atualização é mais nova.
+
+Cada release aceita na `master` ganha uma tag no GitHub no formato
+`vX.Y.Z`, apontando para o commit do merge.
+
+A linha antiga de versões (até a 18.0) foi o desenvolvimento inicial.
+A próxima entrega vira a base `1.0.0` e daí em diante vale a regra
+acima.
+
 ## Branches e merge
 
-A `main` é a branch estável: é o que está valendo. Ninguém faz push
+A `master` é a branch estável: é o que está valendo. Ninguém faz push
 direto nela.
 
-O trabalho entra por branch separada e pull request:
+A `dev` é a branch de integração, onde o trabalho se junta antes de
+virar versão. Cada assunto nasce em branch própria e entra na `dev`:
 
-- `dev` para o trabalho em andamento do projeto
 - `feat/nome-curto` para recurso novo
 - `fix/nome-curto` para correção
 
-Terminou, abre o pull request para a `main`. Quem revisa e aceita o
-merge é o mantenedor do projeto. Se ele pedir ajuste, o ajuste vai na
-mesma branch, e o merge só acontece depois do aceite.
+Quando a `dev` está pronta, abre o pull request da `dev` para a
+`master`. Quem revisa e aceita o merge é o mantenedor do projeto. Se
+ele pedir ajuste, o ajuste vai na branch do assunto (ou na `dev`, se
+for ajuste de integração), e o merge só acontece depois do aceite.
