@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.0.1 (versionCode 20) — 2026-12-28
+- Assistente comparativo com direção de verdade: "quem gastou menos?"
+  responde quem gastou menos (antes repetia o template de "quem gastou
+  mais" com um prefixo). Vale para gasto e entrada por pessoa, com
+  diferença entre os extremos e leitura curta focada na pergunta.
+- Confirmação com entidade: "Então a Rayssa gastou menos?" confirma
+  ("Isso, foi a Rayssa: R$ 0,00 contra R$ 1.166,98...") ou corrige com
+  o dado certo, sem repetir o relatório inteiro.
+- Continuações entendem o contexto: "e quem gastou menos?",
+  "e o contrário?" e "e ela?" usam a família/direção da pergunta
+  anterior.
+- Mesmo padrão auditado e corrigido nas outras famílias: categoria
+  que mais/menos pesa, dia mais/menos caro, mês mais/menos caro (e que
+  mais/menos sobrou), caixinha mais perto/longe da meta e conta com
+  maior/menor saldo.
+- Anti-repetição sem fingimento: respostas consecutivas a perguntas
+  diferentes não saem iguais; saiu o "Conferi outra vez: ..." seguido
+  do mesmo texto.
+- Núcleo comparativo puro em ComparativeBrain.java, testável fora do
+  Android. Regressão nova ComparativeHarness 26/26 (fluxo exato dos
+  prints, com palavrão, continuação e confirmação certa/errada);
+  OfferHarness 23/23. Sem retreino; números sempre dos lançamentos.
+
+## 1.0.0 (versionCode 19) — 2026-12-28
+- Estreia do versionamento semântico (SemVer): a antiga 18.0 vira a
+  base 1.0.0. Daqui em diante, recurso novo sobe o MINOR (1.1.0),
+  correção sobe o PATCH (1.0.1) e mudança grande/incompatível sobe o
+  MAJOR (2.0.0). O versionCode do Android continua subindo de 1 em 1.
+- Valores grandes não quebram nem cortam: saldo atual cabe numa linha
+  só com a fonte encolhendo (testado mentalmente até bilhões), e o
+  encolhimento do fitMoney virou medida manual do texto — o autosize
+  do Android não encolhia no aparelho e a projeção de milhões cortava
+  o "R" do valor. Vale para saldo, entradas/gastos do mês, card por
+  pessoa, extrato, estatísticas, contas, cartões, orçamentos,
+  caixinhas e heróis de valor.
+- Projeção legível com milhões: mês curto ("jan/27"), subtítulo curto
+  ("sem parcelas" / "parcelas R$ ...") e coluna de valor mais larga.
+- "gastou no mês" no card por pessoa não trunca mais.
+- Sobre o app mostra a versão real do pacote em vez de texto fixo.
+
 ## v18.0 (versionCode 18) — 2026-12-28
 - Zero neutro em todo o app (helpers signedMoney/signedColor): valor
   zero aparece "R$ 0,00" na cor de texto normal, sem sinal +/− e sem
