@@ -1,0 +1,842 @@
+package br.com.fernandothedev.exemplo;
+
+import static br.com.fernandothedev.exemplo.MainActivity.GREEN;
+import static br.com.fernandothedev.exemplo.MainActivity.MUTED;
+import static br.com.fernandothedev.exemplo.MainActivity.PRIMARY;
+import static br.com.fernandothedev.exemplo.MainActivity.RED;
+
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.text.InputType;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.security.KeyStore;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+/**
+ * Open Finance pessoal via Pluggy Passport (uso do casal, sem servidor).
+ *
+ * Cada perfil cola as próprias credenciais do Passport. O Client Secret
+ * fica criptografado com chave do Android Keystore, nunca em texto puro,
+ * nunca no backup, no CSV ou em registro. A sincronização só lê: contas
+ * e transações viram lançamentos locais e o app segue funcionando
+ * offline com o que já sincronizou.
+ *
+ * A lógica de leitura/sinal/dedupe mora em PluggyImport, testável fora
+ * do aparelho. Aqui ficam tela, HTTP e a aplicação nos dados do Bolso.
+ */
+public class OpenFinance {
+
+    static final String PREF_CONFIG = "openfinance_config";
+    static final String PREF_TOMBSTONES = "openfinance_tombstones";
+    static final String SECRET_PREFIX = "openfinance_secret_";
+    static final String KEY_ALIAS_PREFIX = "meu_bolso_openfinance_";
+    static final Locale PT = new Locale("pt", "BR");
+
+    final MainActivity a;
+    final BolsoFeatures f;
+    LinearLayout panelBody;
+    final Map<String, TextView> statusViews = new HashMap<String, TextView>();
+    String syncingProfileId = null;
+
+    public OpenFinance(MainActivity activity, BolsoFeatures features) {
+        this.a = activity;
+        this.f = features;
+    }
+
+    SharedPreferences prefs() { return a.prefs; }
+
+    // ---------- configuração por perfil ----------
+
+    static class Config {
+        String clientId = "";
+        List<String> itemIds = new ArrayList<String>();
+        long lastSync = 0;
+        String lastStatus = "";
+        boolean hasSecret = false;
+
+        boolean ready() {
+            return !clientId.isEmpty() && hasSecret && !itemIds.isEmpty();
+        }
+    }
+
+    Config configFor(String profileId) {
+        Config cfg = new Config();
+        try {
+            JSONObject root = new JSONObject(prefs().getString(PREF_CONFIG, "{}"));
+            JSONObject o = root.optJSONObject(profileId);
+            if (o != null) {
+                cfg.clientId = o.optString("clientId", "");
+                cfg.lastSync = o.optLong("lastSync", 0);
+                cfg.lastStatus = o.optString("lastStatus", "");
+                JSONArray items = o.optJSONArray("itemIds");
+                if (items != null) {
+                    for (int i = 0; i < items.length(); i++) {
+                        String id = items.optString(i, "").trim();
+                        if (!id.isEmpty()) cfg.itemIds.add(id);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        cfg.hasSecret = prefs().contains(SECRET_PREFIX + profileId);
+        return cfg;
+    }
+
+    void saveConfig(String profileId, Config cfg) {
+        try {
+            JSONObject root = new JSONObject(prefs().getString(PREF_CONFIG, "{}"));
+            JSONObject o = new JSONObject();
+            o.put("clientId", cfg.clientId);
+            JSONArray items = new JSONArray();
+            for (String id : cfg.itemIds) items.put(id);
+            o.put("itemIds", items);
+            o.put("lastSync", cfg.lastSync);
+            o.put("lastStatus", cfg.lastStatus);
+            root.put(profileId, o);
+            prefs().edit().putString(PREF_CONFIG, root.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static boolean anyConfigured(SharedPreferences prefs) {
+        try {
+            JSONObject root = new JSONObject(prefs.getString(PREF_CONFIG, "{}"));
+            Iterator<String> keys = root.keys();
+            while (keys.hasNext()) {
+                String profileId = keys.next();
+                JSONObject o = root.optJSONObject(profileId);
+                if (o != null && !o.optString("clientId", "").isEmpty()
+                        && prefs.contains(SECRET_PREFIX + profileId)) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    // ---------- segredo no Android Keystore ----------
+
+    SecretKey secretKey(String profileId, boolean create) throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        String alias = KEY_ALIAS_PREFIX + profileId;
+        if (ks.containsAlias(alias)) {
+            return ((KeyStore.SecretKeyEntry) ks.getEntry(alias, null)).getSecretKey();
+        }
+        if (!create) return null;
+        KeyGenerator gen = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        gen.init(new KeyGenParameterSpec.Builder(alias,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        return gen.generateKey();
+    }
+
+    void storeSecret(String profileId, String secret) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey(profileId, true));
+        byte[] iv = cipher.getIV();
+        byte[] encrypted = cipher.doFinal(secret.getBytes(Charset.forName("UTF-8")));
+        byte[] packed = new byte[iv.length + encrypted.length];
+        System.arraycopy(iv, 0, packed, 0, iv.length);
+        System.arraycopy(encrypted, 0, packed, iv.length, encrypted.length);
+        prefs().edit().putString(SECRET_PREFIX + profileId,
+                Base64.encodeToString(packed, Base64.NO_WRAP)).apply();
+    }
+
+    String readSecret(String profileId) throws Exception {
+        String stored = prefs().getString(SECRET_PREFIX + profileId, null);
+        if (stored == null) return null;
+        SecretKey key = secretKey(profileId, false);
+        if (key == null) throw new Exception("chave ausente");
+        byte[] packed = Base64.decode(stored, Base64.NO_WRAP);
+        if (packed.length <= 12) throw new Exception("segredo inválido");
+        byte[] iv = new byte[12];
+        System.arraycopy(packed, 0, iv, 0, 12);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+        byte[] plain = cipher.doFinal(packed, 12, packed.length - 12);
+        return new String(plain, Charset.forName("UTF-8"));
+    }
+
+    void deleteSecret(String profileId) {
+        deleteSecret(prefs(), profileId);
+    }
+
+    static void deleteSecret(SharedPreferences prefs, String profileId) {
+        prefs.edit().remove(SECRET_PREFIX + profileId).apply();
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            String alias = KEY_ALIAS_PREFIX + profileId;
+            if (ks.containsAlias(alias)) ks.deleteEntry(alias);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Desconecta um perfil: apaga credenciais, mantém o que já importou. */
+    void disconnect(String profileId) {
+        clearProfile(prefs(), profileId);
+    }
+
+    public static void clearProfile(SharedPreferences prefs, String profileId) {
+        deleteSecret(prefs, profileId);
+        try {
+            JSONObject root = new JSONObject(prefs.getString(PREF_CONFIG, "{}"));
+            root.remove(profileId);
+            prefs.edit().putString(PREF_CONFIG, root.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Apagar todos os dados também apaga credenciais e exclusões lembradas. */
+    public static void clearAll(SharedPreferences prefs) {
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.remove(PREF_CONFIG).remove(PREF_TOMBSTONES);
+        for (String key : new ArrayList<String>(prefs.getAll().keySet())) {
+            if (key.startsWith(SECRET_PREFIX)) editor.remove(key);
+        }
+        editor.apply();
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            java.util.Enumeration<String> aliases = ks.aliases();
+            while (aliases.hasMoreElements()) {
+                String alias = aliases.nextElement();
+                if (alias.startsWith(KEY_ALIAS_PREFIX)) ks.deleteEntry(alias);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    // ---------- exclusões lembradas (tombstones) ----------
+
+    public static Set<String> tombstones(SharedPreferences prefs) {
+        Set<String> out = new HashSet<String>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString(PREF_TOMBSTONES, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String ref = arr.optString(i, "");
+                if (!ref.isEmpty()) out.add(ref);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static void saveTombstones(SharedPreferences prefs, Set<String> set) {
+        JSONArray arr = new JSONArray();
+        for (String ref : set) arr.put(ref);
+        prefs.edit().putString(PREF_TOMBSTONES, arr.toString()).apply();
+    }
+
+    public static void addTombstone(SharedPreferences prefs, String refId) {
+        if (refId == null || refId.isEmpty()) return;
+        Set<String> set = tombstones(prefs);
+        if (set.add(refId)) saveTombstones(prefs, set);
+    }
+
+    public static void removeTombstone(SharedPreferences prefs, String refId) {
+        if (refId == null || refId.isEmpty()) return;
+        Set<String> set = tombstones(prefs);
+        if (set.remove(refId)) saveTombstones(prefs, set);
+    }
+
+    /** Tombstones vão no backup (não são segredo); credenciais nunca vão. */
+    public static JSONArray tombstonesJson(SharedPreferences prefs) {
+        JSONArray arr = new JSONArray();
+        for (String ref : tombstones(prefs)) arr.put(ref);
+        return arr;
+    }
+
+    public static void mergeTombstones(SharedPreferences prefs, JSONArray arr) {
+        if (arr == null) return;
+        Set<String> set = tombstones(prefs);
+        boolean changed = false;
+        for (int i = 0; i < arr.length(); i++) {
+            String ref = arr.optString(i, "");
+            if (!ref.isEmpty() && set.add(ref)) changed = true;
+        }
+        if (changed) saveTombstones(prefs, set);
+    }
+
+    // ---------- tela ----------
+
+    public void openPanel() {
+        LinearLayout content = f.openPanel("Open Finance",
+                "Pluggy Passport pessoal, somente leitura. "
+                        + "Cada pessoa conecta os próprios bancos.");
+        panelBody = a.col();
+        content.addView(panelBody);
+        fillPanel();
+    }
+
+    void fillPanel() {
+        if (panelBody == null) return;
+        panelBody.removeAllViews();
+        statusViews.clear();
+
+        TextView intro = a.tvW("Uso pessoal, para você e quem usa o Bolso com você. "
+                + "Cada pessoa cria o próprio Pluggy Passport com o próprio CPF, "
+                + "conecta até 5 bancos e cola aqui as credenciais do perfil dela. "
+                + "O Bolso só lê saldo e extrato: não movimenta dinheiro. "
+                + "Depois de sincronizar, tudo fica neste aparelho e o app "
+                + "funciona offline; internet só na hora de sincronizar.",
+                13.5f, MUTED, 500);
+        intro.setLineSpacing(a.dp(3), 1f);
+        panelBody.addView(intro);
+        a.addSpace(panelBody, 14);
+
+        Button passport = a.bigButton("Abrir o Pluggy Passport", 1);
+        passport.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                try {
+                    a.startActivity(new Intent(Intent.ACTION_VIEW,
+                            Uri.parse(PluggyImport.PASSPORT_URL)));
+                } catch (Exception e) {
+                    a.snack("Não achei um navegador para abrir o Passport");
+                }
+            }
+        });
+        panelBody.addView(passport, a.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        a.addSpace(panelBody, 10);
+        TextView steps = a.tvW("No Passport: conecte o banco, abra Acesso via API, "
+                + "crie o acesso e copie Client ID, Client Secret e o itemId de "
+                + "cada banco. Cole nos campos do seu perfil aqui embaixo.",
+                13, MUTED, 500);
+        steps.setLineSpacing(a.dp(3), 1f);
+        panelBody.addView(steps);
+
+        for (MainActivity.Profile profile : a.profiles) {
+            a.addSpace(panelBody, 26);
+            panelBody.addView(profileCard(profile));
+        }
+
+        a.addSpace(panelBody, 22);
+        TextView note = a.tvW("O Client Secret fica criptografado neste aparelho "
+                + "e não entra em backup nem CSV. Conta vinculada é do banco: "
+                + "evite lançar na mão dentro dela, porque o saldo é conferido "
+                + "com o banco a cada sincronização. Se você já lançava esse "
+                + "dinheiro na conta Principal, o total pode contar duas vezes "
+                + "até ajustar os lançamentos manuais antigos.",
+                13, MUTED, 500);
+        note.setLineSpacing(a.dp(3), 1f);
+        panelBody.addView(note);
+        a.addSpace(panelBody, 8);
+    }
+
+    LinearLayout profileCard(final MainActivity.Profile profile) {
+        final Config cfg = configFor(profile.id);
+        LinearLayout wrap = a.col();
+        LinearLayout head = a.row();
+        head.addView(a.avatarView(profile, 40));
+        LinearLayout mid = a.col();
+        mid.setPadding(a.dp(12), 0, 0, 0);
+        mid.addView(a.tvW(profile.name, 17, MainActivity.INK, 800));
+        mid.addView(a.tvW(cfg.ready() ? "Passport configurado" : "Ainda não configurado",
+                12.5f, cfg.ready() ? GREEN : MUTED, 600));
+        head.addView(mid, a.weightLp());
+        wrap.addView(head);
+        a.addSpace(wrap, 12);
+
+        LinearLayout card = a.sectionCard();
+        card.setPadding(a.dp(16), a.dp(16), a.dp(16), a.dp(16));
+
+        f.fieldLabel(card, "Client ID");
+        final EditText clientIdField = f.textField(card, "Client ID do Passport");
+        clientIdField.setText(cfg.clientId);
+        clientIdField.setSingleLine(true);
+        a.addSpace(card, 14);
+
+        f.fieldLabel(card, "Client Secret");
+        final EditText secretField = f.textField(card, cfg.hasSecret
+                ? "Salvo neste aparelho — deixe vazio para manter"
+                : "Client Secret do Passport");
+        secretField.setSingleLine(true);
+        secretField.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        a.addSpace(card, 14);
+
+        f.fieldLabel(card, "ItemIds dos bancos, um por linha");
+        final EditText itemsField = f.textField(card, "itemId de cada banco conectado");
+        itemsField.setSingleLine(false);
+        itemsField.setMinLines(2);
+        itemsField.setGravity(Gravity.TOP | Gravity.START);
+        StringBuilder joined = new StringBuilder();
+        for (String id : cfg.itemIds) {
+            if (joined.length() > 0) joined.append('\n');
+            joined.append(id);
+        }
+        itemsField.setText(joined.toString());
+        a.addSpace(card, 16);
+
+        final TextView status = a.tvW(statusText(cfg), 13, MUTED, 500);
+        status.setLineSpacing(a.dp(3), 1f);
+        card.addView(status);
+        statusViews.put(profile.id, status);
+        a.addSpace(card, 16);
+
+        boolean syncing = profile.id.equals(syncingProfileId);
+        Button save = a.bigButton(syncing ? "Sincronizando..." : "Salvar e sincronizar", 0);
+        save.setEnabled(!syncing);
+        save.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (saveFromFields(profile, clientIdField, secretField, itemsField)) {
+                    startSync(profile);
+                }
+            }
+        });
+        card.addView(save, a.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button saveOnly = a.bigButton("Só salvar, sem sincronizar", 2);
+        saveOnly.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (saveFromFields(profile, clientIdField, secretField, itemsField)) {
+                    a.snack("Credenciais de " + profile.name + " salvas neste aparelho");
+                    fillPanel();
+                }
+            }
+        });
+        card.addView(saveOnly, a.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (cfg.ready() || cfg.hasSecret || !cfg.clientId.isEmpty()) {
+            Button disconnect = a.bigButton("Desconectar e apagar credenciais", 2);
+            disconnect.setTextColor(RED);
+            disconnect.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    a.confirmSheet(R.drawable.ic_trash,
+                            "Desconectar " + profile.name + "?",
+                            "As credenciais do Passport deste perfil serão apagadas "
+                                    + "deste aparelho. Contas e lançamentos já "
+                                    + "sincronizados ficam como estão.",
+                            "Desconectar", true, new Runnable() {
+                                public void run() {
+                                    disconnect(profile.id);
+                                    a.dirty.add("profile");
+                                    fillPanel();
+                                    a.snack("Open Finance de " + profile.name
+                                            + " desconectado");
+                                }
+                            });
+                }
+            });
+            card.addView(disconnect, a.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        wrap.addView(card);
+        return wrap;
+    }
+
+    String statusText(Config cfg) {
+        if (cfg.lastSync > 0) {
+            String when = new SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", PT)
+                    .format(new Date(cfg.lastSync));
+            String base = "Última sincronização: " + when + ".";
+            return cfg.lastStatus.isEmpty() ? base : base + " " + cfg.lastStatus;
+        }
+        if (!cfg.lastStatus.isEmpty()) return cfg.lastStatus;
+        return cfg.ready()
+                ? "Pronto para sincronizar."
+                : "Cole as credenciais do Passport deste perfil para começar.";
+    }
+
+    boolean saveFromFields(MainActivity.Profile profile, EditText clientIdField,
+                           EditText secretField, EditText itemsField) {
+        String clientId = clientIdField.getText().toString().trim();
+        String secret = secretField.getText().toString().trim();
+        PluggyImport.ItemIds items = PluggyImport.parseItemIds(
+                itemsField.getText().toString());
+        if (clientId.isEmpty()) {
+            a.snack("Cole o Client ID do Passport de " + profile.name);
+            return false;
+        }
+        if (items.error != null) {
+            a.snack(items.error);
+            return false;
+        }
+        Config cfg = configFor(profile.id);
+        if (secret.isEmpty() && !cfg.hasSecret) {
+            a.snack("Cole o Client Secret do Passport de " + profile.name);
+            return false;
+        }
+        try {
+            if (!secret.isEmpty()) storeSecret(profile.id, secret);
+        } catch (Exception e) {
+            a.snack("Não consegui guardar o segredo com segurança neste aparelho");
+            return false;
+        }
+        cfg.clientId = clientId;
+        cfg.itemIds = items.ids;
+        cfg.hasSecret = true;
+        saveConfig(profile.id, cfg);
+        secretField.setText("");
+        a.hideKeyboard();
+        return true;
+    }
+
+    // ---------- sincronização ----------
+
+    static class SyncData {
+        final List<PluggyImport.Account> accounts = new ArrayList<PluggyImport.Account>();
+        final List<PluggyImport.Tx> txs = new ArrayList<PluggyImport.Tx>();
+        final List<String> errors = new ArrayList<String>();
+        int skippedZero = 0;
+    }
+
+    void setStatus(final String profileId, final String text) {
+        a.handler.post(new Runnable() {
+            public void run() {
+                TextView view = statusViews.get(profileId);
+                if (view != null) view.setText(text);
+            }
+        });
+    }
+
+    void startSync(final MainActivity.Profile profile) {
+        if (syncingProfileId != null) {
+            a.snack("Já tem uma sincronização andando");
+            return;
+        }
+        final Config cfg = configFor(profile.id);
+        final String secret;
+        try {
+            secret = readSecret(profile.id);
+        } catch (Exception e) {
+            a.snack("Não consegui ler o segredo salvo. Cole o Client Secret de novo.");
+            return;
+        }
+        if (!cfg.ready() || secret == null) {
+            a.snack("Faltam credenciais do Passport de " + profile.name);
+            return;
+        }
+        syncingProfileId = profile.id;
+        fillPanel();
+        setStatus(profile.id, "Conectando na Pluggy...");
+        new Thread(new Runnable() {
+            public void run() {
+                final SyncData data = new SyncData();
+                String fatal = null;
+                try {
+                    String token = authenticate(cfg.clientId, secret);
+                    int bankIndex = 0;
+                    for (String itemId : cfg.itemIds) {
+                        bankIndex++;
+                        setStatus(profile.id, "Lendo banco " + bankIndex
+                                + " de " + cfg.itemIds.size() + "...");
+                        try {
+                            fetchItem(token, itemId, profile, data);
+                        } catch (SyncException e) {
+                            data.errors.add(e.getMessage());
+                        }
+                    }
+                } catch (SyncException e) {
+                    fatal = e.getMessage();
+                } catch (Exception e) {
+                    fatal = "Sem internet ou conexão interrompida. "
+                            + "Seus dados locais ficaram como estavam.";
+                }
+                final String fatalMessage = fatal;
+                a.handler.post(new Runnable() {
+                    public void run() {
+                        finishSync(profile, cfg, data, fatalMessage);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    static class SyncException extends Exception {
+        SyncException(String message) { super(message); }
+    }
+
+    String authenticate(String clientId, String secret) throws Exception {
+        HttpResult result = request("POST", PluggyImport.API_BASE + "/auth", null,
+                PluggyImport.authBody(clientId, secret));
+        if (result.code < 200 || result.code >= 300) {
+            throw new SyncException(PluggyImport.httpErrorMessage(result.code));
+        }
+        String token = PluggyImport.parseAuthToken(result.body);
+        if (token == null) {
+            throw new SyncException("A Pluggy respondeu sem chave de acesso. "
+                    + "Confira as credenciais e tente de novo.");
+        }
+        return token;
+    }
+
+    void fetchItem(String token, String itemId, MainActivity.Profile profile,
+                   SyncData data) throws Exception {
+        HttpResult accountsResult = request("GET",
+                PluggyImport.API_BASE + "/accounts?itemId=" + Uri.encode(itemId),
+                token, null);
+        if (accountsResult.code < 200 || accountsResult.code >= 300) {
+            throw new SyncException(PluggyImport.httpErrorMessage(accountsResult.code));
+        }
+        List<PluggyImport.Account> accounts = PluggyImport.parseAccounts(accountsResult.body);
+        if (accounts.isEmpty()) {
+            throw new SyncException("Essa conexão não trouxe nenhuma conta. "
+                    + "Confira no Passport se o banco terminou de conectar.");
+        }
+        for (PluggyImport.Account account : accounts) {
+            data.accounts.add(account);
+            setStatus(profile.id, "Lendo extrato de " + account.displayName + "...");
+            String url = PluggyImport.API_BASE + "/v2/transactions?accountId="
+                    + Uri.encode(account.id);
+            int pages = 0;
+            while (url != null && pages < PluggyImport.MAX_PAGES_PER_ACCOUNT) {
+                HttpResult pageResult = request("GET", url, token, null);
+                if (pageResult.code < 200 || pageResult.code >= 300) {
+                    throw new SyncException(PluggyImport.httpErrorMessage(pageResult.code));
+                }
+                PluggyImport.Page page = PluggyImport.parseTransactions(
+                        pageResult.body, account, profile.id);
+                data.txs.addAll(page.txs);
+                data.skippedZero += page.skippedZero;
+                url = page.next;
+                pages++;
+            }
+        }
+    }
+
+    static class HttpResult {
+        int code;
+        String body = "";
+    }
+
+    HttpResult request(String method, String url, String apiKey, String body)
+            throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setRequestMethod(method);
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("User-Agent", "MeuBolso/1.2.0");
+        if (apiKey != null) conn.setRequestProperty("X-API-KEY", apiKey);
+        if (body != null) {
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            OutputStream out = conn.getOutputStream();
+            out.write(body.getBytes(Charset.forName("UTF-8")));
+            out.close();
+        }
+        HttpResult result = new HttpResult();
+        result.code = conn.getResponseCode();
+        InputStream stream = result.code >= 200 && result.code < 300
+                ? conn.getInputStream() : conn.getErrorStream();
+        if (stream != null) {
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(stream, Charset.forName("UTF-8")));
+            StringBuilder sb = new StringBuilder();
+            char[] buffer = new char[8192];
+            int read;
+            while ((read = reader.read(buffer)) > 0) {
+                sb.append(buffer, 0, read);
+                if (sb.length() > 16 * 1024 * 1024) break;
+            }
+            reader.close();
+            result.body = sb.toString();
+        }
+        conn.disconnect();
+        return result;
+    }
+
+    // ---------- aplicação nos dados locais ----------
+
+    void finishSync(MainActivity.Profile profile, Config cfg, SyncData data,
+                    String fatalMessage) {
+        syncingProfileId = null;
+        if (fatalMessage != null && data.accounts.isEmpty()) {
+            cfg.lastStatus = fatalMessage;
+            saveConfig(profile.id, cfg);
+            fillPanel();
+            a.snack(fatalMessage);
+            return;
+        }
+
+        int[] counts = applyImport(profile, data);
+        cfg.lastSync = System.currentTimeMillis();
+        StringBuilder status = new StringBuilder();
+        status.append(counts[0]).append(counts[0] == 1 ? " lançamento novo" : " lançamentos novos");
+        if (counts[1] > 0) status.append(", ").append(counts[1]).append(" atualizados");
+        if (counts[2] > 0) {
+            status.append(", ").append(counts[2])
+                    .append(counts[2] == 1 ? " excluído por você foi respeitado"
+                            : " excluídos por você foram respeitados");
+        }
+        if (!data.errors.isEmpty()) {
+            status.append(". Parte não sincronizou: ").append(data.errors.get(0));
+        } else {
+            status.append(".");
+        }
+        cfg.lastStatus = status.toString();
+        saveConfig(profile.id, cfg);
+        a.onDataChanged();
+        fillPanel();
+        a.snack("Open Finance de " + profile.name + ": " + status.toString());
+    }
+
+    /** Cria/atualiza contas e lançamentos. Retorna {novos, atualizados, respeitados}. */
+    int[] applyImport(MainActivity.Profile profile, SyncData data) {
+        // Contas vinculadas, uma por conta do banco, separadas por perfil.
+        Map<String, PluggyImport.Account> byExternal =
+                new HashMap<String, PluggyImport.Account>();
+        for (PluggyImport.Account remote : data.accounts) {
+            String externalId = PluggyImport.accountExternalId(profile.id, remote.id);
+            byExternal.put(externalId, remote);
+            BolsoFeatures.Account local = f.accountById(externalId);
+            if (local == null) {
+                local = new BolsoFeatures.Account();
+                local.id = externalId;
+                local.initialCents = 0;
+                f.accounts.add(local);
+            }
+            local.name = remote.displayName;
+            local.type = remote.isCredit() ? "cartao"
+                    : ("SAVINGS".equalsIgnoreCase(remote.subtype) ? "poupanca" : "conta");
+        }
+
+        Set<String> existingRefs = new HashSet<String>();
+        Map<String, MainActivity.Tx> byRef = new HashMap<String, MainActivity.Tx>();
+        Set<Long> usedIds = new HashSet<Long>();
+        for (MainActivity.Tx t : a.txs) {
+            usedIds.add(t.id);
+            if ("openfinance".equals(t.kind) && t.refId != null && !t.refId.isEmpty()) {
+                existingRefs.add(t.refId);
+                byRef.put(t.refId, t);
+            }
+        }
+
+        PluggyImport.Plan plan = PluggyImport.plan(
+                data.txs, existingRefs, tombstones(prefs()));
+        long seq = System.currentTimeMillis() * 1000;
+        for (PluggyImport.Tx incoming : plan.toCreate) {
+            MainActivity.Tx t = new MainActivity.Tx();
+            do { seq++; } while (usedIds.contains(seq));
+            usedIds.add(seq);
+            t.id = seq;
+            fillTx(t, incoming, profile);
+            a.txs.add(t);
+        }
+        for (PluggyImport.Tx incoming : plan.toUpdate) {
+            MainActivity.Tx t = byRef.get(incoming.externalId);
+            if (t != null) fillTx(t, incoming, profile);
+        }
+        ensureCategory("Cartão de crédito");
+
+        // Saldo conferido com o banco: a diferença entre o saldo real e a
+        // soma do extrato importado vira um ajuste visível, categoria
+        // Ajuste, que não conta como entrada nem gasto do mês.
+        for (Map.Entry<String, PluggyImport.Account> entry : byExternal.entrySet()) {
+            reconcileBalance(profile, entry.getKey(), entry.getValue());
+        }
+
+        a.sortTxs();
+        a.save();
+        f.save();
+        return new int[]{plan.toCreate.size(), plan.toUpdate.size(),
+                plan.skippedTombstone};
+    }
+
+    void fillTx(MainActivity.Tx t, PluggyImport.Tx incoming,
+                MainActivity.Profile profile) {
+        t.income = incoming.income;
+        t.cents = incoming.cents;
+        t.desc = incoming.desc;
+        t.cat = incoming.cat;
+        t.ts = incoming.ts;
+        t.profileId = profile.id;
+        t.profileName = profile.name;
+        t.kind = "openfinance";
+        t.refId = incoming.externalId;
+        t.accountId = incoming.accountExternalId;
+        t.tags = incoming.tags;
+    }
+
+    void ensureCategory(String cat) {
+        for (String existing : f.allCategories()) {
+            if (existing.equals(cat)) return;
+        }
+        f.customCategories.add(cat);
+    }
+
+    void reconcileBalance(MainActivity.Profile profile, String accountExternalId,
+                          PluggyImport.Account remote) {
+        if (!remote.hasBalance) return;
+        // No cartão, balance é o valor da fatura: a conta local fica
+        // negativa nesse valor, e o pagamento abate até zerar.
+        long target = remote.isCredit()
+                ? -Math.abs(remote.balanceCents) : remote.balanceCents;
+        String refId = "pluggy:balance:" + profile.id + ":" + remote.id;
+        MainActivity.Tx adjustment = null;
+        long sum = 0;
+        for (MainActivity.Tx t : a.txs) {
+            if (!accountExternalId.equals(t.accountId)) continue;
+            if (refId.equals(t.refId)) adjustment = t;
+            else sum += t.income ? t.cents : -t.cents;
+        }
+        long diff = target - sum;
+        if (diff == 0) {
+            if (adjustment != null) a.txs.remove(adjustment);
+            return;
+        }
+        if (adjustment == null) {
+            adjustment = new MainActivity.Tx();
+            long maxId = 0;
+            for (MainActivity.Tx t : a.txs) if (t.id > maxId) maxId = t.id;
+            adjustment.id = Math.max(maxId + 1, System.currentTimeMillis() * 1000);
+            a.txs.add(adjustment);
+        }
+        adjustment.income = diff > 0;
+        adjustment.cents = Math.abs(diff);
+        adjustment.desc = remote.isCredit()
+                ? "Fatura atual conferida no banco (Open Finance)"
+                : "Saldo conferido no banco (Open Finance)";
+        adjustment.cat = "Ajuste";
+        adjustment.ts = System.currentTimeMillis();
+        adjustment.profileId = profile.id;
+        adjustment.profileName = profile.name;
+        adjustment.kind = "openfinance";
+        adjustment.refId = refId;
+        adjustment.accountId = accountExternalId;
+        adjustment.tags = "open-finance,ajuste-saldo";
+    }
+}

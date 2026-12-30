@@ -4,7 +4,7 @@ App Android para controlar gastos do dia a dia, pensado para ser usado
 por duas pessoas no mesmo aparelho. Funciona offline, os dados ficam no
 celular e não precisa de conta.
 
-Versão atual: 18.0. Android 7.0 ou mais novo.
+Versão atual: 1.2.0 (versionamento semântico; a antiga 18.0 é a base desta versão). Android 7.0 ou mais novo.
 
 ## O que dá para fazer
 
@@ -18,6 +18,15 @@ Versão atual: 18.0. Android 7.0 ou mais novo.
 - Ver estatísticas por categoria, pessoa, mês, semana e dia
 - Buscar no extrato, exportar CSV e fazer backup em JSON
 - Bloquear o app com PIN e, se quiser, biometria
+- Receber o fechamento do Meu Caixa com um clique: o Bolso abre e lança
+  sozinho, separado por loja e por forma de pagamento, sem copiar e colar.
+  A ligação é feita uma única vez, na primeira importação; depois, em
+  Perfil, Ferramentas, Integração com o Meu Caixa, dá para escolher
+  perfil, conta, modo detalhado ou resumido e desligar quando quiser.
+  Reenviar o mesmo fechamento atualiza os lançamentos, sem duplicar
+- Conectar os bancos pelo Open Finance pessoal da Pluggy (Passport),
+  um Passport para cada pessoa, somente leitura: o extrato entra como
+  lançamento local, sem duplicar ao sincronizar de novo
 - Tema claro ou escuro
 
 O mascote se chama Bibo. É um urso desenhado no próprio código, sem
@@ -44,10 +53,15 @@ fontes dos dados e as licenças de cada uma estão em
 
 ## Privacidade
 
-Nada sai do aparelho. Não tem servidor, não tem conta e não conecta
-com banco (nada de Open Finance). As únicas permissões são notificação,
-para os lembretes do assistente quando a pessoa ativa, e biometria,
-para desbloquear com o dedo quando a pessoa usa PIN.
+Os dados ficam no aparelho e não tem servidor nosso. A única conexão
+com banco é opcional: o Open Finance pessoal via Pluggy Passport, que
+cada pessoa configura com as próprias credenciais, somente leitura.
+Nesse caso o app fala com a API da Pluggy na hora de sincronizar e
+guarda o resultado localmente; o segredo fica criptografado no
+aparelho e fora de backup e CSV. As permissões são internet (só para
+essa sincronização), notificação, para os lembretes do assistente
+quando a pessoa ativa, e biometria, para desbloquear com o dedo
+quando a pessoa usa PIN.
 
 ## Como compilar
 

@@ -118,6 +118,14 @@ public class BolsoFeatures {
     public final Map<String, Long> budgets = new LinkedHashMap<String, Long>();
     public final List<String> customCategories = new ArrayList<String>();
     String activeAccountId = PRINCIPAL_ID;
+    // Integração com o Meu Caixa: ligação inicial única e depois
+    // lançamento automático, sem confirmação a cada envio.
+    boolean caixaLinked = false;
+    boolean caixaAuto = true;
+    boolean caixaDetailed = true;
+    boolean caixaSeparateStore = true;
+    String caixaProfileId = "";
+    String caixaAccountId = "";
     boolean loaded = false;
     int idSeq = 0;
 
@@ -230,6 +238,13 @@ public class BolsoFeatures {
         } catch (Exception ignored) {
         }
 
+        caixaLinked = p.getBoolean("caixa_linked", false);
+        caixaAuto = p.getBoolean("caixa_auto", true);
+        caixaDetailed = p.getBoolean("caixa_detailed", true);
+        caixaSeparateStore = p.getBoolean("caixa_separate_store", true);
+        caixaProfileId = p.getString("caixa_profile_id", "");
+        caixaAccountId = p.getString("caixa_account_id", "");
+
         loaded = true;
         if (createdPrincipal) save();
     }
@@ -283,6 +298,12 @@ public class BolsoFeatures {
                     .putString("budgets", budObj.toString())
                     .putString("custom_categories", catArr.toString())
                     .putString("active_account", activeAccountId)
+                    .putBoolean("caixa_linked", caixaLinked)
+                    .putBoolean("caixa_auto", caixaAuto)
+                    .putBoolean("caixa_detailed", caixaDetailed)
+                    .putBoolean("caixa_separate_store", caixaSeparateStore)
+                    .putString("caixa_profile_id", caixaProfileId)
+                    .putString("caixa_account_id", caixaAccountId)
                     .apply();
         } catch (Exception ignored) {
         }
@@ -306,6 +327,14 @@ public class BolsoFeatures {
         principal.initialCents = 0;
         accounts.add(principal);
         activeAccountId = PRINCIPAL_ID;
+        caixaLinked = false;
+        caixaAuto = true;
+        caixaDetailed = true;
+        caixaSeparateStore = true;
+        caixaProfileId = "";
+        caixaAccountId = "";
+        prefs().edit().remove("caixa_pending_import").apply();
+        OpenFinance.clearAll(prefs());
         save();
     }
 
@@ -361,12 +390,14 @@ public class BolsoFeatures {
     static String accountTypeLabel(String type) {
         if ("conta".equals(type)) return "Conta bancária";
         if ("poupanca".equals(type)) return "Poupança";
+        if ("cartao".equals(type)) return "Cartão de crédito";
         return "Dinheiro";
     }
 
     static int accountTypeIcon(String type) {
         if ("conta".equals(type)) return R.drawable.ic_layers;
         if ("poupanca".equals(type)) return R.drawable.ic_target;
+        if ("cartao".equals(type)) return R.drawable.ic_receipt;
         return R.drawable.ic_wallet;
     }
 
@@ -667,14 +698,14 @@ public class BolsoFeatures {
         mid.addView(singleLine(a.tvW(title, 15.5f, INK, 600)));
         if (sub != null) {
             a.addSpace(mid, 2);
-            mid.addView(singleLine(a.tvW(sub, 12.5f, MUTED, 500)));
+            mid.addView(a.fitMoney(a.tvW(sub, 12.5f, MUTED, 500), 12.5f));
         }
         r.addView(mid, a.weightLp());
         if (right != null) {
             // v16: largura explícita à direita (padrão defensivo da linha de custo fixo)
             TextView val = a.fitMoney(a.num(a.tvW(right, 15.5f, rightColor, 700)), 15.5f);
             val.setGravity(Gravity.END);
-            r.addView(val, a.lp(a.dp(140), ViewGroup.LayoutParams.WRAP_CONTENT));
+            r.addView(val, a.lp(a.dp(154), ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         return r;
     }
@@ -887,7 +918,7 @@ public class BolsoFeatures {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         hero.addView(a.eyebrow("Total nas contas", Color.rgb(170, 205, 195)));
         a.addSpace(hero, 6);
-        hero.addView(a.num(a.tvW(a.money(total), 31, Color.WHITE, 800)));
+        hero.addView(a.fitMoney(a.num(a.tvW(a.money(total), 31, Color.WHITE, 800)), 31));
         a.addSpace(hero, 4);
         hero.addView(a.tvW("Conta ativa para lançamentos novos: "
                 + accountName(activeAccountId()), 13, Color.rgb(190, 220, 210), 500));
@@ -991,6 +1022,9 @@ public class BolsoFeatures {
                 typeOpts.add(new String[]{"dinheiro", "Dinheiro"});
                 typeOpts.add(new String[]{"conta", "Conta bancária"});
                 typeOpts.add(new String[]{"poupanca", "Poupança"});
+                if (existing != null && "cartao".equals(existing.type)) {
+                    typeOpts.add(new String[]{"cartao", "Cartão de crédito"});
+                }
                 sheet.addView(chipRow(typeOpts, type, null));
                 final EditText initial;
                 if (existing == null) {
@@ -1284,7 +1318,7 @@ public class BolsoFeatures {
         hero.addView(a.eyebrow(invoice > 0 ? "Fatura atual" : "Sem fatura aberta",
                 Color.rgb(170, 205, 195)));
         a.addSpace(hero, 6);
-        hero.addView(a.num(a.tvW(a.money(invoice), 31, Color.WHITE, 800)));
+        hero.addView(a.fitMoney(a.num(a.tvW(a.money(invoice), 31, Color.WHITE, 800)), 31));
         a.addSpace(hero, 4);
         hero.addView(a.tvW(invoice > 0
                 ? "Vence em " + a.dateStr(due) + " • sai da conta "
@@ -2113,7 +2147,7 @@ public class BolsoFeatures {
                     + a.money(pr.fixedMonthly) + " fixos"
                     + (m[1] > 0 ? " • −" + a.money(m[1]) + " parcelas" : "");
             list.addView(compactRow(R.drawable.ic_chart, MINT_SOFT, PRIMARY,
-                    capitalize(monthYearLabel(m[0])), sub,
+                    capitalize(monthShortLabel(m[0])), sub,
                     a.money(m[2]), m[2] < 0 ? RED : INK));
         }
         body.addView(list);
@@ -2179,7 +2213,8 @@ public class BolsoFeatures {
                 }, false);
         dataBody.addView(card);
         a.addSpace(dataBody, 16);
-        TextView note = a.tvW("O PIN de bloqueio não entra no backup, por segurança. "
+        TextView note = a.tvW("O PIN de bloqueio e as credenciais do Open Finance "
+                + "não entram no backup, por segurança. "
                 + "Guarde o backup num lugar seu: quem tiver o arquivo vê seus números.",
                 13, MUTED, 500);
         note.setLineSpacing(a.dp(3), 1f);
@@ -2362,6 +2397,20 @@ public class BolsoFeatures {
             JSONArray catArr = new JSONArray();
             for (String s : customCategories) catArr.put(s);
             root.put("custom_categories", catArr);
+
+            JSONObject caixa = new JSONObject();
+            caixa.put("linked", caixaLinked);
+            caixa.put("auto", caixaAuto);
+            caixa.put("detailed", caixaDetailed);
+            caixa.put("separate_store", caixaSeparateStore);
+            caixa.put("profile_id", caixaProfileId);
+            caixa.put("account_id", caixaAccountId);
+            root.put("caixa_integration", caixa);
+
+            // Exclusões de lançamentos importados, para restaurar não
+            // ressuscitar o que a pessoa apagou. Credencial do Open
+            // Finance nunca entra no backup.
+            root.put("openfinance_tombstones", OpenFinance.tombstonesJson(prefs()));
 
             return root.toString(2);
         } catch (Exception e) {
@@ -2580,6 +2629,19 @@ public class BolsoFeatures {
                     }
                 }
             }
+
+            JSONObject caixa = root.optJSONObject("caixa_integration");
+            if (caixa != null) {
+                caixaLinked = caixa.optBoolean("linked", false);
+                caixaAuto = caixa.optBoolean("auto", true);
+                caixaDetailed = caixa.optBoolean("detailed", true);
+                caixaSeparateStore = caixa.optBoolean("separate_store", true);
+                caixaProfileId = caixa.optString("profile_id", "");
+                caixaAccountId = caixa.optString("account_id", "");
+            }
+
+            OpenFinance.mergeTombstones(prefs(),
+                    root.optJSONArray("openfinance_tombstones"));
 
             a.save();
             save();
@@ -3392,6 +3454,19 @@ public class BolsoFeatures {
                 }, false);
         wrap.addView(card);
 
+        wrap.addView(a.sectionTitle("Open Finance"));
+        LinearLayout openFinanceCard = a.sectionCard();
+        addToolRow(openFinanceCard, R.drawable.ic_layers, "Pluggy Passport pessoal",
+                OpenFinance.anyConfigured(prefs())
+                        ? "Configurado • sincronize quando quiser, somente leitura"
+                        : "Conecte seus bancos, um Passport para cada pessoa",
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        new OpenFinance(a, BolsoFeatures.this).openPanel();
+                    }
+                }, true);
+        wrap.addView(openFinanceCard);
+
         wrap.addView(a.sectionTitle("Ferramentas"));
         LinearLayout tools = a.sectionCard();
         addToolRow(tools, R.drawable.ic_list, "Buscar no extrato",
@@ -3409,6 +3484,14 @@ public class BolsoFeatures {
                 new View.OnClickListener() {
                     public void onClick(View v) { openDataTools(); }
                 }, false);
+        addToolRow(tools, R.drawable.ic_receipt, "Integração com o Meu Caixa",
+                caixaLinked
+                        ? "Ligado • " + (caixaDetailed ? "detalhado" : "resumido")
+                                + " • lança o fechamento da loja sozinho"
+                        : "Lance o fechamento da loja automaticamente, sem copiar e colar",
+                new View.OnClickListener() {
+                    public void onClick(View v) { openCaixaIntegration(); }
+                }, false);
         addToolRow(tools, R.drawable.ic_lock, "Bloqueio com PIN",
                 hasPin() ? "Ativado • toque para trocar ou remover"
                         : "Pede PIN (e biometria) ao abrir o app",
@@ -3417,6 +3500,149 @@ public class BolsoFeatures {
                 }, false);
         wrap.addView(tools);
         return wrap;
+    }
+
+
+    // ---------- integração com o Meu Caixa ----------
+
+    /** Configuração efetiva: destino padrão é perfil e conta ativos. */
+    public CaixaImport.Config caixaConfig() {
+        CaixaImport.Config cfg = new CaixaImport.Config();
+        cfg.linked = caixaLinked;
+        cfg.auto = caixaAuto;
+        cfg.detailed = caixaDetailed;
+        cfg.separateByStore = caixaSeparateStore;
+        cfg.profileId = a.profileById(caixaProfileId) != null
+                ? caixaProfileId : a.activeProfileId;
+        cfg.accountId = accountById(caixaAccountId) != null
+                ? caixaAccountId : activeAccountId();
+        return cfg;
+    }
+
+    public void openCaixaIntegration() {
+        LinearLayout body = openPanel("Integração com o Meu Caixa",
+                "Um clique no Caixa e o fechamento da loja cai aqui, "
+                        + "lançado sozinho, separado por loja.");
+        LinearLayout card = a.sectionCard();
+
+        LinearLayout statusRow = a.listRow(R.drawable.ic_receipt,
+                caixaLinked ? "Meu Caixa ligado" : "Meu Caixa ainda não ligado",
+                caixaLinked
+                        ? "O fechamento enviado do Caixa lança automaticamente, "
+                                + "sem confirmação a cada envio."
+                        : "Na primeira vez que enviar um fechamento do Caixa, "
+                                + "o Bolso pede para ligar. Depois, nunca mais pergunta.",
+                PRIMARY);
+        card.addView(statusRow);
+        card.addView(insetDivider());
+
+        card.addView(caixaToggleRow(R.drawable.ic_check, "Lançamento automático",
+                "Desligado, o fechamento não entra até você ligar de novo.",
+                caixaAuto, new MainActivity.OnToggleListener() {
+                    public void onToggle(boolean checked) {
+                        caixaAuto = checked;
+                        save();
+                        a.snack(checked ? "Lançamento automático ligado"
+                                : "Lançamento automático desligado");
+                    }
+                }));
+        card.addView(insetDivider());
+        card.addView(caixaToggleRow(R.drawable.ic_grid, "Separar por loja",
+                "Categoria com o nome da loja na frente, uma para cada loja.",
+                caixaSeparateStore, new MainActivity.OnToggleListener() {
+                    public void onToggle(boolean checked) {
+                        caixaSeparateStore = checked;
+                        save();
+                    }
+                }));
+        body.addView(card);
+        a.addSpace(body, 22);
+
+        body.addView(a.eyebrow("Modo de lançamento", MUTED));
+        a.addSpace(body, 8);
+        final String[] modeSel = {caixaDetailed ? "detalhado" : "resumido"};
+        List<String[]> modeOpts = new ArrayList<String[]>();
+        modeOpts.add(new String[]{"detalhado", "Detalhado"});
+        modeOpts.add(new String[]{"resumido", "Resumido"});
+        body.addView(chipRow(modeOpts, modeSel, new OnPick() {
+            public void onPick(String id) {
+                caixaDetailed = "detalhado".equals(id);
+                save();
+            }
+        }));
+        a.addSpace(body, 8);
+        TextView modeNote = a.tvW(caixaDetailed
+                ? "Detalhado: vendas por forma de pagamento, custo da mercadoria, "
+                        + "despesas, taxas e imposto estimado, cada um na sua categoria."
+                : "Resumido: um lançamento só, o lucro realizado do período.",
+                13, MUTED, 500);
+        modeNote.setLineSpacing(a.dp(3), 1f);
+        body.addView(modeNote);
+        a.addSpace(body, 22);
+
+        body.addView(a.eyebrow("Perfil de destino", MUTED));
+        a.addSpace(body, 8);
+        final String[] profileSel = {caixaConfig().profileId};
+        List<String[]> profileOpts = new ArrayList<String[]>();
+        for (MainActivity.Profile pr : a.profiles) {
+            profileOpts.add(new String[]{pr.id, pr.name});
+        }
+        body.addView(chipRow(profileOpts, profileSel, new OnPick() {
+            public void onPick(String id) {
+                caixaProfileId = id;
+                save();
+            }
+        }));
+        a.addSpace(body, 22);
+
+        body.addView(a.eyebrow("Conta de destino", MUTED));
+        a.addSpace(body, 8);
+        final String[] accountSel = {caixaConfig().accountId};
+        List<String[]> accountOpts = new ArrayList<String[]>();
+        for (Account ac : accounts) accountOpts.add(new String[]{ac.id, ac.name});
+        body.addView(chipRow(accountOpts, accountSel, new OnPick() {
+            public void onPick(String id) {
+                caixaAccountId = id;
+                save();
+            }
+        }));
+        a.addSpace(body, 22);
+
+        TextView note = a.tvW("Reenviar o mesmo fechamento não duplica: "
+                + "se os valores mudaram, os lançamentos daquele fechamento "
+                + "são atualizados. Mudar estas opções vale para os próximos "
+                + "envios, sem apagar os anteriores.", 13, MUTED, 500);
+        note.setLineSpacing(a.dp(3), 1f);
+        body.addView(note);
+
+        if (caixaLinked) {
+            a.addSpace(body, 22);
+            Button unlink = a.bigButton("Desligar o Meu Caixa", 2);
+            unlink.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    caixaLinked = false;
+                    save();
+                    a.dirty.add("profile");
+                    a.closeOverlay();
+                    a.snack("Meu Caixa desligado. Os lançamentos ficam como estão.");
+                }
+            });
+            body.addView(unlink, a.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+    }
+
+    LinearLayout caixaToggleRow(int iconRes, String title, String sub,
+                                boolean initial,
+                                final MainActivity.OnToggleListener listener) {
+        LinearLayout r = a.listRow(iconRes, title, sub, PRIMARY);
+        final MainActivity.BolsoToggle toggle = a.new BolsoToggle(a, initial);
+        toggle.listener = listener;
+        r.addView(toggle);
+        r.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { toggle.setChecked(!toggle.checked, true); }
+        });
+        return r;
     }
 
     /** Orçamentos do mês + projeção resumida, para o fim das estatísticas. */
@@ -3467,9 +3693,9 @@ public class BolsoFeatures {
             long[] m = pr.months.get(i);
             if (i > 0) projList.addView(insetDivider());
             projList.addView(compactRow(R.drawable.ic_chart, MINT_SOFT, PRIMARY,
-                    capitalize(monthYearLabel(m[0])),
-                    m[1] > 0 ? "Parcelas de " + a.money(m[1]) + " no mês"
-                            : "Sem parcelas no mês",
+                    capitalize(monthShortLabel(m[0])),
+                    m[1] > 0 ? "parcelas " + a.money(m[1])
+                            : "sem parcelas",
                     a.money(m[2]), m[2] < 0 ? RED : INK));
         }
         parent.addView(projList);

@@ -1,5 +1,107 @@
 # Changelog
 
+## 1.2.0 (versionCode 23) — 2026-12-30
+- Open Finance pessoal via Pluggy Passport, somente leitura, pensado
+  para uso do casal sem servidor: cada perfil cola as próprias
+  credenciais do Passport (Client ID, Client Secret e itemIds, até 5
+  bancos por pessoa) em Perfil, Open Finance. A conta no Passport e a
+  conexão com o banco são feitas pela pessoa, no site da Pluggy.
+- Sincronizar importa contas e extrato como lançamentos locais, com
+  conta vinculada por perfil e saldo conferido com o banco por um
+  ajuste visível (categoria Ajuste). Cartão de crédito vira conta do
+  tipo cartão: compra conta como gasto, pagamento de fatura só abate a
+  fatura, sem virar renda nem contar o gasto de novo.
+- Re-sincronizar não duplica: lançamento alterado atualiza o existente
+  e o que a pessoa excluiu na mão não volta. Erro de rede ou da Pluggy
+  não apaga nada local.
+- O Client Secret fica criptografado com chave do Android Keystore,
+  nunca em texto puro, e não entra em backup nem CSV. Desconectar ou
+  apagar todos os dados remove as credenciais.
+- Nova permissão de internet, usada só na sincronização. Depois de
+  sincronizar, o app continua funcionando offline com os dados locais.
+
+## 1.1.0 (versionCode 22) — 2026-12-29
+- Integração automática com o Meu Caixa: ao tocar em lançar no Caixa, o
+  Bolso abre e lança o fechamento sozinho, sem exportar, copiar e colar.
+  Como os dois apps têm assinaturas diferentes, a proteção é a ligação
+  inicial única ("Ligar o Meu Caixa?"); depois de permitido, nunca mais
+  pergunta. Com PIN ativo, a importação espera o desbloqueio normal.
+- Modo detalhado (padrão): entradas por forma de pagamento e saídas de
+  custo da mercadoria, despesas, taxas e imposto estimado, em categorias
+  criadas automaticamente com o nome da loja na frente, por exemplo
+  "Mercadinho/Vendas no Pix". Modo resumido: um lançamento só, o lucro
+  realizado do período. Lucro projetado nunca vira lançamento.
+- Reenviar o mesmo fechamento não duplica: sem mudança, avisa que já
+  estava lançado; com valores mudados, atualiza as linhas daquele
+  fechamento e remove a que zerou, sem tocar em lançamento manual.
+- Configuração em Perfil, Ferramentas, Integração com o Meu Caixa:
+  lançamento automático, perfil e conta de destino, modo e separar por
+  loja. O backup passa a guardar essa configuração e as marcas dos
+  lançamentos gerados, então restaurar não duplica importação antiga.
+- Aceita o fechamento schema 1 do Meu Caixa 0.2.4 e o schema 2 do 0.2.5.
+  Continua offline e sem permissão nova.
+
+## 1.0.2 (versionCode 21) — 2026-12-28
+- Assistente responde "por quê", não só confirma: "Pq Fernando gastou
+  mais?" agora explica a causa nos lançamentos (categorias que pesam
+  com valor e %, maior gasto único, lançamentos e dias, contraste com
+  a outra pessoa), em vez de responder "Isso, foi Fernando" como se
+  fosse confirmação. Vale para pq, por que, porque, por quê, "o que
+  fez" e "qual o motivo".
+- Confirmação continua confirmação: "Então foi o Fernando?" e
+  "Fernando gastou mais?" respondem sim/não com o dado, sem virar
+  explicação.
+- Mesmo padrão nas outras famílias: por que a categoria pesa, por que
+  o mês foi caro (comparado ao mês anterior), por que o saldo caiu
+  (entradas x saídas e fixos pendentes) e por que a caixinha está
+  longe da meta (guardado, alvo, falta e ritmo). Premissa errada é
+  corrigida com o dado, e sem lançamento suficiente ele diz isso em
+  vez de inventar causa.
+- Testes de borda novos no ComparativeHarness: fluxo exato do print,
+  variações de "pq", motivo com entidade, confirmação parecida e
+  checagem de que motivo e confirmação dão respostas diferentes.
+  Sem retreino; números sempre dos lançamentos.
+
+## 1.0.1 (versionCode 20) — 2026-12-28
+- Assistente comparativo com direção de verdade: "quem gastou menos?"
+  responde quem gastou menos (antes repetia o template de "quem gastou
+  mais" com um prefixo). Vale para gasto e entrada por pessoa, com
+  diferença entre os extremos e leitura curta focada na pergunta.
+- Confirmação com entidade: "Então a Rayssa gastou menos?" confirma
+  ("Isso, foi a Rayssa: R$ 0,00 contra R$ 1.166,98...") ou corrige com
+  o dado certo, sem repetir o relatório inteiro.
+- Continuações entendem o contexto: "e quem gastou menos?",
+  "e o contrário?" e "e ela?" usam a família/direção da pergunta
+  anterior.
+- Mesmo padrão auditado e corrigido nas outras famílias: categoria
+  que mais/menos pesa, dia mais/menos caro, mês mais/menos caro (e que
+  mais/menos sobrou), caixinha mais perto/longe da meta e conta com
+  maior/menor saldo.
+- Anti-repetição sem fingimento: respostas consecutivas a perguntas
+  diferentes não saem iguais; saiu o "Conferi outra vez: ..." seguido
+  do mesmo texto.
+- Núcleo comparativo puro em ComparativeBrain.java, testável fora do
+  Android. Regressão nova ComparativeHarness 26/26 (fluxo exato dos
+  prints, com palavrão, continuação e confirmação certa/errada);
+  OfferHarness 23/23. Sem retreino; números sempre dos lançamentos.
+
+## 1.0.0 (versionCode 19) — 2026-12-28
+- Estreia do versionamento semântico (SemVer): a antiga 18.0 vira a
+  base 1.0.0. Daqui em diante, recurso novo sobe o MINOR (1.1.0),
+  correção sobe o PATCH (1.0.1) e mudança grande/incompatível sobe o
+  MAJOR (2.0.0). O versionCode do Android continua subindo de 1 em 1.
+- Valores grandes não quebram nem cortam: saldo atual cabe numa linha
+  só com a fonte encolhendo (testado mentalmente até bilhões), e o
+  encolhimento do fitMoney virou medida manual do texto — o autosize
+  do Android não encolhia no aparelho e a projeção de milhões cortava
+  o "R" do valor. Vale para saldo, entradas/gastos do mês, card por
+  pessoa, extrato, estatísticas, contas, cartões, orçamentos,
+  caixinhas e heróis de valor.
+- Projeção legível com milhões: mês curto ("jan/27"), subtítulo curto
+  ("sem parcelas" / "parcelas R$ ...") e coluna de valor mais larga.
+- "gastou no mês" no card por pessoa não trunca mais.
+- Sobre o app mostra a versão real do pacote em vez de texto fixo.
+
 ## v18.0 (versionCode 18) — 2026-12-28
 - Zero neutro em todo o app (helpers signedMoney/signedColor): valor
   zero aparece "R$ 0,00" na cor de texto normal, sem sinal +/− e sem
