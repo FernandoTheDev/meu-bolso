@@ -247,6 +247,11 @@ public class MainActivity extends Activity {
     long pendingMascotUntil = 0;
     String filter = "all";
     boolean hideBalance = false;
+    // Movimentações de dinheiro nos indicadores (global, desligado por
+    // padrão, igual à folha do Mercado Pago): incluir transferência
+    // para conta própria e/ou saque nas entradas/gastos do mês.
+    boolean includeOwnTransfers = false;
+    boolean includeWithdrawals = false;
     boolean pendingIncome = false;
     String selectedCat = "Mercado";
     Handler handler = new Handler(Looper.getMainLooper());
@@ -376,6 +381,8 @@ public class MainActivity extends Activity {
         fontExtra = Typeface.createFromAsset(getAssets(), "fonts/sora_extrabold.ttf");
         prefs = getSharedPreferences("meu_bolso", MODE_PRIVATE);
         hideBalance = prefs.getBoolean("hide_on_open", false);
+        includeOwnTransfers = prefs.getBoolean("flow_include_own", false);
+        includeWithdrawals = prefs.getBoolean("flow_include_withdrawals", false);
         themeMode = prefs.getString("theme_mode", "system");
         applyThemeMode();
         load();
@@ -1221,21 +1228,29 @@ public class MainActivity extends Activity {
         return s;
     }
 
+    PluggyImport.FlowSettings flowSettings() {
+        PluggyImport.FlowSettings fs = new PluggyImport.FlowSettings();
+        fs.includeOwnTransfers = includeOwnTransfers;
+        fs.includeWithdrawals = includeWithdrawals;
+        return fs;
+    }
+
     boolean countable(Tx t) {
-        // Regra única de fluxo do mês (home, Estatísticas, assistente e
-        // orçamento leem daqui). Fora do fluxo, mas dentro do extrato e
-        // do saldo: pagamento de fatura vinculada cujas compras já
-        // contaram, movimentação interna, estorno e duplicado PENDING.
-        // Dívida externa (fatura de cartão de fora, renegociação,
-        // parcela) CONTA como saída do mês, sem ser consumo.
-        if (t.tags != null && (t.tags.contains("pagamento-fatura")
-                || t.tags.contains("movimentacao-interna")
-                || t.tags.contains("duplicado-pendente")
-                || t.tags.contains("estorno"))) return false;
-        // Agendado/parcela com data futura ainda não mexeu no mês; quando
-        // a data chega, passa a contar sozinho, sem precisar sincronizar.
-        if (t.ts > PluggyImport.endOfToday(System.currentTimeMillis())) return false;
-        return !"Ajuste".equals(t.cat) && !"box".equals(t.kind);
+        // Regra única de fluxo do mês em PluggyImport.countsInFlow:
+        // home, Estatísticas, assistente, orçamento e auditoria leem
+        // da mesma decisão, sem caminho paralelo. Fora do fluxo, mas
+        // dentro do extrato e do saldo: fatura vinculada, movimentação
+        // interna, estorno, saque e duplicado PENDING. Dívida externa
+        // conta como saída; conta própria e saque só entram se a
+        // pessoa ligar em Perfil, Movimentações de dinheiro.
+        return PluggyImport.countsInFlow(t.income, t.cat, t.kind, t.tags,
+                t.ts, System.currentTimeMillis(), flowSettings());
+    }
+
+    String auditReason(Tx t) {
+        return PluggyImport.auditReason(t.income, t.cat, t.kind, t.tags,
+                t.ts, System.currentTimeMillis(), flowSettings(),
+                t.catSource);
     }
 
     /** Mês do lançamento pela data dele, em America/Sao_Paulo: split
@@ -9520,6 +9535,66 @@ public class MainActivity extends Activity {
         });
         prefCard.addView(swRow);
         profileDynamic.addView(prefCard);
+
+        // seção Movimentações de dinheiro (igual à folha do Mercado
+        // Pago): desligado por padrão; ligado, entra nos indicadores.
+        profileDynamic.addView(sectionTitle("Movimentações de dinheiro"));
+        LinearLayout flowCard = sectionCard();
+        LinearLayout ownRow = listRow(R.drawable.ic_layers,
+                "Incluir transferências para contas próprias",
+                includeOwnTransfers
+                        ? "Contando nas entradas e gastos do mês"
+                        : "Fora das entradas e gastos do mês", PRIMARY);
+        final BolsoToggle ownToggle = new BolsoToggle(this, includeOwnTransfers);
+        ownToggle.listener = new OnToggleListener() {
+            public void onToggle(boolean checked) {
+                includeOwnTransfers = checked;
+                prefs.edit().putBoolean("flow_include_own", checked).apply();
+                snack(checked
+                        ? "Contas próprias incluídas nos indicadores"
+                        : "Contas próprias fora dos indicadores");
+                onDataChanged();
+                refreshVisible();
+            }
+        };
+        ownRow.addView(ownToggle);
+        ownRow.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                ownToggle.setChecked(!ownToggle.checked, true);
+            }
+        });
+        flowCard.addView(ownRow);
+        View divFlow = divider();
+        LinearLayout.LayoutParams divFlowLp = lp(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divFlowLp.setMargins(dp(66), 0, dp(12), 0);
+        divFlow.setLayoutParams(divFlowLp);
+        flowCard.addView(divFlow);
+        LinearLayout wdRow = listRow(R.drawable.ic_receipt, "Incluir saques",
+                includeWithdrawals
+                        ? "Contando nos gastos do mês"
+                        : "Fora dos gastos: gasto é ao usar o dinheiro vivo",
+                PRIMARY);
+        final BolsoToggle wdToggle = new BolsoToggle(this, includeWithdrawals);
+        wdToggle.listener = new OnToggleListener() {
+            public void onToggle(boolean checked) {
+                includeWithdrawals = checked;
+                prefs.edit().putBoolean("flow_include_withdrawals", checked)
+                        .apply();
+                snack(checked ? "Saques incluídos nos gastos"
+                        : "Saques fora dos gastos");
+                onDataChanged();
+                refreshVisible();
+            }
+        };
+        wdRow.addView(wdToggle);
+        wdRow.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                wdToggle.setChecked(!wdToggle.checked, true);
+            }
+        });
+        flowCard.addView(wdRow);
+        profileDynamic.addView(flowCard);
 
         // seção Assistente (memória + lembretes consentidos)
         profileDynamic.addView(sectionTitle("Assistente"));

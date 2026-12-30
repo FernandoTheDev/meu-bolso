@@ -532,14 +532,32 @@ public class OpenFinance {
                 "junho", "julho", "agosto", "setembro", "outubro",
                 "novembro", "dezembro"};
         int monthIdx = PluggyImport.monthIndex(now) % 12;
-        long flowOut = 0, flowIn = 0;
+        long flowOut = 0, flowIn = 0, excludedIn = 0, excludedOut = 0;
+        final List<MainActivity.Tx> month = new ArrayList<MainActivity.Tx>();
         final List<MainActivity.Tx> outros = new ArrayList<MainActivity.Tx>();
+        Map<String, Long> excludedReasons =
+                new LinkedHashMap<String, Long>();
         for (MainActivity.Tx t : a.txs) {
             if (!profile.id.equals(t.profileId)) continue;
-            if (!PluggyImport.sameMonth(t.ts, now) || !a.countable(t)) continue;
-            if (t.income) flowIn += t.cents; else flowOut += t.cents;
-            if ("Outros".equals(t.cat)) outros.add(t);
+            if (!PluggyImport.sameMonth(t.ts, now)) continue;
+            month.add(t);
+            if (a.countable(t)) {
+                if (t.income) flowIn += t.cents; else flowOut += t.cents;
+                if ("Outros".equals(t.cat)) outros.add(t);
+            } else {
+                if (t.income) excludedIn += t.cents;
+                else excludedOut += t.cents;
+                String reason = a.auditReason(t);
+                Long v = excludedReasons.get(reason);
+                excludedReasons.put(reason, (v == null ? 0 : v) + t.cents);
+            }
         }
+        Collections.sort(month, new Comparator<MainActivity.Tx>() {
+            public int compare(MainActivity.Tx x, MainActivity.Tx y) {
+                if (y.ts != x.ts) return y.ts > x.ts ? 1 : -1;
+                return y.cents > x.cents ? 1 : (y.cents < x.cents ? -1 : 0);
+            }
+        });
         Collections.sort(outros, new Comparator<MainActivity.Tx>() {
             public int compare(MainActivity.Tx x, MainActivity.Tx y) {
                 return y.cents > x.cents ? 1 : (y.cents < x.cents ? -1 : 0);
@@ -551,21 +569,126 @@ public class OpenFinance {
         box.addView(a.tvW(months[monthIdx].substring(0, 1).toUpperCase(PT)
                 + months[monthIdx].substring(1), 15, MainActivity.INK, 800));
         a.addSpace(box, 8);
-        box.addView(a.tvW("Entradas  " + a.money(flowIn), 13.5f,
+        box.addView(a.tvW("Receitas contadas  " + a.money(flowIn)
+                + "  •  excluídas  " + a.money(excludedIn), 13,
                 MainActivity.INK, 600));
         a.addSpace(box, 4);
-        box.addView(a.tvW("Gastos  " + a.money(flowOut), 13.5f,
+        box.addView(a.tvW("Gastos contados  " + a.money(flowOut)
+                + "  •  excluídos  " + a.money(excludedOut), 13,
                 MainActivity.INK, 600));
+        if (!excludedReasons.isEmpty()) {
+            a.addSpace(box, 8);
+            box.addView(a.tvW("Fora dos indicadores, por motivo", 12.5f,
+                    MUTED, 700));
+            for (Map.Entry<String, Long> e : excludedReasons.entrySet()) {
+                a.addSpace(box, 3);
+                box.addView(a.wrapLabel(a.tvW(e.getKey() + "  "
+                        + a.money(e.getValue()), 12, MUTED, 500)));
+            }
+        }
         if (outros.isEmpty()) {
             a.addSpace(box, 8);
             box.addView(a.tvW("Nada em Outros.", 13, MUTED, 500));
         } else {
-            // Uma lista só, sem repetir: maiores em Outros, entrada e
-            // gasto juntos. Toque para recategorizar ou marcar interna.
             addCheckList(box, "Maiores em Outros — toque para ajustar",
                     outros, 6);
         }
+
+        // Auditoria por lançamento: entra ou não entra, categoria e
+        // motivo, lendo a mesma regra única dos indicadores.
+        a.addSpace(box, 14);
+        final LinearLayout auditBox = a.col();
+        auditBox.setVisibility(View.GONE);
+        final TextView auditToggle = a.tvW("Auditoria do mês",
+                13.5f, PRIMARY, 700);
+        auditToggle.setPadding(0, a.dp(8), 0, a.dp(8));
+        a.pressEffect(auditToggle);
+        auditToggle.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean show = auditBox.getVisibility() != View.VISIBLE;
+                auditBox.setVisibility(show ? View.VISIBLE : View.GONE);
+                auditToggle.setText(show ? "Ocultar auditoria"
+                        : "Auditoria do mês");
+            }
+        });
+        box.addView(auditToggle);
+        final LinearLayout auditList = a.col();
+        final String[] filters = {"todos", "excluidos", "receitas", "gastos"};
+        final String[] filterLabels = {"Todos", "Excluídos", "Receitas",
+                "Gastos"};
+        LinearLayout filterRow = a.row();
+        final TextView[] filterViews = new TextView[filters.length];
+        for (int i = 0; i < filters.length; i++) {
+            final int idx = i;
+            TextView chip = a.tvW(filterLabels[i], 12.5f,
+                    i == 0 ? PRIMARY : MUTED, 700);
+            chip.setPadding(a.dp(10), a.dp(7), a.dp(10), a.dp(7));
+            chip.setBackground(a.rounded(
+                    i == 0 ? MainActivity.MINT_SOFT
+                            : MainActivity.CARD, 999));
+            a.pressEffect(chip);
+            chip.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    for (int j = 0; j < filterViews.length; j++) {
+                        filterViews[j].setTextColor(
+                                j == idx ? PRIMARY : MUTED);
+                        filterViews[j].setBackground(a.rounded(
+                                j == idx ? MainActivity.MINT_SOFT
+                                        : MainActivity.CARD, 999));
+                    }
+                    fillAuditList(auditList, month, filters[idx]);
+                }
+            });
+            filterViews[i] = chip;
+            filterRow.addView(chip);
+            if (i < filters.length - 1) {
+                View sp = new View(a);
+                filterRow.addView(sp, a.lp(a.dp(6), a.dp(1)));
+            }
+        }
+        auditBox.addView(filterRow);
+        auditBox.addView(auditList);
+        fillAuditList(auditList, month, "todos");
+        box.addView(auditBox);
         return box;
+    }
+
+    void fillAuditList(LinearLayout list, List<MainActivity.Tx> month,
+                       String filter) {
+        list.removeAllViews();
+        int shown = 0;
+        for (final MainActivity.Tx t : month) {
+            boolean counts = a.countable(t);
+            if ("excluidos".equals(filter) && counts) continue;
+            if ("receitas".equals(filter) && !t.income) continue;
+            if ("gastos".equals(filter) && t.income) continue;
+            shown++;
+            a.addSpace(list, 10);
+            LinearLayout row = a.row();
+            LinearLayout mid = a.col();
+            mid.addView(a.wrapLabel(a.tvW(t.desc, 13.5f,
+                    MainActivity.INK, 600)));
+            mid.addView(a.wrapLabel(a.tvW(a.dateStr(t.ts) + " • " + t.cat
+                    + " • " + (counts ? "Entra" : "Fora") + " • "
+                    + a.auditReason(t), 12, MUTED, 500)));
+            row.addView(mid, a.weightLp());
+            TextView val = a.fitMoney(a.num(a.tvW(
+                    (t.income ? "+ " : "− ") + a.money(t.cents), 13.5f,
+                    counts ? (t.income ? GREEN : MainActivity.INK) : MUTED,
+                    700)), 13.5f);
+            val.setGravity(Gravity.END);
+            row.addView(val, a.lp(a.dp(112),
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            a.pressEffect(row);
+            row.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { a.openTxDetail(t, row); }
+            });
+            list.addView(row);
+        }
+        if (shown == 0) {
+            a.addSpace(list, 10);
+            list.addView(a.tvW("Nada neste filtro.", 13, MUTED, 500));
+        }
     }
 
     void addCheckList(LinearLayout box, String title,
