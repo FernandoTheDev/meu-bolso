@@ -3010,8 +3010,14 @@ public class MainActivity extends Activity {
     }
 
     boolean hasSuggestion(Tx t) {
-        return t.suggestedCat != null && !t.suggestedCat.isEmpty()
-                && !t.suggestionDismissed && countable(t)
+        if (t.suggestedCat == null || t.suggestedCat.isEmpty()
+                || t.suggestionDismissed) return false;
+        // Rendimento ambíguo de cofrinho fica fora das receitas até
+        // confirmar, então a sugestão aparece mesmo sem contar.
+        if (t.tags != null && t.tags.contains("confirmar-rendimento")) {
+            return true;
+        }
+        return countable(t)
                 && ("Outros".equals(t.cat)
                         || (t.tags != null
                                 && t.tags.contains("confirmar-divida")));
@@ -3028,6 +3034,10 @@ public class MainActivity extends Activity {
                 && "Movimentação interna".equals(t.suggestedCat)) {
             return "É transferência para sua conta?";
         }
+        if (t.tags != null && t.tags.contains("confirmar-rendimento")) {
+            return "Parece rendimento do cofrinho. "
+                    + "Contar nas receitas?";
+        }
         return "Parece " + t.suggestedCat + ". Aplicar?";
     }
 
@@ -3036,6 +3046,7 @@ public class MainActivity extends Activity {
         String tags = t.tags == null || t.tags.isEmpty()
                 ? "open-finance" : t.tags;
         tags = PluggyImport.stripTag(tags, "confirmar-divida");
+        tags = PluggyImport.stripTag(tags, "confirmar-rendimento");
         tags = PluggyImport.stripTag(tags, "instituicao-financeira");
         if ("Movimentação interna".equals(t.cat)) {
             tags = PluggyImport.stripTag(tags, "divida-externa");
@@ -3051,6 +3062,13 @@ public class MainActivity extends Activity {
         } else {
             tags = PluggyImport.stripTag(tags, "movimentacao-interna");
             tags = PluggyImport.stripTag(tags, "divida-externa");
+            tags = PluggyImport.stripTag(tags, "resgate-cofrinho");
+            tags = PluggyImport.stripTag(tags, "aplicacao-cofrinho");
+            tags = PluggyImport.stripTag(tags, "conta-propria");
+            if ("Rendimentos".equals(t.cat)
+                    && !tags.contains("rendimento")) {
+                tags += ",rendimento";
+            }
         }
         t.tags = tags;
     }
@@ -3058,6 +3076,8 @@ public class MainActivity extends Activity {
     void applySuggestion(Tx t) {
         boolean confirmDebt = t.tags != null
                 && t.tags.contains("confirmar-divida");
+        boolean confirmYield = t.tags != null
+                && t.tags.contains("confirmar-rendimento");
         t.cat = t.suggestedCat;
         t.suggestedCat = "";
         t.catSource = Categorizer.SRC_MANUAL;
@@ -3069,6 +3089,19 @@ public class MainActivity extends Activity {
         // Confirmar dívida externa ou conta própria ensina a
         // contraparte: na próxima sincronização ela já vem decidida.
         if (confirmDebt && !t.catKey.isEmpty()) {
+            Categorizer.learn(features().catLearning, t.profileId, t.catKey,
+                    Categorizer.labelOf(t.catKey), t.cat, t.income, true,
+                    System.currentTimeMillis());
+        }
+        // Confirmar rendimento só ensina chave específica de
+        // rendimento. Chave genérica ("cofrinho") não vira
+        // associação: ela também é a chave do resgate, e resgate
+        // não pode virar receita por aprendizado.
+        if (confirmYield && !t.catKey.isEmpty()
+                && (t.catKey.contains("rendimento")
+                        || t.catKey.contains("rendeu")
+                        || t.catKey.contains("juros")
+                        || t.catKey.contains("remuneracao"))) {
             Categorizer.learn(features().catLearning, t.profileId, t.catKey,
                     Categorizer.labelOf(t.catKey), t.cat, t.income, true,
                     System.currentTimeMillis());
