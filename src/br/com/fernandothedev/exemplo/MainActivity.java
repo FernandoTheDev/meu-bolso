@@ -812,18 +812,53 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * v18: dinheiro nunca trunca nem quebra — 1 linha, sem reticências, e a
-     * fonte encolhe (autosize, Android 8+) até caber na largura da coluna.
+     * Dinheiro nunca trunca nem quebra: 1 linha, sem reticências, e a fonte
+     * encolhe até caber na largura real da view. O autosize do Android não
+     * encolheu no aparelho (projeção de milhões cortava o "R"), então a
+     * medida é manual: mede o texto no tamanho máximo e escala a fonte.
+     * Reage a mudança de texto (saldo animado, refresh) e de largura.
      */
-    TextView fitMoney(TextView t, float maxSp) {
+    TextView fitMoney(final TextView t, final float maxSp) {
         t.setSingleLine(true);
         t.setEllipsize(null);
-        if (Build.VERSION.SDK_INT >= 26) {
-            t.setAutoSizeTextTypeUniformWithConfiguration(10,
-                    Math.max(11, (int) Math.ceil(maxSp)), 1,
-                    android.util.TypedValue.COMPLEX_UNIT_SP);
+        if (t.getTag() == null) {
+            t.setTag(Float.valueOf(maxSp));
+            t.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence c, int a, int b, int n) { }
+                public void onTextChanged(CharSequence c, int a, int b, int n) { }
+                public void afterTextChanged(Editable e) { shrinkToFit(t); }
+            });
+            t.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                public void onLayoutChange(View v, int l, int tp, int r, int b,
+                                           int ol, int ot, int orr, int ob) {
+                    if (r - l != orr - ol) shrinkToFit(t);
+                }
+            });
+        } else {
+            t.setTag(Float.valueOf(maxSp));
         }
+        t.post(new Runnable() { public void run() { shrinkToFit(t); } });
         return t;
+    }
+
+    void shrinkToFit(TextView t) {
+        Object tag = t.getTag();
+        if (!(tag instanceof Float)) return;
+        float maxSp = (Float) tag;
+        int avail = t.getWidth() - t.getPaddingLeft() - t.getPaddingRight();
+        CharSequence text = t.getText();
+        if (avail <= 0 || text == null || text.length() == 0) return;
+        float scaled = getResources().getDisplayMetrics().scaledDensity;
+        Paint paint = new Paint(t.getPaint());
+        paint.setTextSize(maxSp * scaled);
+        float measured = paint.measureText(text.toString());
+        float size = maxSp;
+        if (measured > avail) {
+            size = Math.max(9f, maxSp * avail / measured * 0.99f);
+        }
+        if (Math.abs(t.getTextSize() / scaled - size) > 0.1f) {
+            t.setTextSize(size);
+        }
     }
 
     /** v18: fração de barra — 0% é vazio de verdade, 100% cheio sem passar;
@@ -2288,8 +2323,9 @@ public class MainActivity extends Activity {
         balTop.addView(eye);
         bal.addView(balTop);
         addSpace(bal, 10);
-        homeBalValue = num(tvW(hideBalance ? "R$ ••••••" : money(0), 40, Color.WHITE, 800));
-        bal.addView(homeBalValue);
+        homeBalValue = fitMoney(num(tvW(hideBalance ? "R$ ••••••" : money(0), 40, Color.WHITE, 800)), 40);
+        bal.addView(homeBalValue, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         if (!hideBalance) {
             animateMoney(homeBalValue, 0, balance());
             lastBalanceShown = balance();
@@ -2439,13 +2475,13 @@ public class MainActivity extends Activity {
                 mid.setPadding(dp(12), 0, dp(8), 0);
                 mid.addView(oneLine(tvW(pr.name, 15.5f, INK, 600)));
                 addSpace(mid, 2);
-                mid.addView(oneLine(tvW("gastou no mês", 12.5f, MUTED, 500)));
+                mid.addView(fitMoney(tvW("gastou no mês", 12.5f, MUTED, 500), 12.5f));
                 r.addView(mid, weightLp());
                 r.setLayoutParams(rowLp());
                 // v16: saiu/entrou empilhados à direita com largura explícita —
                 // "entrou R$ 3.900,00" não trunca mais ("R$ 3.90..." na v15)
                 LinearLayout vals = col();
-                vals.setLayoutParams(lp(dp(152), ViewGroup.LayoutParams.WRAP_CONTENT));
+                vals.setLayoutParams(lp(dp(148), ViewGroup.LayoutParams.WRAP_CONTENT));
                 TextView outV = fitMoney(num(tvW(signedMoney(monthOutOf(pr.id), false), 15.5f,
                         signedColor(monthOutOf(pr.id), false), 700)), 15.5f);
                 outV.setGravity(Gravity.END);
@@ -3006,7 +3042,7 @@ public class MainActivity extends Activity {
         cur.setLayoutParams(cp);
         cur.addView(eyebrow("Saldo atual no app", Color.rgb(170, 205, 195)));
         addSpace(cur, 6);
-        cur.addView(num(tvW(money(balance()), 31, Color.WHITE, 800)));
+        cur.addView(fitMoney(num(tvW(money(balance()), 31, Color.WHITE, 800)), 31));
         c.addView(cur);
 
         c.addView(eyebrow("Quanto você tem hoje (R$)", MUTED));
@@ -3559,8 +3595,8 @@ public class MainActivity extends Activity {
 
         statsDynamic.addView(eyebrow("Sobrou em " + rangeLabel, MUTED));
         addSpace(statsDynamic, 8);
-        TextView left = num(tvW(money(leftVal), 42,
-                leftVal < 0 ? RED : (leftVal == 0 ? INK : PRIMARY), 800));
+        TextView left = fitMoney(num(tvW(money(leftVal), 42,
+                leftVal < 0 ? RED : (leftVal == 0 ? INK : PRIMARY), 800)), 42);
         statsDynamic.addView(left);
         if (lastStatsShown != leftVal) {
             long from = lastStatsShown == Long.MIN_VALUE ? 0 : lastStatsShown;
@@ -3758,7 +3794,7 @@ public class MainActivity extends Activity {
                         12.5f, MUTED, 500), 12.5f));
                 r.addView(mid, weightLp());
                 LinearLayout vals = col();
-                vals.setLayoutParams(lp(dp(152), ViewGroup.LayoutParams.WRAP_CONTENT));
+                vals.setLayoutParams(lp(dp(148), ViewGroup.LayoutParams.WRAP_CONTENT));
                 TextView outV = fitMoney(num(tvW(signedMoney(sumFiltered(false, rangeFrom, rangeTo, null, pr.id), false), 15.5f,
                         signedColor(sumFiltered(false, rangeFrom, rangeTo, null, pr.id), false), 700)), 15.5f);
                 outV.setGravity(Gravity.END);
@@ -3987,7 +4023,7 @@ public class MainActivity extends Activity {
         LinearLayout c = col();
         c.addView(eyebrow("Total em " + rangeLabel, MUTED));
         addSpace(c, 8);
-        c.addView(num(tvW(money(total), 40, PRIMARY, 800)));
+        c.addView(fitMoney(num(tvW(money(total), 40, PRIMARY, 800)), 40));
         addSpace(c, 6);
         c.addView(tvW(pct + "% de todos os gastos do período", 14, MUTED, 500));
         addSpace(c, 26);
@@ -4083,8 +4119,8 @@ public class MainActivity extends Activity {
         LinearLayout c = col();
         c.addView(eyebrow("Sobrou no mês", MUTED));
         addSpace(c, 8);
-        c.addView(num(tvW(money(in - out), 40,
-                in - out < 0 ? RED : (in - out == 0 ? INK : PRIMARY), 800)));
+        c.addView(fitMoney(num(tvW(money(in - out), 40,
+                in - out < 0 ? RED : (in - out == 0 ? INK : PRIMARY), 800)), 40));
         addSpace(c, 26);
         c.addView(divider());
         c.addView(statLineSigned("Entradas", in, true));
@@ -4270,7 +4306,7 @@ public class MainActivity extends Activity {
         LinearLayout c = col();
         c.addView(eyebrow("Média por " + WEEKDAY_SHORT[idx] + " (90 dias)", MUTED));
         addSpace(c, 8);
-        c.addView(num(tvW(money(weekdayAvg(st, idx)), 40, PRIMARY, 800)));
+        c.addView(fitMoney(num(tvW(money(weekdayAvg(st, idx)), 40, PRIMARY, 800)), 40));
         addSpace(c, 26);
         c.addView(divider());
         c.addView(statLine("Total no período", money(st[0][idx]), INK));
@@ -8060,7 +8096,11 @@ public class MainActivity extends Activity {
         aboutMid.setPadding(dp(12), 0, dp(8), 0);
         aboutMid.addView(wordmark(18, INK));
         addSpace(aboutMid, 2);
-        aboutMid.addView(tvW("Meu Bolso • versão 13.0", 12.5f, MUTED, 500));
+        String versionName = "1.0.0";
+        try {
+            versionName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) { }
+        aboutMid.addView(tvW("Meu Bolso • versão " + versionName, 12.5f, MUTED, 500));
         aboutRow.addView(aboutMid, weightLp());
         aboutCard.addView(aboutRow);
         View div2 = divider();
@@ -8427,7 +8467,7 @@ public class MainActivity extends Activity {
         hero.setPadding(dp(22), dp(20), dp(22), dp(20));
         hero.addView(eyebrow("Total fixo do mês", Color.rgb(170, 205, 195)));
         addSpace(hero, 6);
-        hero.addView(num(tvW(money(total), 34, Color.WHITE, 800)));
+        hero.addView(fitMoney(num(tvW(money(total), 34, Color.WHITE, 800)), 34));
         addSpace(hero, 6);
         String nextTxt;
         List<FixedCost> pend = pendingFixedThisMonth();
@@ -8671,7 +8711,7 @@ public class MainActivity extends Activity {
         mid.setPadding(dp(13), 0, dp(10), 0);
         mid.addView(oneLine(tvW(b.name, 15.5f, INK, 600)));
         addSpace(mid, 3);
-        mid.addView(oneLine(num(tvW(moneyCompact(saved) + " de " + moneyCompact(b.target) + " • " + pct + "%", 12.5f, MUTED, 500))));
+        mid.addView(fitMoney(num(tvW(moneyCompact(saved) + " de " + moneyCompact(b.target) + " • " + pct + "%", 12.5f, MUTED, 500)), 12.5f));
         r.addView(mid, weightLp());
         r.addView(icon(R.drawable.ic_chevron_right, 20, MUTED));
         block.addView(r);
@@ -8703,7 +8743,7 @@ public class MainActivity extends Activity {
         hero.setPadding(dp(22), dp(20), dp(22), dp(20));
         hero.addView(eyebrow("Guardado nas caixinhas", Color.rgb(170, 205, 195)));
         addSpace(hero, 6);
-        hero.addView(num(tvW(money(totalSaved), 34, Color.WHITE, 800)));
+        hero.addView(fitMoney(num(tvW(money(totalSaved), 34, Color.WHITE, 800)), 34));
         addSpace(hero, 6);
         TextView nt = tvW(boxes.isEmpty()
                 ? "Guarde de pouquinho para uma viagem, um presente, o que for."

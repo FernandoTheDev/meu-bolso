@@ -667,14 +667,14 @@ public class BolsoFeatures {
         mid.addView(singleLine(a.tvW(title, 15.5f, INK, 600)));
         if (sub != null) {
             a.addSpace(mid, 2);
-            mid.addView(singleLine(a.tvW(sub, 12.5f, MUTED, 500)));
+            mid.addView(a.fitMoney(a.tvW(sub, 12.5f, MUTED, 500), 12.5f));
         }
         r.addView(mid, a.weightLp());
         if (right != null) {
             // v16: largura explícita à direita (padrão defensivo da linha de custo fixo)
             TextView val = a.fitMoney(a.num(a.tvW(right, 15.5f, rightColor, 700)), 15.5f);
             val.setGravity(Gravity.END);
-            r.addView(val, a.lp(a.dp(140), ViewGroup.LayoutParams.WRAP_CONTENT));
+            r.addView(val, a.lp(a.dp(154), ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         return r;
     }
@@ -887,7 +887,7 @@ public class BolsoFeatures {
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         hero.addView(a.eyebrow("Total nas contas", Color.rgb(170, 205, 195)));
         a.addSpace(hero, 6);
-        hero.addView(a.num(a.tvW(a.money(total), 31, Color.WHITE, 800)));
+        hero.addView(a.fitMoney(a.num(a.tvW(a.money(total), 31, Color.WHITE, 800)), 31));
         a.addSpace(hero, 4);
         hero.addView(a.tvW("Conta ativa para lançamentos novos: "
                 + accountName(activeAccountId()), 13, Color.rgb(190, 220, 210), 500));
@@ -1284,7 +1284,7 @@ public class BolsoFeatures {
         hero.addView(a.eyebrow(invoice > 0 ? "Fatura atual" : "Sem fatura aberta",
                 Color.rgb(170, 205, 195)));
         a.addSpace(hero, 6);
-        hero.addView(a.num(a.tvW(a.money(invoice), 31, Color.WHITE, 800)));
+        hero.addView(a.fitMoney(a.num(a.tvW(a.money(invoice), 31, Color.WHITE, 800)), 31));
         a.addSpace(hero, 4);
         hero.addView(a.tvW(invoice > 0
                 ? "Vence em " + a.dateStr(due) + " • sai da conta "
@@ -2113,7 +2113,7 @@ public class BolsoFeatures {
                     + a.money(pr.fixedMonthly) + " fixos"
                     + (m[1] > 0 ? " • −" + a.money(m[1]) + " parcelas" : "");
             list.addView(compactRow(R.drawable.ic_chart, MINT_SOFT, PRIMARY,
-                    capitalize(monthYearLabel(m[0])), sub,
+                    capitalize(monthShortLabel(m[0])), sub,
                     a.money(m[2]), m[2] < 0 ? RED : INK));
         }
         body.addView(list);
@@ -3467,9 +3467,9 @@ public class BolsoFeatures {
             long[] m = pr.months.get(i);
             if (i > 0) projList.addView(insetDivider());
             projList.addView(compactRow(R.drawable.ic_chart, MINT_SOFT, PRIMARY,
-                    capitalize(monthYearLabel(m[0])),
-                    m[1] > 0 ? "Parcelas de " + a.money(m[1]) + " no mês"
-                            : "Sem parcelas no mês",
+                    capitalize(monthShortLabel(m[0])),
+                    m[1] > 0 ? "parcelas " + a.money(m[1])
+                            : "sem parcelas",
                     a.money(m[2]), m[2] < 0 ? RED : INK));
         }
         parent.addView(projList);
