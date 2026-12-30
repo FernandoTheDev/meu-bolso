@@ -39,6 +39,103 @@ public final class PluggyImport {
         saída de fluxo do mês, sem ser despesa de consumo. */
     public static final String CAT_DEBT = "Dívidas e financiamentos";
 
+    /** Configuração do usuário para movimentações de dinheiro nos
+        indicadores do mês, igual à folha do Mercado Pago: desligado
+        por padrão. Ligado, a pessoa escolhe incluir transferência
+        para conta própria e/ou saque nas entradas/gastos do mês. */
+    public static class FlowSettings {
+        public boolean includeOwnTransfers = false;
+        public boolean includeWithdrawals = false;
+    }
+
+    /**
+     * Regra única de fluxo do mês: home, Estatísticas, assistente,
+     * orçamento e auditoria leem daqui, sem caminho paralelo. Saldo e
+     * extrato sempre mostram o lançamento; aqui decide só se ele entra
+     * nos indicadores de entradas/gastos do mês.
+     */
+    public static boolean countsInFlow(boolean income, String cat,
+                                       String kind, String tags,
+                                       long ts, long nowMs,
+                                       FlowSettings settings) {
+        String tg = tags == null ? "" : tags;
+        if ("box".equals(kind) || "Ajuste".equals(cat)) return false;
+        if (ts > endOfToday(nowMs)) return false;
+        if (tg.contains("duplicado-pendente")) return false;
+        if (tg.contains("saque")) {
+            return settings != null && settings.includeWithdrawals;
+        }
+        if (tg.contains("movimentacao-interna")) {
+            // Só transferência para conta própria pode entrar pela
+            // configuração. Resgate de cofrinho/reserva continua fora:
+            // é dinheiro guardado voltando, não receita nova.
+            return tg.contains("conta-propria")
+                    && settings != null && settings.includeOwnTransfers;
+        }
+        if (tg.contains("pagamento-fatura") || tg.contains("estorno")) {
+            return false;
+        }
+        return true;
+    }
+
+    /** Motivo curto da decisão, para a auditoria por lançamento. */
+    public static String auditReason(boolean income, String cat,
+                                     String kind, String tags,
+                                     long ts, long nowMs,
+                                     FlowSettings settings,
+                                     String catSource) {
+        String tg = tags == null ? "" : tags;
+        boolean counts = countsInFlow(income, cat, kind, tags, ts, nowMs,
+                settings);
+        String reason;
+        if (ts > endOfToday(nowMs)) {
+            reason = "Data futura: ainda não entrou no mês";
+        } else if (tg.contains("resgate-cofrinho")) {
+            reason = "Resgate de cofrinho: movimentação interna, fora das receitas";
+        } else if (tg.contains("aplicacao-cofrinho")) {
+            reason = "Aplicação/cofrinho: movimentação interna, fora dos gastos";
+        } else if (tg.contains("saque")) {
+            reason = counts
+                    ? "Saque incluído pela sua configuração"
+                    : "Saque: dinheiro mudou de lugar, fora dos gastos";
+        } else if (tg.contains("conta-propria")) {
+            reason = counts
+                    ? "Transferência para conta própria incluída pela sua configuração"
+                    : "Transferência para conta própria";
+        } else if (tg.contains("movimentacao-interna")) {
+            reason = "Movimentação interna: fora dos indicadores";
+        } else if (tg.contains("estorno")) {
+            reason = income
+                    ? "Estorno: abate o gasto, fora das receitas"
+                    : "Estorno: gasto devolvido, fora dos gastos";
+        } else if (tg.contains("pagamento-fatura")) {
+            reason = "Fatura com compras já contabilizadas";
+        } else if (tg.contains("divida-externa")
+                || CAT_DEBT.equals(cat)) {
+            reason = income
+                    ? "Empréstimo: fora das receitas"
+                    : "Pagamento de dívida externa";
+        } else if (tg.contains("rendimento")
+                || "Rendimentos".equals(cat)) {
+            reason = "Rendimento";
+        } else if ("Ajuste".equals(cat)) {
+            reason = "Ajuste de saldo: fora dos indicadores";
+        } else if ("box".equals(kind)) {
+            reason = "Caixinha: fora dos indicadores";
+        } else if (tg.contains("duplicado-pendente")) {
+            reason = "Duplicado pendente: fora dos indicadores";
+        } else {
+            reason = income ? "Receita de terceiro" : "Gasto do mês";
+        }
+        if (Categorizer.SRC_MANUAL.equals(catSource)) {
+            return "Manual: " + reason;
+        }
+        if (Categorizer.SRC_LEARNED.equals(catSource)) {
+            return "Aprendido: " + reason;
+        }
+        return reason;
+    }
+
     // ---------- mês pela data do lançamento (split ano/mês, fuso BR) ----------
 
     /** Ano*12+mês (0-11) da data local do lançamento. É isto, e só isto,
@@ -482,9 +579,16 @@ public final class PluggyImport {
                 if ("CREDIT".equals(type)) t.income = true;
                 else if ("DEBIT".equals(type)) t.income = false;
                 else t.income = amount > 0;
-                // Aprendizado da pessoa manda mais que qualquer regra:
-                // se ela já disse que Nu Pagamentos é dívida externa ou
-                // conta própria, a sincronização obedece.
+                // Sinal forte explícito (resgate, rendimento, saque,
+                // aplicação, conta própria) decide antes do
+                // aprendizado genérico de contraparte.
+                if (applyStrongMovement(t, classifyText, ownerName)) {
+                    // tratado: resgate fora das receitas, rendimento
+                    // contando uma vez, saque fora dos gastos.
+                } else {
+                // Aprendizado da pessoa manda no resto: se ela já disse
+                // que Nu Pagamentos é dívida externa ou conta própria,
+                // a sincronização obedece.
                 Categorizer.Association learnedAssoc = learnedFor(
                         learned, profileId, desc, descRaw, t.income);
                 if (learnedAssoc != null && learnedAssoc.auto) {
@@ -533,6 +637,7 @@ public final class PluggyImport {
                     applyClassification(t, Categorizer.classify(desc, descRaw + " " + extra,
                             pluggyCat, operationType, t.income, profileId, learned));
                     t.tags = tagsFor(pluggyCat);
+                }
                 }
             }
             if ("Movimentação interna".equals(t.cat)
@@ -731,7 +836,7 @@ public final class PluggyImport {
         t.cardPayment = false;
         if ("Movimentação interna".equals(assoc.cat)) {
             t.countsFlow = false;
-            t.tags = "open-finance,movimentacao-interna";
+            t.tags = "open-finance,movimentacao-interna,conta-propria";
         } else if (CAT_DEBT.equals(assoc.cat)) {
             t.countsFlow = true;
             t.tags = "open-finance,divida-externa";
@@ -866,7 +971,7 @@ public final class PluggyImport {
             // Contraparte é o dono: dinheiro mudando de banco, mesmo
             // citando instituição ou fatura.
             t.tags = "open-finance";
-            markInternal(t);
+            markInternal(t, "conta-propria");
             t.cardPayment = false;
             return true;
         }
@@ -914,6 +1019,176 @@ public final class PluggyImport {
         return d;
     }
 
+    /** Rendimento de verdade: conta uma vez como receita. "Rendimento
+        do cofrinho" é rendimento, não resgate: a palavra cofrinho
+        sozinha não pode jogar o rendimento para movimentação interna
+        (era o buraco dos R$ 0,09 na divergência de dezembro). */
+    public static boolean isYield(String text, String operationType) {
+        String op = operationType == null ? ""
+                : operationType.toUpperCase(Locale.US);
+        if (op.contains("RENDIMENTO")) return true;
+        String n = " " + normalize(text) + " ";
+        return n.contains("rendimento") || n.contains("cashback")
+                || n.contains("dividendo")
+                || n.contains("juros recebidos")
+                || n.contains("juros creditados")
+                || n.contains("rendimento do cofrinho")
+                || n.contains("rendimento da reserva")
+                || n.contains("rendimento da caixinha");
+    }
+
+    /** Resgate de cofrinho/reserva/aplicação voltando para a conta:
+        dinheiro guardado mudando de lugar, nunca receita. Inclui as
+        descrições genéricas do Mercado Pago sem a palavra resgate
+        ("dinheiro retirado", "retirada do cofrinho"). */
+    public static boolean isSavingsRescue(String text,
+                                          String operationType) {
+        String op = operationType == null ? ""
+                : operationType.toUpperCase(Locale.US);
+        if (op.contains("RESGATE")) return true;
+        String n = " " + normalize(text) + " ";
+        String[] phrases = {
+                "resgate", "resgatado", "dinheiro retirado",
+                "retirada do cofrinho", "retirada da reserva",
+                "retirada da caixinha", "retirado do cofrinho",
+                "retirado da reserva", "retirado da caixinha",
+                "volta da reserva", "voltou da reserva",
+                "volta do cofrinho", "saida do cofrinho",
+                "saida da reserva", "dinheiro que voltou"
+        };
+        for (String phrase : phrases) if (n.contains(phrase)) return true;
+        return false;
+    }
+
+    /** Dinheiro guardando em cofrinho/reserva/aplicação: fora dos
+        gastos, igual ao resgate fora das receitas. */
+    public static boolean isSavingsDeposit(String text,
+                                           String operationType) {
+        String op = operationType == null ? ""
+                : operationType.toUpperCase(Locale.US);
+        if (op.contains("APLICACAO") || op.equals("APLIC_FINANCEIRA")) {
+            return true;
+        }
+        String n = " " + normalize(text) + " ";
+        String[] phrases = {
+                "aplicacao", "aplicado", "dinheiro guardado",
+                "guardado no cofrinho", "guardado na reserva",
+                "guardado na caixinha", "guardar no cofrinho",
+                "guardar na reserva", "deposito no cofrinho",
+                "deposito na reserva", "dinheiro reservado",
+                "reserva programada", "guardar na caixinha"
+        };
+        for (String phrase : phrases) if (n.contains(phrase)) return true;
+        return false;
+    }
+
+    /** Saque em dinheiro vivo, por sinal real: operationType de saque
+        ou descrição de ATM/terminal. Nome solto de banco não basta. */
+    public static boolean isWithdrawal(String text, String operationType) {
+        String op = operationType == null ? ""
+                : operationType.toUpperCase(Locale.US);
+        if (op.contains("SAQUE") || op.contains("WITHDRAWAL")
+                || op.contains("ATM")) return true;
+        String n = " " + normalize(text).replaceAll("[^a-z0-9 ]", " ")
+                .replaceAll("\\s+", " ") + " ";
+        return n.contains(" saque ") || n.contains("saque em")
+                || n.contains("saque no") || n.contains("saque na")
+                || n.contains(" atm ") || n.contains("terminal 24h")
+                || n.contains("banco24horas")
+                || n.contains("banco 24 horas")
+                || n.contains("caixa eletronico")
+                || n.contains("retirada em dinheiro")
+                || n.contains("retirada no caixa");
+    }
+
+    /** Transferência para conta da própria pessoa, com prova no texto:
+        mesma titularidade, conta própria ou o nome do dono como
+        contraparte com banco/conta de destino. */
+    public static boolean isOwnTransfer(String text, String operationType,
+                                        String ownerName) {
+        String n = " " + normalize(text) + " ";
+        if (n.contains("mesma titularidade") || n.contains("conta propria")
+                || n.contains("propria conta") || n.contains("pix para si")
+                || n.contains("transferencia para si")
+                || n.contains("transferencia entre contas")
+                || n.contains("entre suas contas")) return true;
+        String owner = normalize(ownerName);
+        if (owner.contains(" ") && (n.contains("pix")
+                || n.contains("transferencia") || n.contains("ted"))
+                && n.contains(" " + owner + " ")) return true;
+        String first = firstToken(owner);
+        if (first.length() >= 3 && (n.contains("pix")
+                || n.contains("transferencia") || n.contains("ted"))) {
+            String key = Categorizer.extractKey(text);
+            if (keyHasOwner(key, first)
+                    && (n.contains("conta") || sameBankMention(text, text))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Movimentação forte com sinal explícito no texto/tipo: rendimento,
+     * resgate, aplicação, saque e conta própria decidem antes de
+     * aprendizado genérico de contraparte, porque "resgate do
+     * cofrinho" não vira receita só porque o intermediário já foi
+     * categorizado antes. Retorna true se tratou o lançamento.
+     * Resgate com rendimento embutido no mesmo lançamento sai inteiro
+     * das receitas: sem separar principal de rendimento, contar o
+     * valor todo duplicaria o principal; rendimento em lançamento
+     * separado conta uma vez.
+     */
+    public static boolean applyStrongMovement(Tx t, String text,
+                                              String ownerName) {
+        String op = t.operationType == null ? "" : t.operationType;
+        if (t.income && isSavingsRescue(text, op)) {
+            t.countsFlow = false;
+            t.cardPayment = false;
+            t.cat = "Movimentação interna";
+            t.catSource = Categorizer.SRC_AUTO;
+            t.suggestedCat = "";
+            t.tags = "open-finance,movimentacao-interna,resgate-cofrinho";
+            return true;
+        }
+        if (t.income && isYield(text, op)) {
+            t.countsFlow = true;
+            t.cardPayment = false;
+            t.cat = "Rendimentos";
+            t.catSource = Categorizer.SRC_AUTO;
+            t.suggestedCat = "";
+            t.tags = "open-finance,rendimento";
+            return true;
+        }
+        if (!t.income && isWithdrawal(text, op)) {
+            // Fora dos gastos por padrão; a configuração do usuário
+            // pode incluir pela regra única countsInFlow.
+            t.countsFlow = false;
+            t.cardPayment = false;
+            t.cat = "Saque";
+            t.catSource = Categorizer.SRC_AUTO;
+            t.suggestedCat = "";
+            t.tags = "open-finance,saque";
+            return true;
+        }
+        if (!t.income && isSavingsDeposit(text, op)) {
+            t.countsFlow = false;
+            t.cardPayment = false;
+            t.cat = "Movimentação interna";
+            t.catSource = Categorizer.SRC_AUTO;
+            t.suggestedCat = "";
+            t.tags = "open-finance,movimentacao-interna,aplicacao-cofrinho";
+            return true;
+        }
+        if (isOwnTransfer(text, op, ownerName)) {
+            t.tags = "open-finance";
+            markInternal(t, "conta-propria");
+            t.cardPayment = false;
+            return true;
+        }
+        return false;
+    }
+
     /**
      * Movimentação interna: o dinheiro só mudou de lugar. Não é renda nem
      * gasto, igual à análise do banco. Sinais fortes: operationType de
@@ -924,6 +1199,9 @@ public final class PluggyImport {
      */
     public static boolean isInternalMovement(String text, String operationType,
                                              String ownerName) {
+        // Rendimento é receita, mesmo citando cofrinho/reserva.
+        if (isYield(text, operationType)
+                && !isSavingsRescue(text, operationType)) return false;
         String op = operationType == null ? "" : operationType.toUpperCase(Locale.US);
         if (op.contains("RESGATE_APLIC") || op.contains("APLICACAO")
                 || op.equals("APLIC_FINANCEIRA")) return true;
@@ -1005,7 +1283,7 @@ public final class PluggyImport {
                 String key = keyOf(t);
                 if (outKeys.contains(t.profileId + "|" + key)
                         && inKeys.contains(t.profileId + "|" + key)) {
-                    markInternal(t);
+                    markInternal(t, "conta-propria");
                 }
             }
         }
@@ -1035,8 +1313,10 @@ public final class PluggyImport {
                 // manda: mesma chave entre contas, chave do dono ou os
                 // dois lados só citando o próprio banco.
                 if (ownerKey || bankOnly || (sameKey && diffAccount)) {
-                    markInternal(a);
-                    markInternal(b);
+                    String extra = bankOnly && !ownerKey
+                            ? "" : "conta-propria";
+                    markInternal(a, extra);
+                    markInternal(b, extra);
                     break;
                 }
             }
@@ -1147,7 +1427,7 @@ public final class PluggyImport {
 
 
     /** Versão da migração de reparo do fluxo gravado no aparelho. */
-    public static final int FLOW_REPAIR_VERSION = 2;
+    public static final int FLOW_REPAIR_VERSION = 3;
 
     public static int migrateStoredFlow(List<Tx> txs,
                                         Map<String, String> ownerNames,
@@ -1207,11 +1487,18 @@ public final class PluggyImport {
             t.tags = stripTag(t.tags, "confirmar-divida");
             t.tags = stripTag(t.tags, "instituicao-financeira");
             t.tags = stripTag(t.tags, "emprestimo-entrada");
+            t.tags = stripTag(t.tags, "resgate-cofrinho");
+            t.tags = stripTag(t.tags, "aplicacao-cofrinho");
+            t.tags = stripTag(t.tags, "conta-propria");
+            t.tags = stripTag(t.tags, "saque");
+            t.tags = stripTag(t.tags, "rendimento");
             if (!cardLeg) t.tags = stripTag(t.tags, "pagamento-fatura");
             if (!isRefund(t.desc, "")) t.tags = stripTag(t.tags, "estorno");
             if ("Movimentação interna".equals(t.cat)
                     || "Estorno".equals(t.cat)
                     || "Financiamento".equals(t.cat)
+                    || "Saque".equals(t.cat)
+                    || "Rendimentos".equals(t.cat)
                     || CAT_DEBT.equals(t.cat)
                     || (!cardLeg && "Cartão de crédito".equals(t.cat))) {
                 t.cat = "Outros";
@@ -1253,12 +1540,28 @@ public final class PluggyImport {
                 if (!t.tags.contains("estorno")) t.tags += ",estorno";
             }
             markRefundPairs(e.getValue());
+            // Sinal forte explícito antes de dívida/aprendizado
+            // genérico: resgate antigo gravado como receita sai das
+            // receitas, rendimento do cofrinho volta a contar uma
+            // vez, saque sai dos gastos. Manual/aprendido protegido.
+            for (Tx t : e.getValue()) {
+                if (isProtected(t, learnedInternalKeys)) continue;
+                if (t.income && t.tags.contains("estorno")) continue;
+                if (!t.countsFlow && !t.income
+                        && t.tags.contains("estorno-par")) continue;
+                applyStrongMovement(t, t.desc, owner);
+            }
             // Fatura/dívida com sinais combinados, antes da
             // movimentação interna genérica: nome de banco sozinho
             // vira sugestão, sinal explícito decide, aprendizado manda.
             for (Tx t : e.getValue()) {
                 if (isProtected(t, learnedInternalKeys)) continue;
                 if (!t.countsFlow && !t.income) continue;
+                if (t.tags.contains("resgate-cofrinho")
+                        || t.tags.contains("aplicacao-cofrinho")
+                        || t.tags.contains("saque")
+                        || t.tags.contains("rendimento")
+                        || t.tags.contains("conta-propria")) continue;
                 if (t.income && t.tags.contains("estorno")) continue;
                 Categorizer.Association assoc = learnedFor(
                         learned, t.profileId, t.desc, "", t.income);
@@ -1293,8 +1596,11 @@ public final class PluggyImport {
             for (Tx t : e.getValue()) {
                 if (isProtected(t, learnedInternalKeys)) continue;
                 if (!t.countsFlow || isDebtDecided(t)) continue;
+                if (t.tags.contains("rendimento")
+                        || t.tags.contains("saque")) continue;
                 if (isInternalMovement(t.desc, t.operationType, owner)) {
-                    markInternal(t);
+                    markInternal(t, isOwnTransfer(t.desc, t.operationType,
+                            owner) ? "conta-propria" : "");
                 }
             }
             markInternalPairs(e.getValue(), owner);
@@ -1336,7 +1642,9 @@ public final class PluggyImport {
         return t.tags != null && t.tags.contains("divida-externa");
     }
 
-    static void markInternal(Tx t) {
+    static void markInternal(Tx t) { markInternal(t, ""); }
+
+    static void markInternal(Tx t, String extraTag) {
         t.countsFlow = false;
         t.cat = "Movimentação interna";
         t.catSource = Categorizer.SRC_AUTO;
@@ -1345,6 +1653,10 @@ public final class PluggyImport {
                 "confirmar-divida");
         if (!t.tags.contains("movimentacao-interna")) {
             t.tags += ",movimentacao-interna";
+        }
+        if (extraTag != null && !extraTag.isEmpty()
+                && !t.tags.contains(extraTag)) {
+            t.tags += "," + extraTag;
         }
     }
 
@@ -1485,6 +1797,9 @@ public final class PluggyImport {
                 if (!out.tags.contains("movimentacao-interna")) {
                     out.tags += ",movimentacao-interna";
                 }
+                if (!out.tags.contains("conta-propria")) {
+                    out.tags += ",conta-propria";
+                }
             } else if (CAT_DEBT.equals(existingCat)) {
                 out.tags = stripTag(out.tags, "movimentacao-interna");
                 out.tags = stripTag(out.tags, "pagamento-fatura");
@@ -1495,6 +1810,12 @@ public final class PluggyImport {
                 out.tags = stripTag(out.tags, "movimentacao-interna");
                 out.tags = stripTag(out.tags, "pagamento-fatura");
                 out.tags = stripTag(out.tags, "divida-externa");
+                out.tags = stripTag(out.tags, "resgate-cofrinho");
+                out.tags = stripTag(out.tags, "aplicacao-cofrinho");
+                out.tags = stripTag(out.tags, "conta-propria");
+                if (!"Saque".equals(existingCat)) {
+                    out.tags = stripTag(out.tags, "saque");
+                }
             }
             return out;
         }
