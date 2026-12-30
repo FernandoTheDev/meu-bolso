@@ -628,7 +628,8 @@ public class OpenFinance {
                     throw new SyncException(PluggyImport.httpErrorMessage(pageResult.code));
                 }
                 PluggyImport.Page page = PluggyImport.parseTransactions(
-                        pageResult.body, account, profile.id);
+                        pageResult.body, account, profile.id, profile.name,
+                        System.currentTimeMillis());
                 data.txs.addAll(page.txs);
                 data.skippedZero += page.skippedZero;
                 url = page.next;
@@ -649,7 +650,7 @@ public class OpenFinance {
         conn.setReadTimeout(30000);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
-        conn.setRequestProperty("User-Agent", "MeuBolso/1.2.0");
+        conn.setRequestProperty("User-Agent", "MeuBolso/1.2.1");
         if (apiKey != null) conn.setRequestProperty("X-API-KEY", apiKey);
         if (body != null) {
             conn.setDoOutput(true);
@@ -761,6 +762,10 @@ public class OpenFinance {
             if (t != null) fillTx(t, incoming, profile);
         }
         ensureCategory("Cartão de crédito");
+        // Categorias que só o import cria (Jogos de azar, Taxas,
+        // Rendimentos, Movimentação interna) entram na lista do app.
+        for (PluggyImport.Tx incoming : data.txs) ensureCategory(incoming.cat);
+        markStalePendingDuplicates(profile, data);
 
         // Saldo conferido com o banco: a diferença entre o saldo real e a
         // soma do extrato importado vira um ajuste visível, categoria
@@ -774,6 +779,33 @@ public class OpenFinance {
         f.save();
         return new int[]{plan.toCreate.size(), plan.toUpdate.size(),
                 plan.skippedTombstone};
+    }
+
+    /**
+     * Duplicado antigo: o PENDING entrou numa sincronização anterior e
+     * agora só o POSTED equivalente veio. O antigo sai do fluxo (tag
+     * duplicado-pendente), sem sumir do extrato nem mexer no saldo.
+     */
+    void markStalePendingDuplicates(MainActivity.Profile profile, SyncData data) {
+        Set<String> incomingRefs = new HashSet<String>();
+        for (PluggyImport.Tx incoming : data.txs) incomingRefs.add(incoming.externalId);
+        for (MainActivity.Tx local : a.txs) {
+            if (!"openfinance".equals(local.kind)) continue;
+            if (!profile.id.equals(local.profileId)) continue;
+            if (local.refId == null || incomingRefs.contains(local.refId)) continue;
+            if (local.tags != null && local.tags.contains("duplicado-pendente")) continue;
+            for (PluggyImport.Tx incoming : data.txs) {
+                if (!"POSTED".equals(incoming.status)) continue;
+                if (PluggyImport.sameMovement(local.accountId, local.income,
+                        local.cents, local.desc, local.ts,
+                        incoming.accountExternalId, incoming.income,
+                        incoming.cents, incoming.desc, incoming.ts)) {
+                    local.tags = (local.tags == null ? "open-finance" : local.tags)
+                            + ",duplicado-pendente";
+                    break;
+                }
+            }
+        }
     }
 
     void fillTx(MainActivity.Tx t, PluggyImport.Tx incoming,

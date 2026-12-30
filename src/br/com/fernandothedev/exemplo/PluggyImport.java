@@ -59,6 +59,11 @@ public final class PluggyImport {
         public long ts;
         public String tags = "open-finance";
         public boolean cardPayment = false; // perna de pagamento de fatura
+        public String status = "";          // POSTED | PENDING (Pluggy)
+        public String operationType = "";   // PIX, RESGATE_APLIC_FINANCEIRA...
+        // false = fica no extrato e no saldo, mas não é entrada nem gasto
+        // do mês (movimentação interna, fatura, agendado futuro, duplicado).
+        public boolean countsFlow = true;
     }
 
     public static class Page {
@@ -216,6 +221,11 @@ public final class PluggyImport {
      * para não contar como renda nem como gasto de novo.
      */
     public static Page parseTransactions(String json, Account account, String profileId) {
+        return parseTransactions(json, account, profileId, "", System.currentTimeMillis());
+    }
+
+    public static Page parseTransactions(String json, Account account, String profileId,
+                                         String ownerName, long nowMs) {
         Page page = new Page();
         Object root = parseJson(json);
         if (root instanceof Map) {
@@ -232,8 +242,15 @@ public final class PluggyImport {
             long ts = parseDate(str(m.get("date")));
             if (ts <= 0) { page.skippedInvalid++; continue; }
             String desc = cleanDesc(firstStr(m, "description", "descriptionRaw"));
+            String descRaw = cleanDesc(str(m.get("descriptionRaw")));
             String pluggyCat = str(m.get("category"));
             String type = str(m.get("type")).toUpperCase(Locale.US);
+            String status = str(m.get("status")).toUpperCase(Locale.US);
+            String operationType = str(m.get("operationType")).toUpperCase(Locale.US);
+            String extra = str(m.get("operationTypeAdditionalInfo"));
+            // Texto completo para classificar: no Passport a category
+            // costuma vir nula, então a descrição é a fonte principal.
+            String classifyText = desc + " " + descRaw + " " + extra + " " + pluggyCat;
 
             Tx t = new Tx();
             t.cents = cents;
@@ -242,45 +259,65 @@ public final class PluggyImport {
             t.accountExternalId = accountExternalId(profileId, account.id);
             t.externalId = txExternalId(profileId, str(m.get("id")), account.id,
                     ts, cents, desc);
+            t.status = status;
+            t.operationType = operationType;
 
             if (account.isCredit()) {
                 boolean creditLeg = "CREDIT".equals(type)
                         || (type.isEmpty() && amount < 0);
-                if (creditLeg && isRefund(desc, pluggyCat)) {
+                if (creditLeg && (isRefund(classifyText, pluggyCat)
+                        || "ESTORNO".equals(operationType))) {
                     t.income = true;
-                    t.cat = "Outros";
+                    t.cat = mapCategory(pluggyCat, classifyText, false);
                     t.tags = "open-finance,estorno";
                 } else if (creditLeg) {
                     // Pagamento da fatura: entra na conta do cartão para
                     // abater o que foi comprado, sem virar renda do mês.
                     t.income = true;
                     t.cardPayment = true;
+                    t.countsFlow = false;
                     t.cat = "Cartão de crédito";
                     t.tags = "open-finance,pagamento-fatura";
                     if (desc.isEmpty()) t.desc = "Pagamento de fatura";
                 } else {
                     t.income = false;
-                    t.cat = mapCategory(pluggyCat, desc, false);
+                    t.cat = mapCategory(pluggyCat, classifyText, false, operationType);
                     t.tags = tagsFor(pluggyCat);
                 }
             } else {
                 if ("CREDIT".equals(type)) t.income = true;
                 else if ("DEBIT".equals(type)) t.income = false;
                 else t.income = amount > 0;
-                if (!t.income && isInvoicePayment(desc, pluggyCat)) {
+                if (isInvoicePayment(classifyText, pluggyCat)
+                        || "PAGAMENTO_FATURA".equals(operationType)) {
                     // A compra já contou como gasto no cartão; pagar a
                     // fatura pelo banco não pode contar o gasto de novo.
                     t.cardPayment = true;
+                    t.countsFlow = false;
                     t.cat = "Cartão de crédito";
                     t.tags = "open-finance,pagamento-fatura";
+                } else if (isInternalMovement(classifyText, operationType, ownerName)) {
+                    // Dinheiro que só mudou de lugar (aplicação, resgate,
+                    // caixinha/reserva, transferência entre contas próprias):
+                    // continua no extrato e no saldo, fora do fluxo do mês.
+                    // Era isto que inflava entradas E gastos sem mudar o saldo.
+                    t.countsFlow = false;
+                    t.cat = "Movimentação interna";
+                    t.tags = "open-finance,movimentacao-interna";
                 } else {
-                    t.cat = mapCategory(pluggyCat, desc, t.income);
+                    t.cat = mapCategory(pluggyCat, classifyText, t.income, operationType);
                     t.tags = tagsFor(pluggyCat);
                 }
             }
             String currency = str(m.get("currencyCode"));
             if (!currency.isEmpty() && !"BRL".equalsIgnoreCase(currency)) {
                 t.tags += ",moeda-" + currency.toLowerCase(Locale.US);
+            }
+            if ("PENDING".equals(status) && ts > nowMs) {
+                // Agendado/parcela futura: ainda não mexeu no mês. Compra de
+                // cartão pendente já realizada tem data passada e conta.
+                t.countsFlow = false;
+                t.tags += ",pendente-futuro";
             }
             if (t.desc.isEmpty()) t.desc = t.income ? "Entrada do banco" : "Gasto do banco";
             page.txs.add(t);
@@ -317,46 +354,175 @@ public final class PluggyImport {
     }
 
     /**
-     * Categoria da Pluggy (geralmente em inglês) para as categorias do
-     * Bolso. O que não casa vira Outros, com a categoria original guardada
-     * nas tags para não perder a informação.
+     * Movimentação interna: o dinheiro só mudou de lugar. Não é renda nem
+     * gasto, igual à análise do banco. Sinais fortes: operationType de
+     * resgate/aplicação e descrições de caixinha/reserva/cofrinho,
+     * aplicação/resgate e transferência de mesma titularidade.
+     * TRANSFERENCIA_MESMA_INSTITUICAO sozinha NÃO basta: pode ser Pix para
+     * outra pessoa no mesmo banco, e isso é gasto/entrada de verdade.
+     */
+    public static boolean isInternalMovement(String text, String operationType,
+                                             String ownerName) {
+        String op = operationType == null ? "" : operationType.toUpperCase(Locale.US);
+        if (op.contains("RESGATE_APLIC") || op.contains("APLICACAO")
+                || op.equals("APLIC_FINANCEIRA")) return true;
+        String n = " " + normalize(text) + " ";
+        String[] phrases = {
+                "aplicacao", "resgate", "caixinha", "cofrinho",
+                "dinheiro reservado", "dinheiro guardado", "reserva programada",
+                "guardar na reserva", "retirada da reserva", "reserva rende",
+                "mesma titularidade", "conta propria", "propria conta",
+                "transferencia entre contas", "entre suas contas",
+                "movimentacao interna", "transferencia interna",
+                "pix para si", "transferencia para si",
+                "investimento aplicado", "aplicado em cdb", "aplicacao cdb",
+                "tesouro direto", "fundo de investimento"
+        };
+        for (String phrase : phrases) if (n.contains(phrase)) return true;
+        // Pix/transferência para o próprio nome completo (2+ partes do nome
+        // na descrição) é dinheiro mudando de banco, não gasto.
+        String owner = normalize(ownerName);
+        if (owner.contains(" ") && (n.contains("pix") || n.contains("transferencia")
+                || n.contains("ted")) && n.contains(" " + owner + " ")) return true;
+        return false;
+    }
+
+    /**
+     * Par de pernas entre contas vinculadas da mesma pessoa: sai de uma,
+     * entra na outra, mesmo valor, data próxima e descrição de
+     * transferência/Pix dos dois lados. As duas pernas viram movimentação
+     * interna. Exigir descrição de transferência dos dois lados evita
+     * marcar salário e aluguel de mesmo valor como par.
+     */
+    public static void markInternalPairs(List<Tx> txs) {
+        for (int i = 0; i < txs.size(); i++) {
+            Tx a = txs.get(i);
+            if (!a.countsFlow || a.cardPayment) continue;
+            for (int j = i + 1; j < txs.size(); j++) {
+                Tx b = txs.get(j);
+                if (!b.countsFlow || b.cardPayment) continue;
+                if (a.income == b.income || a.cents != b.cents) continue;
+                if (a.accountExternalId.equals(b.accountExternalId)) continue;
+                if (Math.abs(a.ts - b.ts) > 2L * 24 * 3600 * 1000) continue;
+                if (!looksLikeTransfer(a.desc) || !looksLikeTransfer(b.desc)) continue;
+                for (Tx t : new Tx[]{a, b}) {
+                    t.countsFlow = false;
+                    t.cat = "Movimentação interna";
+                    if (!t.tags.contains("movimentacao-interna")) {
+                        t.tags += ",movimentacao-interna";
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    static boolean looksLikeTransfer(String desc) {
+        String n = normalize(desc);
+        return n.contains("transferencia") || n.contains("pix")
+                || n.contains("ted") || n.contains("deposito");
+    }
+
+    /** Descrição normalizada para comparar PENDING x POSTED do mesmo fato. */
+    public static String normalizedDesc(String desc) {
+        return normalize(desc).replaceAll("[^a-z0-9 ]", " ")
+                .replaceAll("\\s+", " ").trim();
+    }
+
+    /** Mesmo fato em duas versões: mesma conta, sinal, valor, descrição e data próxima. */
+    public static boolean sameMovement(String accountA, boolean incomeA, long centsA,
+                                       String descA, long tsA, String accountB,
+                                       boolean incomeB, long centsB, String descB,
+                                       long tsB) {
+        return accountA != null && accountA.equals(accountB)
+                && incomeA == incomeB && centsA == centsB
+                && Math.abs(tsA - tsB) <= 3L * 24 * 3600 * 1000
+                && normalizedDesc(descA).equals(normalizedDesc(descB))
+                && normalizedDesc(descA).length() >= 4;
+    }
+
+    /**
+     * Categoria do Bolso a partir da categoria da Pluggy E da descrição.
+     * No Passport a category costuma vir nula (é recurso de plano pago),
+     * então mapear só por ela jogava quase tudo em Outros. A descrição
+     * manda quando a categoria não diz nada.
      */
     public static String mapCategory(String pluggyCat, String desc, boolean income) {
-        String n = normalize(pluggyCat);
-        if (income && (n.contains("salary") || n.contains("salario")
-                || n.contains("income") || n.contains("renda"))) {
+        return mapCategory(pluggyCat, desc, income, "");
+    }
+
+    public static String mapCategory(String pluggyCat, String desc, boolean income,
+                                     String operationType) {
+        // "Mercado Pago" é o banco, não compra de mercado.
+        String cleaned = normalize(pluggyCat + " " + desc)
+                .replace("mercado pago", " ").replace("mercadopago", " ");
+        String n = " " + cleaned + " ";
+        String op = operationType == null ? "" : operationType.toUpperCase(Locale.US);
+        if (op.contains("RENDIMENTO") || n.contains("rendimento")
+                || n.contains("cashback")) {
+            return "Rendimentos";
+        }
+        if (op.contains("TARIFA") || op.contains("ENCARGOS")
+                || n.contains("tarifa") || n.contains("taxa ")
+                || n.contains(" taxas") || n.contains("juros")
+                || n.contains(" iof") || n.contains("anuidade")
+                || n.contains("encargos") || n.contains("fee")
+                || n.contains("bank charges")) {
+            return "Taxas";
+        }
+        if (n.contains("aposta") || n.contains("jogos de azar")
+                || n.contains("cassino") || n.contains("casino")
+                || n.contains("gambling") || n.contains(" bet")
+                || n.contains("betano") || n.contains("pixbet")
+                || n.contains("sportingbet") || n.contains("blaze")
+                || n.contains("loteria") || n.contains("lotofacil")
+                || n.contains("mega sena")) {
+            return "Jogos de azar";
+        }
+        if (income && (op.contains("FOLHA_PAGAMENTO")
+                || op.contains("PORTABILIDADE_SALARIO")
+                || n.contains("salary") || n.contains("salario")
+                || n.contains("folha de pagamento") || n.contains("freela")
+                || n.contains("honorario") || n.contains("income")
+                || n.contains("renda"))) {
             return "Salário/Freela";
         }
-        if (n.contains("grocer") || n.contains("mercado") || n.contains("supermarket")
-                || n.contains("food and drink") || n.contains("alimentacao")) {
+        if (containsAny(n, "grocer", "mercado", "supermarket", "atacadao",
+                "assai", "carrefour", "padaria", "hortifruti", "acougue",
+                "food and drink", "alimentacao")) {
             return "Mercado";
         }
-        if (n.contains("transport") || n.contains("transporte") || n.contains("fuel")
-                || n.contains("combustivel") || n.contains("taxi") || n.contains("parking")
-                || n.contains("estacionamento")) {
+        if (containsAny(n, "transport", "transporte", "fuel", "combustivel",
+                "gasolina", "posto de", "uber", "taxi", "onibus", "metro",
+                "parking", "estacionamento", "pedagio", "99 tecnologia",
+                "99app")) {
             return "Transporte";
         }
-        if (n.contains("housing") || n.contains("moradia") || n.contains("rent")
-                || n.contains("aluguel")) {
+        if (containsAny(n, "housing", "moradia", "rent", "aluguel",
+                "condominio", "imobiliaria")) {
             return "Moradia";
         }
-        if (n.contains("utilit") || n.contains("bill") || n.contains("conta")
-                || n.contains("phone") || n.contains("telefone") || n.contains("internet")
-                || n.contains("energy") || n.contains("energia") || n.contains("water")
-                || n.contains("agua")) {
-            return "Contas";
-        }
-        if (n.contains("health") || n.contains("saude") || n.contains("pharmacy")
-                || n.contains("farmacia") || n.contains("medical")) {
+        if (containsAny(n, "health", "saude", "pharmacy", "farmacia",
+                "drogaria", "hospital", "clinica", "dentista", "laboratorio",
+                "plano de saude", "medical")) {
             return "Saúde";
         }
-        if (n.contains("leisure") || n.contains("lazer") || n.contains("entertainment")
-                || n.contains("restaurant") || n.contains("restaurante")
-                || n.contains("travel") || n.contains("viagem")) {
+        if (containsAny(n, "utilit", "bill", "conta de luz", "conta de agua",
+                "energia eletrica", "saneamento", "phone", "telefone",
+                "internet", "celular", "assinatura", "netflix", "spotify")) {
+            return "Contas";
+        }
+        if (containsAny(n, "leisure", "lazer", "entertainment", "restaurant",
+                "restaurante", "lanchonete", "ifood", "cinema", "travel",
+                "viagem", "hotel", "streaming")) {
             return "Lazer";
         }
-        if (income) return "Outros";
         return "Outros";
+    }
+
+    static boolean containsAny(String text, String... needles) {
+        for (String needle : needles) if (text.contains(needle)) return true;
+        return false;
     }
 
     // ---------- paginação por cursor ----------
@@ -386,6 +552,25 @@ public final class PluggyImport {
     public static Plan plan(List<Tx> incoming, Set<String> existingRefIds,
                             Set<String> tombstones) {
         Plan plan = new Plan();
+        markInternalPairs(incoming);
+        // PENDING e POSTED do mesmo fato com ids diferentes: fica o POSTED.
+        // O PENDING que já estava no aparelho entra em toUpdate marcado como
+        // duplicado (sai do fluxo, continua no extrato); o que nunca entrou
+        // simplesmente não é criado.
+        Set<Tx> droppedPending = new HashSet<Tx>();
+        for (Tx pending : incoming) {
+            if (!"PENDING".equals(pending.status)) continue;
+            for (Tx posted : incoming) {
+                if (posted == pending || !"POSTED".equals(posted.status)) continue;
+                if (sameMovement(pending.accountExternalId, pending.income,
+                        pending.cents, pending.desc, pending.ts,
+                        posted.accountExternalId, posted.income, posted.cents,
+                        posted.desc, posted.ts)) {
+                    droppedPending.add(pending);
+                    break;
+                }
+            }
+        }
         Set<String> seen = new HashSet<String>();
         for (Tx t : incoming) {
             if (!seen.add(t.externalId)) {
@@ -396,7 +581,20 @@ public final class PluggyImport {
                 plan.skippedTombstone++;
                 continue;
             }
-            if (existingRefIds != null && existingRefIds.contains(t.externalId)) {
+            boolean exists = existingRefIds != null
+                    && existingRefIds.contains(t.externalId);
+            if (droppedPending.contains(t)) {
+                plan.duplicatesInPayload++;
+                if (exists) {
+                    t.countsFlow = false;
+                    if (!t.tags.contains("duplicado-pendente")) {
+                        t.tags += ",duplicado-pendente";
+                    }
+                    plan.toUpdate.add(t);
+                }
+                continue;
+            }
+            if (exists) {
                 plan.toUpdate.add(t);
             } else {
                 plan.toCreate.add(t);
