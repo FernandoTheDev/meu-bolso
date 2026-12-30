@@ -629,7 +629,7 @@ public class OpenFinance {
                 }
                 PluggyImport.Page page = PluggyImport.parseTransactions(
                         pageResult.body, account, profile.id, profile.name,
-                        System.currentTimeMillis());
+                        System.currentTimeMillis(), f.catLearningOf(profile.id));
                 data.txs.addAll(page.txs);
                 data.skippedZero += page.skippedZero;
                 url = page.next;
@@ -650,7 +650,7 @@ public class OpenFinance {
         conn.setReadTimeout(30000);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
-        conn.setRequestProperty("User-Agent", "MeuBolso/1.2.1");
+        conn.setRequestProperty("User-Agent", "MeuBolso/1.3.0");
         if (apiKey != null) conn.setRequestProperty("X-API-KEY", apiKey);
         if (body != null) {
             conn.setDoOutput(true);
@@ -703,10 +703,21 @@ public class OpenFinance {
                     .append(counts[2] == 1 ? " excluído por você foi respeitado"
                             : " excluídos por você foram respeitados");
         }
+        status.append(". ").append(counts[3])
+                .append(counts[3] == 1
+                        ? " movimentação interna fora do fluxo do mês"
+                        : " movimentações internas fora do fluxo do mês");
+        if (counts[3] > 0) {
+            status.append(" (").append(a.money(counts[4]))
+                    .append(" que não contam como entrada nem gasto)");
+        }
+        status.append(". ").append(counts[5])
+                .append(counts[5] == 1
+                        ? " lançamento ficou em Outros"
+                        : " lançamentos ficaram em Outros")
+                .append(" — recategorize no Extrato e eu aprendo.");
         if (!data.errors.isEmpty()) {
-            status.append(". Parte não sincronizou: ").append(data.errors.get(0));
-        } else {
-            status.append(".");
+            status.append(" Parte não sincronizou: ").append(data.errors.get(0));
         }
         cfg.lastStatus = status.toString();
         saveConfig(profile.id, cfg);
@@ -715,7 +726,11 @@ public class OpenFinance {
         a.snack("Open Finance de " + profile.name + ": " + status.toString());
     }
 
-    /** Cria/atualiza contas e lançamentos. Retorna {novos, atualizados, respeitados}. */
+    /**
+     * Cria/atualiza contas e lançamentos. Retorna {novos, atualizados,
+     * respeitados, internas, centavosInternos, emOutros} para o resumo
+     * pós-sincronização mostrar o que foi reclassificado.
+     */
     int[] applyImport(MainActivity.Profile profile, SyncData data) {
         // Contas vinculadas, uma por conta do banco, separadas por perfil.
         Map<String, PluggyImport.Account> byExternal =
@@ -730,7 +745,7 @@ public class OpenFinance {
                 local.initialCents = 0;
                 f.accounts.add(local);
             }
-            local.name = remote.displayName;
+            local.name = PluggyImport.cleanAccountName(remote.displayName);
             local.type = remote.isCredit() ? "cartao"
                     : ("SAVINGS".equalsIgnoreCase(remote.subtype) ? "poupanca" : "conta");
         }
@@ -747,7 +762,7 @@ public class OpenFinance {
         }
 
         PluggyImport.Plan plan = PluggyImport.plan(
-                data.txs, existingRefs, tombstones(prefs()));
+                data.txs, existingRefs, tombstones(prefs()), profile.name);
         long seq = System.currentTimeMillis() * 1000;
         for (PluggyImport.Tx incoming : plan.toCreate) {
             MainActivity.Tx t = new MainActivity.Tx();
@@ -764,7 +779,12 @@ public class OpenFinance {
         ensureCategory("Cartão de crédito");
         // Categorias que só o import cria (Jogos de azar, Taxas,
         // Rendimentos, Movimentação interna) entram na lista do app.
-        for (PluggyImport.Tx incoming : data.txs) ensureCategory(incoming.cat);
+        for (PluggyImport.Tx incoming : data.txs) {
+            ensureCategory(incoming.cat);
+            if (incoming.suggestedCat != null && !incoming.suggestedCat.isEmpty()) {
+                ensureCategory(incoming.suggestedCat);
+            }
+        }
         markStalePendingDuplicates(profile, data);
 
         // Saldo conferido com o banco: a diferença entre o saldo real e a
@@ -777,8 +797,23 @@ public class OpenFinance {
         a.sortTxs();
         a.save();
         f.save();
+        int internalCount = 0;
+        long internalCents = 0;
+        int outrosCount = 0;
+        Set<String> counted = new HashSet<String>();
+        for (PluggyImport.Tx incoming : data.txs) {
+            if (!counted.add(incoming.externalId)) continue;
+            if (!incoming.countsFlow
+                    && "Movimentação interna".equals(incoming.cat)) {
+                internalCount++;
+                internalCents += incoming.cents;
+            } else if (incoming.countsFlow && "Outros".equals(incoming.cat)) {
+                outrosCount++;
+            }
+        }
         return new int[]{plan.toCreate.size(), plan.toUpdate.size(),
-                plan.skippedTombstone};
+                plan.skippedTombstone, internalCount,
+                (int) Math.min(Integer.MAX_VALUE, internalCents), outrosCount};
     }
 
     /**
@@ -808,19 +843,31 @@ public class OpenFinance {
         }
     }
 
+    /**
+     * Grava o lançamento importado. A decisão de categoria (reclassificar
+     * antigo, preservar manual) mora em PluggyImport.mergeCategory,
+     * testável fora do aparelho.
+     */
     void fillTx(MainActivity.Tx t, PluggyImport.Tx incoming,
                 MainActivity.Profile profile) {
+        PluggyImport.MergedCategory merged = PluggyImport.mergeCategory(
+                t.cat, t.catSource, t.suggestedCat, t.suggestionDismissed,
+                incoming);
         t.income = incoming.income;
         t.cents = incoming.cents;
         t.desc = incoming.desc;
-        t.cat = incoming.cat;
         t.ts = incoming.ts;
         t.profileId = profile.id;
         t.profileName = profile.name;
         t.kind = "openfinance";
         t.refId = incoming.externalId;
         t.accountId = incoming.accountExternalId;
-        t.tags = incoming.tags;
+        t.catKey = incoming.catKey;
+        t.cat = merged.cat;
+        t.catSource = merged.source;
+        t.suggestedCat = merged.suggestedCat;
+        t.suggestionDismissed = merged.suggestionDismissed;
+        t.tags = merged.tags;
     }
 
     void ensureCategory(String cat) {
