@@ -41,6 +41,7 @@ public final class PluggyImportTest {
         testPullStates();
         testStoredFlowMigration();
         testDebtInvoiceLogic();
+        testRevenueAuditAndSettings();
         System.out.println("PluggyImport: " + checks + " verificações, "
                 + failures + " falhas");
         if (failures > 0) System.exit(1);
@@ -1027,6 +1028,132 @@ public final class PluggyImportTest {
                 PluggyImport.syncDoneLabel(0, 0, false, true));
         checkEq("fim sem configurar", "Configure o Open Finance no Perfil",
                 PluggyImport.syncDoneLabel(0, 0, true, false));
+    }
+
+
+    /**
+     * Divergência real de dezembro: banco R$ 2.981,10 de terceiros +
+     * R$ 0,74 de rendimentos = R$ 2.981,84; Bolso R$ 2.991,11, com
+     * R$ 9,36 de resgates de cofrinho. 9,36 - 9,27 = 0,09: resgate
+     * contado como receita e rendimento do cofrinho excluído ao
+     * mesmo tempo. Resgate sai, rendimento conta uma vez.
+     */
+    private static void testRevenueAuditAndSettings() {
+        long now = PluggyImport.parseDate("2026-12-30");
+        String json = "{\"results\":["
+                + txJson("r1", "2026-12-05", "Pix recebido de Maria Exemplo", 2981.10, "CREDIT", "POSTED", "PIX") + ","
+                + txJson("r2", "2026-12-06", "Rendimento do Cofrinho", 0.09, "CREDIT", "POSTED", "") + ","
+                + txJson("r3", "2026-12-07", "Rendimentos", 0.65, "CREDIT", "POSTED", "RENDIMENTO_APLIC_FINANCEIRA") + ","
+                + txJson("r4", "2026-12-08", "Dinheiro retirado do Cofrinho", 5.00, "CREDIT", "POSTED", "") + ","
+                + txJson("r5", "2026-12-09", "Resgate do Cofrinho", 4.36, "CREDIT", "POSTED", "") + ","
+                + txJson("r6", "2026-12-10", "Dinheiro guardado no Cofrinho", -20.00, "DEBIT", "POSTED", "") + ","
+                + txJson("r7", "2026-12-11", "Estorno compra loja exemplo", 25.00, "CREDIT", "POSTED", "ESTORNO") + ","
+                + txJson("r8", "2026-12-12", "Saque Banco24Horas", -100.00, "DEBIT", "POSTED", "SAQUE") + ","
+                + txJson("r9", "2026-12-13", "Pix enviado para Fernando Exemplo conta Mercado Pago", -300.00, "DEBIT", "POSTED", "PIX")
+                + "]}";
+        PluggyImport.Page page = PluggyImport.parseTransactions(
+                json, bankAccount(), "p1", "Fernando", now);
+        PluggyImport.FlowSettings off = new PluggyImport.FlowSettings();
+        long flowIn = 0, flowOut = 0;
+        for (PluggyImport.Tx t : page.txs) {
+            if (!PluggyImport.countsInFlow(t.income, t.cat, "", t.tags,
+                    t.ts, now, off)) continue;
+            if (t.income) flowIn += t.cents; else flowOut += t.cents;
+        }
+        checkEq("receitas dezembro fecham com terceiros+rendimento",
+                298184L, flowIn);
+        checkEq("aplicação, saque e conta própria fora dos gastos",
+                0L, flowOut);
+        check("rendimento do cofrinho conta uma vez",
+                page.txs.get(1).countsFlow
+                        && "Rendimentos".equals(page.txs.get(1).cat));
+        check("resgate genérico fora das receitas",
+                !page.txs.get(3).countsFlow
+                        && page.txs.get(3).tags.contains("resgate-cofrinho"));
+        check("resgate nomeado fora das receitas",
+                !page.txs.get(4).countsFlow);
+        check("estorno fora das receitas", !page.txs.get(6).countsFlow);
+        checkEq("motivo resgate na auditoria",
+                "Resgate de cofrinho: movimentação interna, fora das receitas",
+                PluggyImport.auditReason(true, page.txs.get(3).cat, "",
+                        page.txs.get(3).tags, page.txs.get(3).ts, now,
+                        off, page.txs.get(3).catSource));
+        checkEq("motivo rendimento na auditoria", "Rendimento",
+                PluggyImport.auditReason(true, page.txs.get(1).cat, "",
+                        page.txs.get(1).tags, page.txs.get(1).ts, now,
+                        off, page.txs.get(1).catSource));
+
+        // Interruptores: ligados incluem, com motivo de configuração.
+        PluggyImport.FlowSettings on = new PluggyImport.FlowSettings();
+        on.includeOwnTransfers = true;
+        on.includeWithdrawals = true;
+        PluggyImport.Tx saque = page.txs.get(7);
+        PluggyImport.Tx propria = page.txs.get(8);
+        check("saque fora por padrão", !PluggyImport.countsInFlow(
+                false, saque.cat, "", saque.tags, saque.ts, now, off));
+        check("saque dentro quando ligado", PluggyImport.countsInFlow(
+                false, saque.cat, "", saque.tags, saque.ts, now, on));
+        check("conta própria fora por padrão",
+                !PluggyImport.countsInFlow(false, propria.cat, "",
+                        propria.tags, propria.ts, now, off));
+        check("conta própria dentro quando ligada",
+                PluggyImport.countsInFlow(false, propria.cat, "",
+                        propria.tags, propria.ts, now, on));
+        check("motivo saque ligado cita configuração",
+                PluggyImport.auditReason(false, saque.cat, "", saque.tags,
+                        saque.ts, now, on, saque.catSource)
+                        .contains("sua configuração"));
+        check("motivo conta própria ligada cita configuração",
+                PluggyImport.auditReason(false, propria.cat, "",
+                        propria.tags, propria.ts, now, on,
+                        propria.catSource).contains("sua configuração"));
+        // Resgate não entra nem com interruptor de conta própria.
+        check("resgate fora mesmo com conta própria ligada",
+                !PluggyImport.countsInFlow(true, page.txs.get(3).cat, "",
+                        page.txs.get(3).tags, page.txs.get(3).ts, now, on));
+
+        // Migração: resgate antigo gravado como receita sai, rendimento
+        // do cofrinho gravado como interno volta, manual fica.
+        List<PluggyImport.Tx> old = new ArrayList<PluggyImport.Tx>();
+        PluggyImport.Tx oldRescue = manualTx(
+                "Dinheiro retirado do Cofrinho", true, 936,
+                "2026-12-08", "acc-a", "open-finance");
+        oldRescue.cat = "Rendimentos";
+        oldRescue.profileId = "p1";
+        PluggyImport.Tx oldYield = manualTx("Rendimento do Cofrinho",
+                true, 9, "2026-12-06", "acc-a",
+                "open-finance,movimentacao-interna");
+        oldYield.cat = "Movimentação interna";
+        oldYield.countsFlow = false;
+        oldYield.profileId = "p1";
+        PluggyImport.Tx manual = manualTx("Resgate do Cofrinho", true,
+                500, "2026-12-09", "acc-a", "open-finance");
+        manual.cat = "Outros";
+        manual.catSource = Categorizer.SRC_MANUAL;
+        manual.profileId = "p1";
+        PluggyImport.Tx oldSaque = manualTx("Saque terminal 24h", false,
+                10000, "2026-12-12", "acc-a", "open-finance");
+        oldSaque.cat = "Outros";
+        oldSaque.profileId = "p1";
+        old.add(oldRescue); old.add(oldYield); old.add(manual);
+        old.add(oldSaque);
+        Map<String, String> owners = new HashMap<String, String>();
+        owners.put("p1", "Fernando");
+        PluggyImport.migrateStoredFlow(old, owners,
+                new HashSet<String>(), null, null);
+        check("resgate antigo sai das receitas na migração",
+                !oldRescue.countsFlow
+                        && oldRescue.tags.contains("resgate-cofrinho"));
+        check("rendimento antigo volta a contar uma vez",
+                oldYield.countsFlow
+                        && "Rendimentos".equals(oldYield.cat));
+        check("manual preservado na migração",
+                manual.countsFlow && "Outros".equals(manual.cat));
+        check("saque antigo identificado e fora dos gastos",
+                !oldSaque.countsFlow && oldSaque.tags.contains("saque"));
+        int again = PluggyImport.migrateStoredFlow(old, owners,
+                new HashSet<String>(), null, null);
+        checkEq("migração de receitas idempotente", 0, again);
     }
 
     private static void check(String name, boolean ok) {
