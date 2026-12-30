@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.3.5 (versionCode 30) — 2026-12-30
+- Fatura e dívida com lógica inteligente, corrigindo a divergência
+  real de dezembro: o banco dizia R$ 2.346,15 de gastos e o Bolso
+  R$ 2.138,25, porque um Pix de R$ 207,90 para Nu Pagamentos S.A.,
+  fatura atrasada renegociada de cartão externo, era excluído como
+  se as compras já estivessem no app. Não estavam.
+- Pagamento de fatura só fica fora do fluxo quando as compras já
+  estão contabilizadas (cartão vinculado com compras importadas ou
+  cartão local com parcelas lançadas) e o valor é compatível com a
+  fatura conhecida. Sem essa prova, é saída do mês em Dívidas e
+  financiamentos, sem ser despesa de consumo.
+- Renegociação, quitação, acordo e parcela de empréstimo ou
+  financiamento contam como saída de dívida; entrada de empréstimo
+  continua fora da renda. Saldo, fluxo de caixa e consumo seguem
+  separados, com a mesma regra única para home, Estatísticas,
+  assistente e orçamento.
+- Transferência própria e pagamento para instituição financeira são
+  diferenciados por sinais combinados (descrição, tipo de operação,
+  contraparte igual ao dono, cartão vinculado correspondente e valor
+  compatível). Nome do banco sozinho nunca classifica: Pix só para a
+  instituição conta em Outros e oferece confirmação discreta no
+  extrato e na conferência ("Parece pagamento de fatura externa.
+  Contar como dívida?" ou "É transferência para sua conta?"), com
+  aplicar, dispensar e aprendizado por contraparte.
+- Histórico reprocessado ao abrir e a cada sincronização, inclusive
+  fora da janela do checkpoint, preservando correção manual e
+  aprendizado. Migração idempotente; o par de devolução e o Pix para
+  terceiro das versões anteriores continuam corretos.
+
 ## 1.3.4 (versionCode 29) — 2026-12-30
 - Migração de reparo versionada do fluxo: ao abrir, recalcula do
   zero as marcas automáticas de movimentação interna e par de
