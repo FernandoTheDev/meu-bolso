@@ -30,6 +30,10 @@ public final class PluggyImportTest {
         testDecemberFixture();
         testInternalAndPending();
         testCategoryByDescription();
+        testMonthBoundary();
+        testCheckpoint();
+        testResidualDecember();
+        testEntriesDecember();
         System.out.println("PluggyImport: " + checks + " verificações, "
                 + failures + " falhas");
         if (failures > 0) System.exit(1);
@@ -392,6 +396,187 @@ public final class PluggyImportTest {
                 PluggyImport.mapCategory("", "Salario empresa", true));
         checkEq("mercado pago não é mercado", "Outros",
                 PluggyImport.mapCategory("", "Pagamento Mercado Pago", false));
+    }
+
+    /** Mês é split ano/mês da data local do lançamento, em
+        America/Sao_Paulo. A diferença restante é classificação, não mês. */
+    private static void testMonthBoundary() {
+        long dec = PluggyImport.parseDate("2026-12-30T12:00:00-03:00");
+        check("01/12 00:30 -03 é dezembro", PluggyImport.sameMonth(
+                PluggyImport.parseDate("2026-12-01T00:30:00-03:00"), dec));
+        check("30/11 23:30 -03 não é dezembro", !PluggyImport.sameMonth(
+                PluggyImport.parseDate("2026-11-30T23:30:00-03:00"), dec));
+        check("01/12 02:30 UTC ainda é 30/11 no Brasil", !PluggyImport.sameMonth(
+                PluggyImport.parseDate("2026-12-01T02:30:00.000Z"), dec));
+        check("01/01 00:30 -03 não é dezembro", !PluggyImport.sameMonth(
+                PluggyImport.parseDate("2027-01-01T00:30:00-03:00"), dec));
+        checkEq("monthIndex dezembro", 2026 * 12 + 11,
+                PluggyImport.monthIndex(dec));
+        check("monthStart é 01/12 local",
+                PluggyImport.monthStart(dec)
+                        == PluggyImport.parseDate("2026-12-01T00:00:00-03:00"));
+        check("nextMonthStart é 01/01 local",
+                PluggyImport.nextMonthStart(dec)
+                        == PluggyImport.parseDate("2027-01-01T00:00:00-03:00"));
+        // Lançamento de novembro sincronizado em dezembro não entra em
+        // dezembro: quem manda é a data dele.
+        String json = "{\"results\":["
+                + txJson("n1", "2026-11-15", "Supermercado Exemplo", -500,
+                        "DEBIT", "POSTED", "CARTAO") + ","
+                + txJson("n2", "2026-12-15", "Supermercado Exemplo", -300,
+                        "DEBIT", "POSTED", "CARTAO")
+                + "]}";
+        PluggyImport.Page page = PluggyImport.parseTransactions(
+                json, bankAccount(), "p1", "Fernando Exemplo", dec);
+        long decOut = 0;
+        for (PluggyImport.Tx t : page.txs) {
+            if (t.countsFlow && !t.income && PluggyImport.sameMonth(t.ts, dec)) {
+                decOut += t.cents;
+            }
+        }
+        checkEq("novembro sincronizado em dezembro fica fora", 30000L, decOut);
+    }
+
+    /** Checkpoint: segunda sincronização busca o mínimo, falha não avança. */
+    private static void testCheckpoint() {
+        long sync1 = PluggyImport.parseDate("2026-12-30T11:40:00-03:00");
+        PluggyImport.Tx old = new PluggyImport.Tx();
+        old.ts = PluggyImport.parseDate("2026-12-29");
+        old.status = "POSTED";
+        java.util.List<PluggyImport.Tx> fetched =
+                new ArrayList<PluggyImport.Tx>();
+        fetched.add(old);
+        PluggyImport.Checkpoint cp = PluggyImport.advanceCheckpoint(
+                null, fetched, sync1, true);
+        checkEq("checkpoint guarda maior data processada", old.ts, cp.lastTxTs);
+        checkEq("checkpoint guarda instante do sucesso", sync1, cp.lastSyncTs);
+        long since = PluggyImport.fetchSince(cp);
+        checkEq("janela é checkpoint menos sobreposição",
+                old.ts - PluggyImport.CHECKPOINT_OVERLAP_MS, since);
+
+        PluggyImport.Tx ancient = new PluggyImport.Tx();
+        ancient.ts = PluggyImport.parseDate("2026-11-01");
+        ancient.status = "POSTED";
+        java.util.List<PluggyImport.Tx> oldPage =
+                new ArrayList<PluggyImport.Tx>();
+        oldPage.add(ancient);
+        check("página antiga para a paginação",
+                PluggyImport.pageBeforeWindow(oldPage, since));
+        check("lançamento antigo fora da janela",
+                !PluggyImport.inFetchWindow(ancient, since));
+        PluggyImport.Tx pending = new PluggyImport.Tx();
+        pending.ts = ancient.ts;
+        pending.status = "PENDING";
+        check("pendente entra na janela para virar postado",
+                PluggyImport.inFetchWindow(pending, since));
+        PluggyImport.Tx fresh = new PluggyImport.Tx();
+        fresh.ts = PluggyImport.parseDate("2026-12-30");
+        fresh.status = "POSTED";
+        check("lançamento novo depois do checkpoint entra",
+                PluggyImport.inFetchWindow(fresh, since));
+
+        PluggyImport.Checkpoint failed = PluggyImport.advanceCheckpoint(
+                cp, fetched, sync1 + 1000, false);
+        checkEq("falha não avança checkpoint", cp.lastTxTs, failed.lastTxTs);
+        checkEq("falha não muda último sucesso", cp.lastSyncTs, failed.lastSyncTs);
+
+        // Virada do mês: checkpoint de dezembro continua valendo em janeiro.
+        long jan = PluggyImport.parseDate("2027-01-02T10:00:00-03:00");
+        PluggyImport.Tx janTx = new PluggyImport.Tx();
+        janTx.ts = PluggyImport.parseDate("2027-01-01");
+        java.util.List<PluggyImport.Tx> janFetched =
+                new ArrayList<PluggyImport.Tx>();
+        janFetched.add(janTx);
+        PluggyImport.Checkpoint cpJan = PluggyImport.advanceCheckpoint(
+                cp, janFetched, jan, true);
+        check("checkpoint atravessa a virada do mês",
+                cpJan.lastTxTs == janTx.ts && cpJan.lastTxTs > cp.lastTxTs);
+
+        java.util.Map<String, PluggyImport.Checkpoint> map =
+                new java.util.LinkedHashMap<String, PluggyImport.Checkpoint>();
+        map.put("pluggy:p1:acc-bank", cpJan);
+        java.util.Map<String, PluggyImport.Checkpoint> back =
+                PluggyImport.decodeCheckpoints(PluggyImport.encodeCheckpoints(map));
+        check("checkpoint sobrevive a encode/decode",
+                back.get("pluggy:p1:acc-bank").lastTxTs == janTx.ts);
+    }
+
+    /** Resíduo tipo os R$ 137,30: fatura parcial, empréstimo e estorno
+        com par não são gasto de dezembro na análise do banco. */
+    private static void testResidualDecember() {
+        long now = PluggyImport.parseDate("2026-12-30");
+        String json = "{\"results\":["
+                + txJson("g1", "2026-12-03", "Pix enviado para loja desconhecida", -1073.00, "DEBIT", "POSTED", "PIX") + ","
+                + txJson("g2", "2026-12-05", "Aposta Pixbet", -609.00, "DEBIT", "POSTED", "PIX") + ","
+                + txJson("g3", "2026-12-07", "Tarifa pacote de servicos", -207.00, "DEBIT", "POSTED", "PACOTE_TARIFA_SERVICOS") + ","
+                + txJson("g4", "2026-12-09", "Supermercado Exemplo", -300.00, "DEBIT", "POSTED", "CARTAO") + ","
+                + txJson("g5", "2026-12-11", "Droga Raia Exemplo", -157.15, "DEBIT", "POSTED", "CARTAO") + ","
+                // resíduo de 137,30 que o banco não conta como gasto
+                + txJson("x1", "2026-12-12", "Pagamento parcial fatura", -80.00, "DEBIT", "POSTED", "OUTROS") + ","
+                + txJson("x2", "2026-12-13", "Parcela emprestimo", -37.30, "DEBIT", "POSTED", "OPERACAO_CREDITO") + ","
+                + txJson("x3", "2026-12-14", "Compra loja exemplo", -20.00, "DEBIT", "POSTED", "CARTAO") + ","
+                + txJson("x4", "2026-12-16", "Estorno compra loja exemplo", 20.00, "CREDIT", "POSTED", "ESTORNO")
+                + "]}";
+        PluggyImport.Page page = PluggyImport.parseTransactions(
+                json, bankAccount(), "p1", "Fernando Exemplo", now);
+        PluggyImport.plan(page.txs, new HashSet<String>(),
+                new HashSet<String>(), "Fernando Exemplo");
+        long flowOut = 0, flowIn = 0;
+        for (PluggyImport.Tx t : page.txs) {
+            if (!t.countsFlow) continue;
+            if (t.income) flowIn += t.cents; else flowOut += t.cents;
+        }
+        checkEq("dezembro com resíduo fecha em 2.346,15", 234615L, flowOut);
+        checkEq("estorno não vira entrada", 0L, flowIn);
+        check("pagamento parcial de fatura fora do fluxo",
+                !page.txs.get(5).countsFlow);
+        check("parcela de empréstimo fora do fluxo",
+                !page.txs.get(6).countsFlow
+                        && "Financiamento".equals(page.txs.get(6).cat));
+        check("gasto estornado sai do fluxo com o par",
+                !page.txs.get(7).countsFlow && !page.txs.get(8).countsFlow);
+        check("empréstimo pela descrição",
+                PluggyImport.isLoanMovement("Credito pessoal liberado", ""));
+        check("pix para conta própria com banco citado é interno",
+                PluggyImport.isInternalMovement(
+                        "Pix enviado para Fernando Exemplo conta Mercado Pago",
+                        "PIX", "Fernando"));
+        check("pix para parente sem banco citado conta",
+                !PluggyImport.isInternalMovement(
+                        "Pix enviado para Fernando Exemplo", "PIX", "Fernando"));
+    }
+
+    /** Entradas simétricas às saídas: só renda real conta. Transferência
+        própria entrando, empréstimo, estorno e resgate ficam fora. */
+    private static void testEntriesDecember() {
+        long now = PluggyImport.parseDate("2026-12-30");
+        String json = "{\"results\":["
+                + txJson("e1", "2026-12-05", "Salario empresa exemplo", 2000.00, "CREDIT", "POSTED", "FOLHA_PAGAMENTO") + ","
+                + txJson("e2", "2026-12-06", "Pix recebido de Maria Exemplo", 300.00, "CREDIT", "POSTED", "PIX") + ","
+                + txJson("e3", "2026-12-07", "Rendimentos", 10.00, "CREDIT", "POSTED", "RENDIMENTO_APLIC_FINANCEIRA") + ","
+                + txJson("e4", "2026-12-08", "Pix recebido de Fernando Exemplo conta Mercado Pago", 900.00, "CREDIT", "POSTED", "PIX") + ","
+                + txJson("e5", "2026-12-09", "Emprestimo liberado", 500.00, "CREDIT", "POSTED", "OPERACAO_CREDITO") + ","
+                + txJson("e6", "2026-12-10", "Estorno compra loja exemplo", 25.00, "CREDIT", "POSTED", "ESTORNO") + ","
+                + txJson("e7", "2026-12-11", "Resgate aplicacao financeira", 400.00, "CREDIT", "POSTED", "RESGATE_APLIC_FINANCEIRA")
+                + "]}";
+        PluggyImport.Page page = PluggyImport.parseTransactions(
+                json, bankAccount(), "p1", "Fernando", now);
+        PluggyImport.plan(page.txs, new HashSet<String>(),
+                new HashSet<String>(), "Fernando");
+        long flowIn = 0;
+        for (PluggyImport.Tx t : page.txs) {
+            if (t.countsFlow && t.income) flowIn += t.cents;
+        }
+        checkEq("entradas de dezembro só com renda real", 231000L, flowIn);
+        check("salário continua entrada", page.txs.get(0).countsFlow);
+        check("pix de outra pessoa continua entrada", page.txs.get(1).countsFlow);
+        check("rendimento continua entrada", page.txs.get(2).countsFlow);
+        check("transferência própria entrando fora do fluxo",
+                !page.txs.get(3).countsFlow);
+        check("empréstimo não é renda", !page.txs.get(4).countsFlow
+                && "Financiamento".equals(page.txs.get(4).cat));
+        check("estorno não vira entrada", !page.txs.get(5).countsFlow);
+        check("resgate voltando fora do fluxo", !page.txs.get(6).countsFlow);
     }
 
     private static void check(String name, boolean ok) {
