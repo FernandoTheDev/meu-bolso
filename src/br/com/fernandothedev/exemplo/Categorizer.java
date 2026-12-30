@@ -92,6 +92,9 @@ public final class Categorizer {
             return high(r, "Taxas");
         }
         if (op.contains("RENDIMENTO")) return high(r, "Rendimentos");
+        if (!income && PluggyImport.isDebtPaymentSignal(full, op)) {
+            return high(r, PluggyImport.CAT_DEBT);
+        }
         if (!income && containsAny(" " + full + " ", "tarifa", "juros",
                 " iof", "anuidade", "encargos", "taxa de", "taxas")) {
             return high(r, "Taxas");
@@ -319,6 +322,10 @@ public final class Categorizer {
         if (containsAny(n, "beauty", "beleza")) return "Beleza";
         if (containsAny(n, "education", "educacao")) return "Educação";
         if (containsAny(n, "gambling", "jogos")) return "Jogos de azar";
+        if (containsAny(n, "loan", "debt", "financing", "emprestimo",
+                "financiamento", "divida")) {
+            return income ? null : PluggyImport.CAT_DEBT;
+        }
         if (containsAny(n, "fee", "charge", "taxa", "tarifa")) return "Taxas";
         if (containsAny(n, "entertainment", "leisure", "lazer", "travel")) return "Lazer";
         return null;
@@ -338,6 +345,10 @@ public final class Categorizer {
             "credito", "debito", "transferencia", "ted", "doc", "boleto",
             "enviado", "enviada", "recebido", "recebida", "realizado",
             "estorno", "reembolso", "devolucao", "refund",
+            "fatura", "renegociacao", "renegociado", "renegociada",
+            "divida", "dividas", "emprestimo", "financiamento",
+            "quitacao", "acordo", "atrasada", "atrasado", "parcial",
+            "minimo", "parcela", "consignado", "amortizacao",
             "realizada", "efetuado", "efetuada", "com", "via", "pelo", "pela",
             "de", "da", "do", "das", "dos", "e", "em", "no", "na", "nos",
             "nas", "para", "por", "ao", "a", "o", "as", "os", "um", "uma",

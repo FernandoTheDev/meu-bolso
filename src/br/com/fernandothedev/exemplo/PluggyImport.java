@@ -35,6 +35,9 @@ public final class PluggyImport {
         correção do banco dentro dela ainda são relidos. */
     public static final long CHECKPOINT_OVERLAP_MS = 7L * 24 * 3600 * 1000;
     public static final TimeZone TZ_BR = TimeZone.getTimeZone("America/Sao_Paulo");
+    /** Pagamento de fatura/dívida cujas compras não estão no app: é
+        saída de fluxo do mês, sem ser despesa de consumo. */
+    public static final String CAT_DEBT = "Dívidas e financiamentos";
 
     // ---------- mês pela data do lançamento (split ano/mês, fuso BR) ----------
 
@@ -201,7 +204,28 @@ public final class PluggyImport {
         public String catSource = "";
         public String catKey = "";
         public String suggestedCat = "";
+        public boolean suggestionDismissed = false;
         public String profileId = "";   // dono do lançamento (migração local)
+    }
+
+    /**
+     * Prova de que as compras de um cartão já estão contabilizadas no
+     * app: cartão vinculado no Open Finance com compras importadas ou
+     * cartão local com compras/parcelas lançadas. Sem essa prova,
+     * pagar a fatura é saída de dívida externa, não duplicação.
+     */
+    public static class CardEvidence {
+        public String profileId = "";       // "" = vale para a casa toda
+        public String name = "";            // nome do cartão/conta vinculada
+        public String accountExternalId = "";
+        public long purchaseCents = 0;      // compras já contabilizadas
+        public long invoiceCents = 0;       // fatura conhecida, se houver
+        public boolean hasPurchases = false;
+    }
+
+    /** Contexto para decidir fatura vinculada x dívida externa. */
+    public static class DebtContext {
+        public final List<CardEvidence> cards = new ArrayList<CardEvidence>();
     }
 
     public static class Page {
@@ -383,6 +407,14 @@ public final class PluggyImport {
     public static Page parseTransactions(String json, Account account, String profileId,
                                          String ownerName, long nowMs,
                                          List<Categorizer.Association> learned) {
+        return parseTransactions(json, account, profileId, ownerName, nowMs,
+                learned, null);
+    }
+
+    public static Page parseTransactions(String json, Account account, String profileId,
+                                         String ownerName, long nowMs,
+                                         List<Categorizer.Association> learned,
+                                         DebtContext debtContext) {
         Page page = new Page();
         Object root = parseJson(json);
         if (root instanceof Map) {
@@ -418,6 +450,7 @@ public final class PluggyImport {
                     ts, cents, desc);
             t.status = status;
             t.operationType = operationType;
+            t.profileId = profileId == null ? "" : profileId;
 
             if (account.isCredit()) {
                 boolean creditLeg = "CREDIT".equals(type)
@@ -449,21 +482,29 @@ public final class PluggyImport {
                 if ("CREDIT".equals(type)) t.income = true;
                 else if ("DEBIT".equals(type)) t.income = false;
                 else t.income = amount > 0;
-                if (isInvoicePayment(classifyText, pluggyCat)
-                        || operationType.contains("FATURA")) {
-                    // A compra já contou como gasto no cartão; pagar a
-                    // fatura pelo banco não pode contar o gasto de novo.
-                    t.cardPayment = true;
-                    t.countsFlow = false;
-                    t.cat = "Cartão de crédito";
-                    t.tags = "open-finance,pagamento-fatura";
-                } else if (isLoanMovement(classifyText, operationType)) {
-                    // Empréstimo não é renda e a parcela não é gasto de
-                    // consumo: o banco não conta na análise de gastos.
-                    // Fica no extrato e no saldo, fora do fluxo do mês.
-                    t.countsFlow = false;
-                    t.cat = "Financiamento";
-                    t.tags = "open-finance,movimentacao-interna,financiamento";
+                // Aprendizado da pessoa manda mais que qualquer regra:
+                // se ela já disse que Nu Pagamentos é dívida externa ou
+                // conta própria, a sincronização obedece.
+                Categorizer.Association learnedAssoc = learnedFor(
+                        learned, profileId, desc, descRaw, t.income);
+                if (learnedAssoc != null && learnedAssoc.auto) {
+                    applyLearnedCategory(t, learnedAssoc);
+                } else if (learnedAssoc != null) {
+                    t.cat = "Outros";
+                    t.catSource = Categorizer.SRC_SUGGESTED;
+                    t.suggestedCat = learnedAssoc.cat;
+                    t.catKey = learnedAssoc.key;
+                    t.tags = "open-finance";
+                    if (CAT_DEBT.equals(learnedAssoc.cat)
+                            || "Movimentação interna".equals(learnedAssoc.cat)) {
+                        t.tags += ",confirmar-divida";
+                    }
+                } else if (applyDebtDecision(t, classifyText, pluggyCat,
+                        ownerName, debtContext, false, false)) {
+                    // Fatura/dívida decidida com sinais combinados:
+                    // vinculada com compras no app fica fora do fluxo;
+                    // externa conta como saída em Dívidas e
+                    // financiamentos; ambígua conta e pede confirmação.
                 } else if (isInvestmentAccount(account)
                         && !operationType.contains("RENDIMENTO")
                         && !normalize(classifyText).contains("rendimento")) {
@@ -556,27 +597,307 @@ public final class PluggyImport {
         String n = normalize(desc + " " + cat);
         return n.contains("pagamento de fatura") || n.contains("pagamento fatura")
                 || n.contains("pagto fatura") || n.contains("fatura cartao")
+                || n.contains("fatura atrasada") || n.contains("acordo fatura")
+                || n.contains("renegociacao fatura")
+                || n.contains("renegociacao de fatura")
                 || n.contains("credit card payment")
                 || n.contains("pagamento cartao de credito")
-                || n.contains("pagamento de cartao")
+                || n.contains("pagamento de cartao") || n.contains("pagto cartao")
                 || n.contains("pagamento parcial") || n.contains("pagto parcial")
                 || n.contains("pagamento minimo") || n.contains("fatura parcial")
                 || n.contains("pagamento recebido fatura");
     }
 
-    /** Empréstimo/financiamento: sinal da instituição ou descrição clara. */
+    /** Empréstimo/financiamento/dívida: sinal da instituição ou
+        descrição clara. Nome de banco sozinho nunca entra aqui. */
     public static boolean isLoanMovement(String text, String operationType) {
         String op = operationType == null ? "" : operationType.toUpperCase(Locale.US);
         if (op.contains("OPERACAO_CREDITO") || op.contains("EMPRESTIMO")
-                || op.contains("FINANCIAMENTO")) return true;
+                || op.contains("FINANCIAMENTO") || op.contains("RENEGOCIACAO")
+                || op.contains("QUITACAO") || op.contains("AMORTIZACAO")
+                || op.contains("CONSIGNADO")) return true;
         String n = " " + normalize(text) + " ";
         String[] phrases = {
                 "emprestimo", "financiamento", "credito pessoal",
                 "parcela emprestimo", "parcela financiamento",
-                "amortizacao", "antecipacao de recebiveis"
+                "amortizacao", "antecipacao de recebiveis",
+                "renegociacao", "renegociado", "renegociada",
+                "quitacao", "quitar divida", "acordo de divida",
+                "pagamento de divida", "pagamento divida", "consignado"
         };
         for (String phrase : phrases) if (n.contains(phrase)) return true;
         return false;
+    }
+
+    /** Sinal de pagamento de dívida: renegociação, quitação, acordo,
+        empréstimo/financiamento ou boleto para instituição financeira.
+        Boleto sozinho e banco sozinho não provam dívida. */
+    public static boolean isDebtPaymentSignal(String text, String operationType) {
+        if (isLoanMovement(text, operationType)) return true;
+        String n = " " + normalize(text) + " ";
+        if (n.contains(" divida ") || n.contains("dividas")) return true;
+        return n.contains("boleto") && !institutionKey(text).isEmpty();
+    }
+
+    // Instituições financeiras conhecidas: {chave, apelidos normalizados}.
+    // Serve para casar contraparte com cartão vinculado e para perceber
+    // ambiguidade, nunca para classificar sozinha.
+    private static final String[][] INSTITUTIONS = {
+            {"nubank", "nu pagamentos", "nubank", "nu financeira", "nu"},
+            {"itau", "itau", "itaucard"},
+            {"bradesco", "bradesco"},
+            {"santander", "santander"},
+            {"banco-do-brasil", "banco do brasil", "bb"},
+            {"caixa", "caixa economica", "caixa"},
+            {"inter", "banco inter", "inter"},
+            {"c6", "c6 bank", "c6"},
+            {"mercado-pago", "mercado pago", "mercadopago"},
+            {"pagbank", "pagbank", "pagseguro"},
+            {"picpay", "picpay"},
+            {"safra", "banco safra", "safra"},
+            {"original", "banco original", "original"},
+            {"neon", "neon"},
+            {"pan", "banco pan", "pan"},
+            {"bmg", "banco bmg", "bmg"},
+            {"bv", "banco bv", "bv financeira"},
+            {"daycoval", "daycoval"},
+            {"sicredi", "sicredi"},
+            {"sicoob", "sicoob"},
+            {"will", "will bank"},
+            {"next", "next"},
+            {"digio", "digio"},
+            {"porto", "porto bank", "portoseguro", "porto seguro"},
+    };
+
+    /** Chave da instituição citada no texto, ou "" se nenhuma. */
+    public static String institutionKey(String text) {
+        String n = " " + normalize(text).replaceAll("[^a-z0-9 ]", " ")
+                .replaceAll("\\s+", " ") + " ";
+        for (String[] inst : INSTITUTIONS) {
+            for (int i = 1; i < inst.length; i++) {
+                String alias = inst[i];
+                // Apelido curto ("nu", "bb", "bv", "pan") só como token
+                // inteiro, para não casar dentro de nome de pessoa.
+                if (alias.length() <= 3) {
+                    if (n.contains(" " + alias + " ")) return inst[0];
+                } else if (n.contains(alias)) {
+                    return inst[0];
+                }
+            }
+        }
+        return "";
+    }
+
+    /** A contraparte é essencialmente a instituição (sem nome de pessoa)? */
+    static boolean counterpartyIsInstitution(String desc) {
+        String key = Categorizer.extractKey(desc);
+        if (key.isEmpty()) {
+            // "Pix enviado Mercado Pago": o intermediário é a contraparte.
+            return !institutionKey(desc).isEmpty();
+        }
+        String inst = institutionKey(key);
+        if (inst.isEmpty()) return false;
+        for (String tok : key.split(" ")) {
+            boolean generic = tok.equals("banco") || tok.equals("conta")
+                    || tok.equals("financeira") || tok.equals("pagamentos")
+                    || tok.equals("bank") || tok.equals("economica");
+            if (!generic && institutionKey(tok).isEmpty()
+                    && !inst.replace("-", " ").contains(tok)) {
+                return false; // sobrou nome de pessoa/empresa
+            }
+        }
+        return true;
+    }
+
+    static Categorizer.Association learnedFor(
+            List<Categorizer.Association> learned, String profileId,
+            String desc, String descRaw, boolean income) {
+        if (learned == null) return null;
+        String key = Categorizer.extractKey(desc);
+        Categorizer.Association a = Categorizer.find(
+                learned, profileId, key, income);
+        if (a == null && descRaw != null && !descRaw.equals(desc)) {
+            a = Categorizer.find(learned, profileId,
+                    Categorizer.extractKey(descRaw), income);
+        }
+        return a;
+    }
+
+    static void applyLearnedCategory(Tx t, Categorizer.Association assoc) {
+        t.cat = assoc.cat;
+        t.catSource = Categorizer.SRC_LEARNED;
+        t.suggestedCat = "";
+        t.catKey = assoc.key;
+        t.cardPayment = false;
+        if ("Movimentação interna".equals(assoc.cat)) {
+            t.countsFlow = false;
+            t.tags = "open-finance,movimentacao-interna";
+        } else if (CAT_DEBT.equals(assoc.cat)) {
+            t.countsFlow = true;
+            t.tags = "open-finance,divida-externa";
+        } else {
+            t.countsFlow = true;
+            t.tags = "open-finance";
+        }
+    }
+
+    /** Dono como contraparte: nome completo no texto é prova; só o
+        primeiro nome com sobrenome é indício (pode ser parente). */
+    static int ownerMatch(String text, String ownerName) {
+        String owner = normalize(ownerName);
+        if (owner.isEmpty()) return 0;
+        String n = " " + normalize(text).replaceAll("[^a-z0-9 ]", " ")
+                .replaceAll("\\s+", " ") + " ";
+        if (owner.contains(" ") && n.contains(" " + owner + " ")) return 2;
+        String first = firstToken(owner);
+        String key = Categorizer.extractKey(text);
+        if (keyHasOwner(key, first)) return 1;
+        return 0;
+    }
+
+    /** Cartão com compras no app que corresponde a este pagamento. */
+    static CardEvidence matchingCard(Tx t, String text, DebtContext ctx) {
+        if (ctx == null) return null;
+        String inst = institutionKey(text);
+        String key = Categorizer.extractKey(t.desc);
+        CardEvidence best = null;
+        for (CardEvidence ev : ctx.cards) {
+            if (ev.profileId != null && !ev.profileId.isEmpty()
+                    && !ev.profileId.equals(t.profileId)) continue;
+            boolean match = false;
+            String evInst = institutionKey(ev.name);
+            if (!inst.isEmpty() && inst.equals(evInst)) match = true;
+            if (!match && ev.accountExternalId != null
+                    && ev.accountExternalId.equals(t.accountExternalId)
+                    && ev.hasPurchases) match = true;
+            if (!match && !key.isEmpty()) {
+                // Nome do cartão local citado na descrição ("fatura
+                // Nubank", cartão chamado "Nubank Roxinho").
+                String evName = normalize(ev.name);
+                for (String tok : evName.split(" ")) {
+                    if (tok.length() >= 4 && !tok.equals("cartao")
+                            && !tok.equals("credito") && !tok.equals("banco")
+                            && (" " + key + " ").contains(" " + tok + " ")) {
+                        match = true;
+                        break;
+                    }
+                }
+            }
+            if (!match) continue;
+            if (best == null || (ev.hasPurchases && !best.hasPurchases)) {
+                best = ev;
+            }
+        }
+        return best;
+    }
+
+    /** Valor compatível com a fatura/compras conhecidas do cartão. */
+    static boolean amountCompatible(Tx t, CardEvidence ev) {
+        long known = Math.max(ev.invoiceCents, ev.purchaseCents);
+        if (known <= 0) return true; // compras existem, total desconhecido
+        // Pagamento parcial/mínimo é menor; pagamento maior que tudo que
+        // foi comprado no app é dívida de fora (renegociação antiga).
+        return t.cents <= known + Math.max(100, known / 50);
+    }
+
+    /**
+     * Decisão de fatura/dívida com sinais combinados. Retorna true se
+     * tratou o lançamento. Conceitos separados: saldo sempre mexe;
+     * fluxo do mês só quando o dinheiro sai para dívida externa;
+     * consumo nunca ganha categoria nova aqui.
+     *
+     * - fatura com compras já contabilizadas: fora do fluxo;
+     * - fatura/dívida externa: saída em Dívidas e financiamentos;
+     * - contraparte é o dono: transferência própria, fora do fluxo;
+     * - só nome de instituição: conta em Outros e pede confirmação;
+     * - entrada de empréstimo: fora da renda.
+     */
+    public static boolean applyDebtDecision(Tx t, String classifyText,
+                                            String pluggyCat, String ownerName,
+                                            DebtContext ctx,
+                                            boolean wasInvoice,
+                                            boolean wasLoan) {
+        String text = (t.desc == null ? "" : t.desc) + " "
+                + (classifyText == null ? "" : classifyText);
+        String op = t.operationType == null ? "" : t.operationType;
+        boolean invoiceSignal = wasInvoice
+                || isInvoicePayment(text, pluggyCat) || op.contains("FATURA");
+        boolean debtSignal = wasLoan || isDebtPaymentSignal(text, op);
+        if (t.income) {
+            if (debtSignal && !isRefund(text, pluggyCat)) {
+                // Empréstimo liberado não é renda: fica no saldo e no
+                // extrato, fora das entradas do mês.
+                t.countsFlow = false;
+                t.cardPayment = false;
+                t.cat = CAT_DEBT;
+                t.catSource = Categorizer.SRC_AUTO;
+                t.suggestedCat = "";
+                t.tags = "open-finance,financiamento,emprestimo-entrada";
+                if (t.catKey == null || t.catKey.isEmpty()) {
+                    t.catKey = Categorizer.extractKey(t.desc);
+                }
+                return true;
+            }
+            return false;
+        }
+        int owner = ownerMatch(text, ownerName);
+        if (!invoiceSignal && !debtSignal) {
+            // Sem sinal de fatura/dívida: nome de instituição sozinho
+            // não classifica. Pix para a instituição pode ser fatura
+            // externa, conta própria ou pagamento a terceiro: conta
+            // como saída em Outros e oferece confirmação discreta.
+            if (owner == 2) return false; // interna decide depois
+            if (counterpartyIsInstitution(t.desc)
+                    && looksLikeTransfer(t.desc)) {
+                t.countsFlow = true;
+                t.cardPayment = false;
+                t.cat = "Outros";
+                t.catSource = Categorizer.SRC_SUGGESTED;
+                t.suggestedCat = owner == 1
+                        ? "Movimentação interna" : CAT_DEBT;
+                t.tags = "open-finance,instituicao-financeira,confirmar-divida";
+                t.catKey = Categorizer.extractKey(t.desc);
+                return true;
+            }
+            return false;
+        }
+        // Sinal explícito de fatura/dívida a partir daqui.
+        if (owner == 2) {
+            // Contraparte é o dono: dinheiro mudando de banco, mesmo
+            // citando instituição ou fatura.
+            t.tags = "open-finance";
+            markInternal(t);
+            t.cardPayment = false;
+            return true;
+        }
+        CardEvidence ev = invoiceSignal ? matchingCard(t, text, ctx) : null;
+        if (ev != null && ev.hasPurchases && amountCompatible(t, ev)) {
+            // As compras já contaram como gasto; pagar a fatura não
+            // conta de novo. Saldo da conta cai normalmente.
+            t.cardPayment = true;
+            t.countsFlow = false;
+            t.cat = "Cartão de crédito";
+            t.catSource = Categorizer.SRC_AUTO;
+            t.suggestedCat = "";
+            t.tags = "open-finance,pagamento-fatura";
+            if (t.catKey == null || t.catKey.isEmpty()) {
+                t.catKey = Categorizer.extractKey(t.desc);
+            }
+            return true;
+        }
+        // Fatura de cartão externo, renegociação, quitação ou parcela:
+        // saída financeira do mês, sem ser consumo novo.
+        t.cardPayment = false;
+        t.countsFlow = true;
+        t.cat = CAT_DEBT;
+        t.catSource = Categorizer.SRC_AUTO;
+        t.suggestedCat = "";
+        t.tags = "open-finance,divida-externa"
+                + (isLoanMovement(text, op) ? ",financiamento" : "");
+        if (t.catKey == null || t.catKey.isEmpty()) {
+            t.catKey = Categorizer.extractKey(t.desc);
+        }
+        return true;
     }
 
     static String tagsFor(String pluggyCat) {
@@ -673,13 +994,13 @@ public final class PluggyImport {
             Set<String> outKeys = new HashSet<String>();
             Set<String> inKeys = new HashSet<String>();
             for (Tx t : txs) {
-                if (!t.countsFlow || t.cardPayment) continue;
+                if (!t.countsFlow || t.cardPayment || isDebtDecided(t)) continue;
                 String key = keyOf(t);
                 if (!keyHasOwner(key, firstName)) continue;
                 (t.income ? inKeys : outKeys).add(t.profileId + "|" + key);
             }
             for (Tx t : txs) {
-                if (!t.countsFlow || t.cardPayment) continue;
+                if (!t.countsFlow || t.cardPayment || isDebtDecided(t)) continue;
                 if (Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
                 String key = keyOf(t);
                 if (outKeys.contains(t.profileId + "|" + key)
@@ -690,11 +1011,11 @@ public final class PluggyImport {
         }
         for (int i = 0; i < txs.size(); i++) {
             Tx a = txs.get(i);
-            if (!a.countsFlow || a.cardPayment) continue;
+            if (!a.countsFlow || a.cardPayment || isDebtDecided(a)) continue;
             if (Categorizer.SRC_LEARNED.equals(a.catSource)) continue;
             for (int j = i + 1; j < txs.size(); j++) {
                 Tx b = txs.get(j);
-                if (!b.countsFlow || b.cardPayment) continue;
+                if (!b.countsFlow || b.cardPayment || isDebtDecided(b)) continue;
                 if (Categorizer.SRC_LEARNED.equals(b.catSource)) continue;
                 if (a.income == b.income || a.cents != b.cents) continue;
                 if (!a.profileId.equals(b.profileId)) continue;
@@ -826,52 +1147,81 @@ public final class PluggyImport {
 
 
     /** Versão da migração de reparo do fluxo gravado no aparelho. */
-    public static final int FLOW_REPAIR_VERSION = 1;
+    public static final int FLOW_REPAIR_VERSION = 2;
 
-    /**
-     * Migração de reparo (1.3.4): recalcula do zero TODAS as marcas
-     * automáticas de movimentação interna e par de estorno dos
-     * lançamentos importados já gravados, e só então reaplica as regras
-     * atuais. A varredura da 1.3.3 tentava desfazer marca a marca e
-     * desistia se existisse qualquer perna oposta da mesma contraparte,
-     * se a chave viesse vazia ou se a origem gravada parecesse manual:
-     * no aparelho real o Pix para terceiro continuou fora do fluxo.
-     * Aqui marca automática antiga não é prova de nada: sai tudo, e só
-     * volta o que as regras de hoje provam (reserva/aplicação, conta
-     * própria, par ida/volta da mesma contraparte, devolução um para
-     * um). O que a pessoa marcou na mão ou ensinou explicitamente
-     * (origem manual/aprendida ou associação aprendida de movimentação
-     * interna) nunca é tocado. Idempotente: rodar de novo não muda nada.
-     * Retorna quantos lançamentos mudaram.
-     */
     public static int migrateStoredFlow(List<Tx> txs,
                                         Map<String, String> ownerNames,
                                         Set<String> learnedInternalKeys) {
+        return migrateStoredFlow(txs, ownerNames, learnedInternalKeys,
+                null, null);
+    }
+
+    /**
+     * Migração de reparo: recalcula do zero TODAS as marcas automáticas
+     * de movimentação interna, par de estorno e fatura/dívida dos
+     * lançamentos importados já gravados, e só então reaplica as regras
+     * atuais. Marca automática antiga não é prova de nada: sai tudo, e
+     * só volta o que as regras de hoje provam (reserva/aplicação, conta
+     * própria, par ida/volta da mesma contraparte, devolução um para
+     * um, fatura vinculada com compras no app). Pagamento de fatura
+     * que versão anterior excluiu sem compras contabilizadas volta
+     * como saída em Dívidas e financiamentos: era o Pix de
+     * R$ 207,90 para Nu Pagamentos, fatura atrasada renegociada de
+     * cartão externo, fora dos gastos de dezembro. O que a pessoa
+     * marcou na mão ou ensinou explicitamente (origem manual/aprendida
+     * ou associação aprendida) nunca é tocado. Idempotente: rodar de
+     * novo não muda nada. Retorna quantos lançamentos mudaram.
+     */
+    public static int migrateStoredFlow(List<Tx> txs,
+                                        Map<String, String> ownerNames,
+                                        Set<String> learnedInternalKeys,
+                                        DebtContext debtContext,
+                                        List<Categorizer.Association> learned) {
         if (txs == null) return 0;
         Map<Tx, String> before = new LinkedHashMap<Tx, String>();
-        for (Tx t : txs) before.put(t, flowSignature(t));
+        Map<Tx, boolean[]> was = new LinkedHashMap<Tx, boolean[]>();
+        for (Tx t : txs) {
+            before.put(t, flowSignature(t));
+            String tags = t.tags == null ? "" : t.tags;
+            // A marca antiga guarda o sinal que a descrição gravada
+            // pode não trazer mais (descriptionRaw/operationType não
+            // ficam no aparelho): pagamento-fatura era sinal de
+            // fatura, financiamento era sinal de empréstimo/dívida.
+            boolean wasInvoice = tags.contains("pagamento-fatura")
+                    || "Cartão de crédito".equals(t.cat);
+            boolean wasLoan = tags.contains("financiamento")
+                    || tags.contains("divida-externa")
+                    || "Financiamento".equals(t.cat)
+                    || CAT_DEBT.equals(t.cat);
+            was.put(t, new boolean[]{wasInvoice, wasLoan});
+        }
 
         // 1) Limpa marca automática antiga. Manual/aprendido fica.
         for (Tx t : txs) {
             if (t.tags == null) t.tags = "open-finance";
             if (isProtected(t, learnedInternalKeys)) continue;
+            boolean cardLeg = t.income && was.get(t)[0];
             t.tags = stripTag(t.tags, "movimentacao-interna");
             t.tags = stripTag(t.tags, "estorno-par");
+            t.tags = stripTag(t.tags, "divida-externa");
+            t.tags = stripTag(t.tags, "confirmar-divida");
+            t.tags = stripTag(t.tags, "instituicao-financeira");
+            t.tags = stripTag(t.tags, "emprestimo-entrada");
+            if (!cardLeg) t.tags = stripTag(t.tags, "pagamento-fatura");
             if (!isRefund(t.desc, "")) t.tags = stripTag(t.tags, "estorno");
             if ("Movimentação interna".equals(t.cat)
-                    || "Estorno".equals(t.cat)) {
+                    || "Estorno".equals(t.cat)
+                    || "Financiamento".equals(t.cat)
+                    || CAT_DEBT.equals(t.cat)
+                    || (!cardLeg && "Cartão de crédito".equals(t.cat))) {
                 t.cat = "Outros";
                 t.catSource = "";
                 t.suggestedCat = "";
             }
-            t.countsFlow = !t.cardPayment
-                    && !t.tags.contains("pagamento-fatura")
+            t.cardPayment = cardLeg;
+            t.countsFlow = !cardLeg
                     && !t.tags.contains("duplicado-pendente")
-                    && !t.tags.contains("financiamento");
-            if (t.tags.contains("financiamento")) {
-                t.cat = "Financiamento";
-                t.tags += ",movimentacao-interna";
-            }
+                    && !t.tags.contains("pendente-futuro");
             if (t.catKey == null || t.catKey.isEmpty()) {
                 t.catKey = Categorizer.extractKey(t.desc);
             }
@@ -903,9 +1253,46 @@ public final class PluggyImport {
                 if (!t.tags.contains("estorno")) t.tags += ",estorno";
             }
             markRefundPairs(e.getValue());
+            // Fatura/dívida com sinais combinados, antes da
+            // movimentação interna genérica: nome de banco sozinho
+            // vira sugestão, sinal explícito decide, aprendizado manda.
             for (Tx t : e.getValue()) {
                 if (isProtected(t, learnedInternalKeys)) continue;
-                if (!t.countsFlow) continue;
+                if (!t.countsFlow && !t.income) continue;
+                if (t.income && t.tags.contains("estorno")) continue;
+                Categorizer.Association assoc = learnedFor(
+                        learned, t.profileId, t.desc, "", t.income);
+                // Na migração, aprendizado só decide fatura/dívida e
+                // conta própria; categoria comum continua com a
+                // categorização adaptativa de sempre.
+                if (assoc != null && !CAT_DEBT.equals(assoc.cat)
+                        && !"Movimentação interna".equals(assoc.cat)) {
+                    assoc = null;
+                }
+                if (assoc != null && assoc.auto) {
+                    applyLearnedCategory(t, assoc);
+                    continue;
+                }
+                if (assoc != null) {
+                    t.cat = "Outros";
+                    t.catSource = Categorizer.SRC_SUGGESTED;
+                    t.suggestedCat = assoc.cat;
+                    t.catKey = assoc.key;
+                    t.countsFlow = true;
+                    t.tags = "open-finance";
+                    if (CAT_DEBT.equals(assoc.cat)
+                            || "Movimentação interna".equals(assoc.cat)) {
+                        t.tags += ",confirmar-divida";
+                    }
+                    continue;
+                }
+                boolean[] w = was.get(t);
+                applyDebtDecision(t, t.desc, "", owner, debtContext,
+                        w[0], w[1]);
+            }
+            for (Tx t : e.getValue()) {
+                if (isProtected(t, learnedInternalKeys)) continue;
+                if (!t.countsFlow || isDebtDecided(t)) continue;
                 if (isInternalMovement(t.desc, t.operationType, owner)) {
                     markInternal(t);
                 }
@@ -930,6 +1317,7 @@ public final class PluggyImport {
     }
 
     static String stripTag(String tags, String tag) {
+        if (tags == null || tags.isEmpty()) return "open-finance";
         String out = tags.replace("," + tag, "").replace(tag + ",", "")
                 .replace(tag, "");
         return out.isEmpty() ? "open-finance" : out;
@@ -937,7 +1325,15 @@ public final class PluggyImport {
 
     static String flowSignature(Tx t) {
         return t.cat + "|" + t.catSource + "|" + t.tags + "|"
-                + t.countsFlow + "|" + t.suggestedCat;
+                + t.countsFlow + "|" + t.suggestedCat + "|"
+                + t.suggestionDismissed + "|" + t.cardPayment;
+    }
+
+    /** Dívida externa já decidida por sinal explícito ou aprendizado:
+        par ida/volta não pode transformar pagamento de fatura em
+        transferência própria só porque voltou o mesmo valor. */
+    static boolean isDebtDecided(Tx t) {
+        return t.tags != null && t.tags.contains("divida-externa");
     }
 
     static void markInternal(Tx t) {
@@ -945,6 +1341,8 @@ public final class PluggyImport {
         t.cat = "Movimentação interna";
         t.catSource = Categorizer.SRC_AUTO;
         t.suggestedCat = "";
+        t.tags = stripTag(stripTag(t.tags, "divida-externa"),
+                "confirmar-divida");
         if (!t.tags.contains("movimentacao-interna")) {
             t.tags += ",movimentacao-interna";
         }
@@ -1071,16 +1469,32 @@ public final class PluggyImport {
                                                boolean existingDismissed,
                                                Tx incoming) {
         MergedCategory out = new MergedCategory();
-        out.tags = incoming.tags;
-        if (Categorizer.SRC_MANUAL.equals(existingSource)) {
+        out.tags = incoming.tags == null ? "open-finance" : incoming.tags;
+        boolean keepExisting = Categorizer.SRC_MANUAL.equals(existingSource)
+                || (Categorizer.SRC_LEARNED.equals(existingSource)
+                        && (CAT_DEBT.equals(existingCat)
+                                || "Movimentação interna".equals(existingCat)));
+        if (keepExisting) {
             out.cat = existingCat;
-            out.source = Categorizer.SRC_MANUAL;
-            if ("Movimentação interna".equals(existingCat)
-                    && !out.tags.contains("movimentacao-interna")) {
-                out.tags += ",movimentacao-interna";
-            }
-            if (!"Movimentação interna".equals(existingCat)) {
-                out.tags = out.tags.replace(",movimentacao-interna", "");
+            out.source = existingSource;
+            // As tags acompanham a categoria da pessoa: manual contando
+            // não pode ficar fora do fluxo por tag automática antiga.
+            out.tags = stripTag(out.tags, "confirmar-divida");
+            if ("Movimentação interna".equals(existingCat)) {
+                out.tags = stripTag(out.tags, "divida-externa");
+                if (!out.tags.contains("movimentacao-interna")) {
+                    out.tags += ",movimentacao-interna";
+                }
+            } else if (CAT_DEBT.equals(existingCat)) {
+                out.tags = stripTag(out.tags, "movimentacao-interna");
+                out.tags = stripTag(out.tags, "pagamento-fatura");
+                if (!out.tags.contains("divida-externa")) {
+                    out.tags += ",divida-externa";
+                }
+            } else {
+                out.tags = stripTag(out.tags, "movimentacao-interna");
+                out.tags = stripTag(out.tags, "pagamento-fatura");
+                out.tags = stripTag(out.tags, "divida-externa");
             }
             return out;
         }

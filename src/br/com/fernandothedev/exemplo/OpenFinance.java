@@ -581,8 +581,8 @@ public class OpenFinance {
             LinearLayout mid = a.col();
             mid.addView(a.wrapLabel(a.tvW(t.desc, 13.5f, MainActivity.INK, 600)));
             mid.addView(a.tvW(a.dateStr(t.ts) + " • " + t.cat
-                    + (t.suggestedCat == null || t.suggestedCat.isEmpty()
-                            ? "" : " • parece " + t.suggestedCat),
+                    + (a.hasSuggestion(t)
+                            ? " • " + a.suggestionLabel(t) : ""),
                     12, MUTED, 500));
             row.addView(mid, a.weightLp());
             TextView val = a.fitMoney(a.num(a.tvW(
@@ -832,7 +832,8 @@ public class OpenFinance {
                 }
                 PluggyImport.Page page = PluggyImport.parseTransactions(
                         pageResult.body, account, profile.id, profile.name,
-                        System.currentTimeMillis(), f.catLearningOf(profile.id));
+                        System.currentTimeMillis(), f.catLearningOf(profile.id),
+                        a.buildDebtContext());
                 data.pagesFetched++;
                 data.txsFetched += page.txs.size();
                 for (PluggyImport.Tx t : page.txs) {
@@ -863,7 +864,7 @@ public class OpenFinance {
         conn.setReadTimeout(30000);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
-        conn.setRequestProperty("User-Agent", "MeuBolso/1.3.2");
+        conn.setRequestProperty("User-Agent", "MeuBolso/1.3.5");
         if (apiKey != null) conn.setRequestProperty("X-API-KEY", apiKey);
         if (body != null) {
             conn.setDoOutput(true);
@@ -1004,6 +1005,7 @@ public class OpenFinance {
             if (!before.equals(after)) changedUpdates++;
         }
         ensureCategory("Cartão de crédito");
+        ensureCategory(PluggyImport.CAT_DEBT);
         // Categorias que só o import cria (Jogos de azar, Taxas,
         // Rendimentos, Movimentação interna) entram na lista do app.
         for (PluggyImport.Tx incoming : data.txs) {
@@ -1013,6 +1015,12 @@ public class OpenFinance {
             }
         }
         markStalePendingDuplicates(profile, data);
+        // Reprocessa o histórico gravado com as regras de fatura e
+        // dívida atuais, inclusive lançamento fora da janela do
+        // checkpoint: fatura externa antiga excluída volta como
+        // saída, fatura vinculada com compras continua fora, e
+        // correção manual/aprendizado são preservados.
+        a.migrateExistingCategories();
 
         // Saldo conferido com o banco: a diferença entre o saldo real e a
         // soma do extrato importado vira um ajuste visível, categoria

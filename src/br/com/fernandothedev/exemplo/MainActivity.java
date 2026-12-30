@@ -204,7 +204,7 @@ public class MainActivity extends Activity {
             "Salário/Freela", "Mercado", "Alimentação/Delivery", "Transporte",
             "Moradia", "Contas", "Streaming/Assinaturas", "Compras online",
             "Lazer", "Saúde", "Beleza", "Educação", "Taxas", "Jogos de azar",
-            "Rendimentos", "Outros"
+            "Dívidas e financiamentos", "Rendimentos", "Outros"
     };
     static final String[] TABS = {"home", "history", "stats", "assistant", "profile"};
 
@@ -934,6 +934,54 @@ public class MainActivity extends Activity {
      * sugestão. Categoria manual ou já classificada nunca é tocada, e
      * movimentação interna continua fora do fluxo, sem categoria de gasto.
      */
+    /**
+     * Prova de compras já contabilizadas por cartão: conta vinculada
+     * de cartão com compras importadas e cartão local com parcelas
+     * lançadas. É o que separa fatura vinculada (fora do fluxo, sem
+     * duplicar) de fatura externa (saída em Dívidas e financiamentos).
+     */
+    PluggyImport.DebtContext buildDebtContext() {
+        PluggyImport.DebtContext ctx = new PluggyImport.DebtContext();
+        for (BolsoFeatures.Account ac : features().accounts) {
+            if (!"cartao".equals(ac.type)) continue;
+            PluggyImport.CardEvidence ev = new PluggyImport.CardEvidence();
+            ev.name = ac.name == null ? "" : ac.name;
+            ev.accountExternalId = ac.id;
+            if (ac.id != null && ac.id.startsWith("pluggy:")) {
+                String[] parts = ac.id.split(":", 3);
+                if (parts.length == 3) ev.profileId = parts[1];
+            }
+            long purchases = 0;
+            for (Tx t : txs) {
+                if (!ac.id.equals(t.accountId) || t.income) continue;
+                if ("Ajuste".equals(t.cat)) continue;
+                if (t.tags != null && (t.tags.contains("pagamento-fatura")
+                        || t.tags.contains("estorno")
+                        || t.tags.contains("duplicado-pendente"))) continue;
+                purchases += t.cents;
+            }
+            ev.purchaseCents = purchases;
+            ev.hasPurchases = purchases > 0;
+            ctx.cards.add(ev);
+        }
+        for (BolsoFeatures.CreditCard card : features().cards) {
+            PluggyImport.CardEvidence ev = new PluggyImport.CardEvidence();
+            ev.name = card.name == null ? "" : card.name;
+            long purchases = 0;
+            boolean any = false;
+            for (BolsoFeatures.Installment in : features().installments) {
+                if (!card.id.equals(in.cardId)) continue;
+                any = true;
+                purchases += in.cents;
+            }
+            ev.purchaseCents = purchases;
+            ev.invoiceCents = features().currentInvoiceTotal(card);
+            ev.hasPurchases = any && purchases > 0;
+            ctx.cards.add(ev);
+        }
+        return ctx;
+    }
+
     void migrateExistingCategories() {
         boolean changed = false;
         // Migração de reparo versionada (1.3.4), antes de qualquer soma
@@ -976,6 +1024,7 @@ public class MainActivity extends Activity {
                 pt.catSource = t.catSource == null ? "" : t.catSource;
                 pt.catKey = t.catKey == null ? "" : t.catKey;
                 pt.suggestedCat = t.suggestedCat == null ? "" : t.suggestedCat;
+                pt.suggestionDismissed = t.suggestionDismissed;
                 pt.profileId = t.profileId == null ? "" : t.profileId;
                 pt.accountExternalId = t.accountId == null ? "" : t.accountId;
                 pt.cardPayment = pt.tags.contains("pagamento-fatura");
@@ -984,7 +1033,8 @@ public class MainActivity extends Activity {
                 back.put(pt, t);
             }
             int repaired = PluggyImport.migrateStoredFlow(
-                    stored, owners, learnedInternal);
+                    stored, owners, learnedInternal, buildDebtContext(),
+                    features().catLearning);
             if (repaired > 0) {
                 for (PluggyImport.Tx pt : stored) {
                     Tx t = back.get(pt);
@@ -1006,6 +1056,29 @@ public class MainActivity extends Activity {
         }
         for (Tx t : txs) {
             if (!"openfinance".equals(t.kind)) continue;
+            // Categoria manual/aprendida de dívida ou interna manda nas
+            // tags: sem isso, tag automática antiga manteria fora do
+            // fluxo um pagamento que a pessoa mandou contar.
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource)) {
+                String tags = t.tags == null || t.tags.isEmpty()
+                        ? "open-finance" : t.tags;
+                if (PluggyImport.CAT_DEBT.equals(t.cat)) {
+                    tags = PluggyImport.stripTag(tags, "pagamento-fatura");
+                    tags = PluggyImport.stripTag(tags, "movimentacao-interna");
+                    tags = PluggyImport.stripTag(tags, "confirmar-divida");
+                    if (!tags.contains("divida-externa")) {
+                        tags += ",divida-externa";
+                    }
+                } else if ("Movimentação interna".equals(t.cat)) {
+                    tags = PluggyImport.stripTag(tags, "divida-externa");
+                    tags = PluggyImport.stripTag(tags, "confirmar-divida");
+                    if (!tags.contains("movimentacao-interna")) {
+                        tags += ",movimentacao-interna";
+                    }
+                }
+                if (!tags.equals(t.tags)) { t.tags = tags; changed = true; }
+            }
             if (t.catKey == null || t.catKey.isEmpty()) {
                 t.catKey = Categorizer.extractKey(t.desc);
                 changed = true;
@@ -1014,6 +1087,8 @@ public class MainActivity extends Activity {
             if (Categorizer.SRC_MANUAL.equals(t.catSource)) continue;
             if (t.tags != null && (t.tags.contains("movimentacao-interna")
                     || t.tags.contains("pagamento-fatura")
+                    || t.tags.contains("divida-externa")
+                    || t.tags.contains("confirmar-divida")
                     || t.tags.contains("duplicado-pendente"))) continue;
             Categorizer.Result r = Categorizer.classify(t.desc, "", "", "",
                     t.income, t.profileId, features().catLearningOf(t.profileId));
@@ -1147,10 +1222,12 @@ public class MainActivity extends Activity {
     }
 
     boolean countable(Tx t) {
-        // Fora do fluxo do mês, mas dentro do extrato e do saldo:
-        // pagamento de fatura (a compra já contou), movimentação interna
-        // do Open Finance (aplicação/resgate/caixinha/transferência entre
-        // contas próprias) e duplicado PENDING já substituído pelo POSTED.
+        // Regra única de fluxo do mês (home, Estatísticas, assistente e
+        // orçamento leem daqui). Fora do fluxo, mas dentro do extrato e
+        // do saldo: pagamento de fatura vinculada cujas compras já
+        // contaram, movimentação interna, estorno e duplicado PENDING.
+        // Dívida externa (fatura de cartão de fora, renegociação,
+        // parcela) CONTA como saída do mês, sem ser consumo.
         if (t.tags != null && (t.tags.contains("pagamento-fatura")
                 || t.tags.contains("movimentacao-interna")
                 || t.tags.contains("duplicado-pendente")
@@ -1388,6 +1465,7 @@ public class MainActivity extends Activity {
         if ("Educação".equals(cat)) return R.drawable.ic_list;
         if ("Taxas".equals(cat)) return R.drawable.ic_receipt;
         if ("Jogos de azar".equals(cat)) return R.drawable.ic_target;
+        if ("Dívidas e financiamentos".equals(cat)) return R.drawable.ic_receipt;
         if ("Rendimentos".equals(cat)) return R.drawable.ic_arrow_up;
         if ("Ajuste".equals(cat)) return R.drawable.ic_sliders;
         return R.drawable.ic_grid;
@@ -2718,7 +2796,7 @@ public class MainActivity extends Activity {
             LinearLayout sug = row();
             sug.setBackground(rounded(MINT_SOFT, 12));
             sug.setPadding(dp(10), dp(7), dp(10), dp(7));
-            TextView sugText = tvW("Parece " + t.suggestedCat + ".", 12.5f, PRIMARY, 700);
+            TextView sugText = wrapLabel(tvW(suggestionLabel(t), 12.5f, PRIMARY, 700));
             sug.addView(sugText, weightLp());
             TextView apply = tvW("Aplicar", 12.5f, PRIMARY, 800);
             apply.setPadding(dp(8), dp(2), dp(4), dp(2));
@@ -2917,23 +2995,68 @@ public class MainActivity extends Activity {
     }
 
     boolean hasSuggestion(Tx t) {
-        return "Outros".equals(t.cat) && t.suggestedCat != null
-                && !t.suggestedCat.isEmpty() && !t.suggestionDismissed
-                && countable(t);
+        return t.suggestedCat != null && !t.suggestedCat.isEmpty()
+                && !t.suggestionDismissed && countable(t)
+                && ("Outros".equals(t.cat)
+                        || (t.tags != null
+                                && t.tags.contains("confirmar-divida")));
+    }
+
+    /** Texto curto da confirmação, sem modal e sem ruído na home. */
+    String suggestionLabel(Tx t) {
+        boolean confirmDebt = t.tags != null
+                && t.tags.contains("confirmar-divida");
+        if (confirmDebt && PluggyImport.CAT_DEBT.equals(t.suggestedCat)) {
+            return "Parece pagamento de fatura externa. Contar como dívida?";
+        }
+        if (confirmDebt
+                && "Movimentação interna".equals(t.suggestedCat)) {
+            return "É transferência para sua conta?";
+        }
+        return "Parece " + t.suggestedCat + ". Aplicar?";
+    }
+
+    /** Tags acompanham a categoria escolhida pela pessoa. */
+    void syncCatTags(Tx t) {
+        String tags = t.tags == null || t.tags.isEmpty()
+                ? "open-finance" : t.tags;
+        tags = PluggyImport.stripTag(tags, "confirmar-divida");
+        tags = PluggyImport.stripTag(tags, "instituicao-financeira");
+        if ("Movimentação interna".equals(t.cat)) {
+            tags = PluggyImport.stripTag(tags, "divida-externa");
+            if (!tags.contains("movimentacao-interna")) {
+                tags += ",movimentacao-interna";
+            }
+        } else if (PluggyImport.CAT_DEBT.equals(t.cat)) {
+            tags = PluggyImport.stripTag(tags, "movimentacao-interna");
+            tags = PluggyImport.stripTag(tags, "pagamento-fatura");
+            if (!tags.contains("divida-externa")) {
+                tags += ",divida-externa";
+            }
+        } else {
+            tags = PluggyImport.stripTag(tags, "movimentacao-interna");
+            tags = PluggyImport.stripTag(tags, "divida-externa");
+        }
+        t.tags = tags;
     }
 
     void applySuggestion(Tx t) {
+        boolean confirmDebt = t.tags != null
+                && t.tags.contains("confirmar-divida");
         t.cat = t.suggestedCat;
-        if ("Movimentação interna".equals(t.cat)
-                && (t.tags == null || !t.tags.contains("movimentacao-interna"))) {
-            t.tags = (t.tags == null || t.tags.isEmpty()
-                    ? "open-finance" : t.tags) + ",movimentacao-interna";
-        }
         t.suggestedCat = "";
         t.catSource = Categorizer.SRC_MANUAL;
         t.suggestionDismissed = false;
         if (t.catKey == null || t.catKey.isEmpty()) {
             t.catKey = Categorizer.extractKey(t.desc);
+        }
+        syncCatTags(t);
+        // Confirmar dívida externa ou conta própria ensina a
+        // contraparte: na próxima sincronização ela já vem decidida.
+        if (confirmDebt && !t.catKey.isEmpty()) {
+            Categorizer.learn(features().catLearning, t.profileId, t.catKey,
+                    Categorizer.labelOf(t.catKey), t.cat, t.income, true,
+                    System.currentTimeMillis());
         }
         features().ensureCategoryExists(t.cat);
         features().save();
@@ -3019,8 +3142,7 @@ public class MainActivity extends Activity {
                     sug.setBackground(rounded(MINT_SOFT, 14));
                     sug.setPadding(dp(12), dp(10), dp(12), dp(10));
                     TextView sugText = wrapLabel(tvW(
-                            "Parece " + t.suggestedCat + ". Aplicar?",
-                            14, PRIMARY, 700));
+                            suggestionLabel(t), 14, PRIMARY, 700));
                     sug.addView(sugText, weightLp());
                     TextView apply = tvW("Aplicar", 14, PRIMARY, 800);
                     apply.setPadding(dp(10), dp(4), dp(4), dp(4));
@@ -3151,17 +3273,8 @@ public class MainActivity extends Activity {
         t.suggestedCat = "";
         t.suggestionDismissed = false;
         t.catKey = key;
-        if ("Movimentação interna".equals(newCat)) {
-            auto = true;
-            if (t.tags == null || !t.tags.contains("movimentacao-interna")) {
-                t.tags = (t.tags == null || t.tags.isEmpty()
-                        ? "open-finance" : t.tags) + ",movimentacao-interna";
-            }
-        } else if (t.tags != null) {
-            t.tags = t.tags.replace(",movimentacao-interna", "")
-                    .replace("movimentacao-interna,", "")
-                    .replace("movimentacao-interna", "");
-        }
+        if ("Movimentação interna".equals(newCat)) auto = true;
+        syncCatTags(t);
         features().ensureCategoryExists(newCat);
         int changed = 0;
         String label = Categorizer.labelOf(key);
@@ -3211,13 +3324,7 @@ public class MainActivity extends Activity {
                     t.catSource = Categorizer.SRC_LEARNED;
                     t.suggestedCat = "";
                     t.catKey = key;
-                    if ("Movimentação interna".equals(assoc.cat)
-                            && (t.tags == null
-                                    || !t.tags.contains("movimentacao-interna"))) {
-                        t.tags = (t.tags == null || t.tags.isEmpty()
-                                ? "open-finance" : t.tags)
-                                + ",movimentacao-interna";
-                    }
+                    syncCatTags(t);
                     changed++;
                 }
             } else if ("Outros".equals(t.cat)
