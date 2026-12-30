@@ -64,6 +64,11 @@ public final class PluggyImport {
         // false = fica no extrato e no saldo, mas não é entrada nem gasto
         // do mês (movimentação interna, fatura, agendado futuro, duplicado).
         public boolean countsFlow = true;
+        // Categorização adaptativa: origem, chave do destinatário e
+        // sugestão pendente (confiança média, categoria ainda é Outros).
+        public String catSource = "";
+        public String catKey = "";
+        public String suggestedCat = "";
     }
 
     public static class Page {
@@ -192,7 +197,7 @@ public final class PluggyImport {
             String name = str(m.get("marketingName"));
             if (name.isEmpty()) name = str(m.get("name"));
             if (name.isEmpty()) name = ac.isCredit() ? "Cartão de crédito" : "Conta bancária";
-            ac.displayName = name + maskedSuffix(str(m.get("number")));
+            ac.displayName = cleanAccountName(name) + maskedSuffix(str(m.get("number")));
             Object credit = m.get("creditData");
             if (credit instanceof Map) {
                 Map<?, ?> c = (Map<?, ?>) credit;
@@ -203,6 +208,19 @@ public final class PluggyImport {
             out.add(ac);
         }
         return out;
+    }
+
+    /**
+     * Nome exibido da conta vinculada, curto: "Mercado Pago (Conta
+     * corrente)" vira "Mercado Pago", porque o subtítulo já diz o tipo
+     * e o nome longo cortava na home.
+     */
+    public static String cleanAccountName(String name) {
+        String n = safe(name).replaceAll("\\s+", " ");
+        int paren = n.indexOf('(');
+        if (paren > 0) n = n.substring(0, paren).trim();
+        if (n.endsWith("-")) n = n.substring(0, n.length() - 1).trim();
+        return n.isEmpty() ? safe(name) : n;
     }
 
     /** Só os 4 últimos dígitos, nunca o número inteiro da conta/cartão. */
@@ -226,6 +244,12 @@ public final class PluggyImport {
 
     public static Page parseTransactions(String json, Account account, String profileId,
                                          String ownerName, long nowMs) {
+        return parseTransactions(json, account, profileId, ownerName, nowMs, null);
+    }
+
+    public static Page parseTransactions(String json, Account account, String profileId,
+                                         String ownerName, long nowMs,
+                                         List<Categorizer.Association> learned) {
         Page page = new Page();
         Object root = parseJson(json);
         if (root instanceof Map) {
@@ -268,7 +292,8 @@ public final class PluggyImport {
                 if (creditLeg && (isRefund(classifyText, pluggyCat)
                         || "ESTORNO".equals(operationType))) {
                     t.income = true;
-                    t.cat = mapCategory(pluggyCat, classifyText, false);
+                    applyClassification(t, Categorizer.classify(desc, descRaw + " " + extra,
+                            pluggyCat, operationType, false, profileId, learned));
                     t.tags = "open-finance,estorno";
                 } else if (creditLeg) {
                     // Pagamento da fatura: entra na conta do cartão para
@@ -281,7 +306,8 @@ public final class PluggyImport {
                     if (desc.isEmpty()) t.desc = "Pagamento de fatura";
                 } else {
                     t.income = false;
-                    t.cat = mapCategory(pluggyCat, classifyText, false, operationType);
+                    applyClassification(t, Categorizer.classify(desc, descRaw + " " + extra,
+                            pluggyCat, operationType, false, profileId, learned));
                     t.tags = tagsFor(pluggyCat);
                 }
             } else {
@@ -296,6 +322,14 @@ public final class PluggyImport {
                     t.countsFlow = false;
                     t.cat = "Cartão de crédito";
                     t.tags = "open-finance,pagamento-fatura";
+                } else if (isInvestmentAccount(account)
+                        && !operationType.contains("RENDIMENTO")
+                        && !normalize(classifyText).contains("rendimento")) {
+                    // Conta de investimento: aplicar/resgatar é o dinheiro
+                    // mudando de lugar, não gasto nem renda do mês.
+                    t.countsFlow = false;
+                    t.cat = "Movimentação interna";
+                    t.tags = "open-finance,movimentacao-interna";
                 } else if (isInternalMovement(classifyText, operationType, ownerName)) {
                     // Dinheiro que só mudou de lugar (aplicação, resgate,
                     // caixinha/reserva, transferência entre contas próprias):
@@ -305,9 +339,14 @@ public final class PluggyImport {
                     t.cat = "Movimentação interna";
                     t.tags = "open-finance,movimentacao-interna";
                 } else {
-                    t.cat = mapCategory(pluggyCat, classifyText, t.income, operationType);
+                    applyClassification(t, Categorizer.classify(desc, descRaw + " " + extra,
+                            pluggyCat, operationType, t.income, profileId, learned));
                     t.tags = tagsFor(pluggyCat);
                 }
+            }
+            if ("Movimentação interna".equals(t.cat)
+                    && !t.tags.contains("movimentacao-interna")) {
+                t.tags += ",movimentacao-interna";
             }
             String currency = str(m.get("currencyCode"));
             if (!currency.isEmpty() && !"BRL".equalsIgnoreCase(currency)) {
@@ -323,6 +362,12 @@ public final class PluggyImport {
             page.txs.add(t);
         }
         return page;
+    }
+
+    static boolean isInvestmentAccount(Account account) {
+        String sub = account.subtype == null ? ""
+                : account.subtype.toUpperCase(Locale.US);
+        return sub.contains("INVEST");
     }
 
     static boolean isRefund(String desc, String cat) {
@@ -388,33 +433,113 @@ public final class PluggyImport {
     }
 
     /**
-     * Par de pernas entre contas vinculadas da mesma pessoa: sai de uma,
-     * entra na outra, mesmo valor, data próxima e descrição de
-     * transferência/Pix dos dois lados. As duas pernas viram movimentação
-     * interna. Exigir descrição de transferência dos dois lados evita
-     * marcar salário e aluguel de mesmo valor como par.
+     * Movimentação interna sem depender de palavra-chave perfeita.
+     * A 1.2.1 só pegava descrição com reserva/aplicação e par entre
+     * contas diferentes em 2 dias; no aparelho real isso não bastou.
+     * Agora, em janela de 7 dias:
+     * - par saída+entrada de mesmo valor entre contas vinculadas;
+     * - mesma chave de contraparte nos dois sentidos contendo o primeiro
+     *   nome do dono mais outro sobrenome (o perfil se chama só
+     *   "Fernando" e o Pix traz o nome completo): conta própria;
+     * - mesma contraparte nos dois sentidos entre contas diferentes;
+     * - os dois lados só citando o próprio banco/intermediário, sem
+     *   contraparte (dinheiro indo e voltando da reserva da instituição).
+     * Categoria aprendida/manual nunca é sobrescrita por par.
      */
     public static void markInternalPairs(List<Tx> txs) {
+        markInternalPairs(txs, "");
+    }
+
+    public static void markInternalPairs(List<Tx> txs, String ownerName) {
+        String firstName = firstToken(normalize(ownerName));
+        // Contraparte com o primeiro nome do dono aparecendo nos dois
+        // sentidos: todas as pernas dela são conta própria, mesmo com
+        // valores diferentes (mandou 1.000, voltou 900).
+        if (firstName.length() >= 3) {
+            Set<String> outKeys = new HashSet<String>();
+            Set<String> inKeys = new HashSet<String>();
+            for (Tx t : txs) {
+                if (!t.countsFlow || t.cardPayment) continue;
+                String key = keyOf(t);
+                if (!keyHasOwner(key, firstName)) continue;
+                (t.income ? inKeys : outKeys).add(key);
+            }
+            for (Tx t : txs) {
+                if (!t.countsFlow || t.cardPayment) continue;
+                if (Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
+                String key = keyOf(t);
+                if (outKeys.contains(key) && inKeys.contains(key)) {
+                    markInternal(t);
+                }
+            }
+        }
         for (int i = 0; i < txs.size(); i++) {
             Tx a = txs.get(i);
             if (!a.countsFlow || a.cardPayment) continue;
+            if (Categorizer.SRC_LEARNED.equals(a.catSource)) continue;
             for (int j = i + 1; j < txs.size(); j++) {
                 Tx b = txs.get(j);
                 if (!b.countsFlow || b.cardPayment) continue;
+                if (Categorizer.SRC_LEARNED.equals(b.catSource)) continue;
                 if (a.income == b.income || a.cents != b.cents) continue;
-                if (a.accountExternalId.equals(b.accountExternalId)) continue;
-                if (Math.abs(a.ts - b.ts) > 2L * 24 * 3600 * 1000) continue;
+                if (Math.abs(a.ts - b.ts) > 7L * 24 * 3600 * 1000) continue;
                 if (!looksLikeTransfer(a.desc) || !looksLikeTransfer(b.desc)) continue;
-                for (Tx t : new Tx[]{a, b}) {
-                    t.countsFlow = false;
-                    t.cat = "Movimentação interna";
-                    if (!t.tags.contains("movimentacao-interna")) {
-                        t.tags += ",movimentacao-interna";
-                    }
+                String keyA = keyOf(a);
+                String keyB = keyOf(b);
+                boolean diffAccount = !a.accountExternalId.equals(b.accountExternalId);
+                boolean sameKey = !keyA.isEmpty() && keyA.equals(keyB);
+                boolean ownerKey = sameKey && keyHasOwner(keyA, firstName);
+                boolean bankOnly = keyA.isEmpty() && keyB.isEmpty()
+                        && sameBankMention(a.desc, b.desc);
+                if (diffAccount || ownerKey || bankOnly) {
+                    markInternal(a);
+                    markInternal(b);
+                    break;
                 }
-                break;
             }
         }
+    }
+
+    static void markInternal(Tx t) {
+        t.countsFlow = false;
+        t.cat = "Movimentação interna";
+        t.catSource = Categorizer.SRC_AUTO;
+        t.suggestedCat = "";
+        if (!t.tags.contains("movimentacao-interna")) {
+            t.tags += ",movimentacao-interna";
+        }
+    }
+
+    static String keyOf(Tx t) {
+        return t.catKey == null || t.catKey.isEmpty()
+                ? Categorizer.extractKey(t.desc) : t.catKey;
+    }
+
+    static String firstToken(String normalized) {
+        if (normalized == null || normalized.isEmpty()) return "";
+        int sp = normalized.indexOf(' ');
+        return sp > 0 ? normalized.substring(0, sp) : normalized;
+    }
+
+    /** Chave com o primeiro nome do dono e pelo menos mais um sobrenome. */
+    static boolean keyHasOwner(String key, String firstName) {
+        if (key == null || firstName == null || firstName.length() < 3) return false;
+        String[] tokens = key.split(" ");
+        if (tokens.length < 2) return false;
+        for (String tok : tokens) if (tok.equals(firstName)) return true;
+        return false;
+    }
+
+    static boolean sameBankMention(String descA, String descB) {
+        String[] banks = {"mercado pago", "pagseguro", "picpay", "nubank",
+                "banco inter", "bradesco", "itau", "santander", "caixa",
+                "banco do brasil", "c6 bank", "neon", "original", "safra"};
+        String a = normalize(descA);
+        String b = normalize(descB);
+        for (String bank : banks) {
+            if (a.contains(bank) && b.contains(bank)) return true;
+        }
+        return false;
     }
 
     static boolean looksLikeTransfer(String desc) {
@@ -442,10 +567,38 @@ public final class PluggyImport {
     }
 
     /**
-     * Categoria do Bolso a partir da categoria da Pluggy E da descrição.
-     * No Passport a category costuma vir nula (é recurso de plano pago),
-     * então mapear só por ela jogava quase tudo em Outros. A descrição
-     * manda quando a categoria não diz nada.
+     * Aplica o resultado do categorizador: confiança alta categoriza,
+     * média guarda a sugestão e mantém Outros, baixa fica Outros.
+     */
+    static void applyClassification(Tx t, Categorizer.Result r) {
+        t.catKey = r.key;
+        if (r.confidence == Categorizer.HIGH) {
+            t.cat = r.cat;
+            t.catSource = r.source;
+            t.suggestedCat = "";
+            if ("Movimentação interna".equals(r.cat)) {
+                // Contraparte marcada pela pessoa como conta própria:
+                // sai do fluxo do mês em toda sincronização.
+                t.countsFlow = false;
+                if (!t.tags.contains("movimentacao-interna")) {
+                    t.tags += ",movimentacao-interna";
+                }
+            }
+        } else if (r.confidence == Categorizer.MEDIUM) {
+            t.cat = "Outros";
+            t.catSource = Categorizer.SRC_SUGGESTED;
+            t.suggestedCat = r.cat;
+        } else {
+            t.cat = "Outros";
+            t.catSource = "";
+            t.suggestedCat = "";
+        }
+    }
+
+    /**
+     * Compatibilidade: categoria automática de alta confiança a partir da
+     * categoria da Pluggy e da descrição. Confiança média vira sugestão no
+     * import, então aqui ela não conta como categoria aplicada.
      */
     public static String mapCategory(String pluggyCat, String desc, boolean income) {
         return mapCategory(pluggyCat, desc, income, "");
@@ -453,76 +606,51 @@ public final class PluggyImport {
 
     public static String mapCategory(String pluggyCat, String desc, boolean income,
                                      String operationType) {
-        // "Mercado Pago" é o banco, não compra de mercado.
-        String cleaned = normalize(pluggyCat + " " + desc)
-                .replace("mercado pago", " ").replace("mercadopago", " ");
-        String n = " " + cleaned + " ";
-        String op = operationType == null ? "" : operationType.toUpperCase(Locale.US);
-        if (op.contains("RENDIMENTO") || n.contains("rendimento")
-                || n.contains("cashback")) {
-            return "Rendimentos";
-        }
-        if (op.contains("TARIFA") || op.contains("ENCARGOS")
-                || n.contains("tarifa") || n.contains("taxa ")
-                || n.contains(" taxas") || n.contains("juros")
-                || n.contains(" iof") || n.contains("anuidade")
-                || n.contains("encargos") || n.contains("fee")
-                || n.contains("bank charges")) {
-            return "Taxas";
-        }
-        if (n.contains("aposta") || n.contains("jogos de azar")
-                || n.contains("cassino") || n.contains("casino")
-                || n.contains("gambling") || n.contains(" bet")
-                || n.contains("betano") || n.contains("pixbet")
-                || n.contains("sportingbet") || n.contains("blaze")
-                || n.contains("loteria") || n.contains("lotofacil")
-                || n.contains("mega sena")) {
-            return "Jogos de azar";
-        }
-        if (income && (op.contains("FOLHA_PAGAMENTO")
-                || op.contains("PORTABILIDADE_SALARIO")
-                || n.contains("salary") || n.contains("salario")
-                || n.contains("folha de pagamento") || n.contains("freela")
-                || n.contains("honorario") || n.contains("income")
-                || n.contains("renda"))) {
-            return "Salário/Freela";
-        }
-        if (containsAny(n, "grocer", "mercado", "supermarket", "atacadao",
-                "assai", "carrefour", "padaria", "hortifruti", "acougue",
-                "food and drink", "alimentacao")) {
-            return "Mercado";
-        }
-        if (containsAny(n, "transport", "transporte", "fuel", "combustivel",
-                "gasolina", "posto de", "uber", "taxi", "onibus", "metro",
-                "parking", "estacionamento", "pedagio", "99 tecnologia",
-                "99app")) {
-            return "Transporte";
-        }
-        if (containsAny(n, "housing", "moradia", "rent", "aluguel",
-                "condominio", "imobiliaria")) {
-            return "Moradia";
-        }
-        if (containsAny(n, "health", "saude", "pharmacy", "farmacia",
-                "drogaria", "hospital", "clinica", "dentista", "laboratorio",
-                "plano de saude", "medical")) {
-            return "Saúde";
-        }
-        if (containsAny(n, "utilit", "bill", "conta de luz", "conta de agua",
-                "energia eletrica", "saneamento", "phone", "telefone",
-                "internet", "celular", "assinatura", "netflix", "spotify")) {
-            return "Contas";
-        }
-        if (containsAny(n, "leisure", "lazer", "entertainment", "restaurant",
-                "restaurante", "lanchonete", "ifood", "cinema", "travel",
-                "viagem", "hotel", "streaming")) {
-            return "Lazer";
-        }
-        return "Outros";
+        Categorizer.Result r = Categorizer.classify(desc, "", pluggyCat,
+                operationType, income, "", null);
+        return r.confidence == Categorizer.HIGH ? r.cat : "Outros";
     }
 
-    static boolean containsAny(String text, String... needles) {
-        for (String needle : needles) if (text.contains(needle)) return true;
-        return false;
+    /** Categoria final de um lançamento re-sincronizado. */
+    public static class MergedCategory {
+        public String cat = "Outros";
+        public String source = "";
+        public String suggestedCat = "";
+        public boolean suggestionDismissed = false;
+        public String tags = "open-finance";
+    }
+
+    /**
+     * Re-sync reclassifica lançamento antigo (categoria, tags e sugestão
+     * novas entram), mas correção manual nunca volta para a categoria do
+     * import. Sugestão dispensada para a mesma categoria é respeitada.
+     */
+    public static MergedCategory mergeCategory(String existingCat,
+                                               String existingSource,
+                                               String existingSuggested,
+                                               boolean existingDismissed,
+                                               Tx incoming) {
+        MergedCategory out = new MergedCategory();
+        out.tags = incoming.tags;
+        if (Categorizer.SRC_MANUAL.equals(existingSource)) {
+            out.cat = existingCat;
+            out.source = Categorizer.SRC_MANUAL;
+            if ("Movimentação interna".equals(existingCat)
+                    && !out.tags.contains("movimentacao-interna")) {
+                out.tags += ",movimentacao-interna";
+            }
+            if (!"Movimentação interna".equals(existingCat)) {
+                out.tags = out.tags.replace(",movimentacao-interna", "");
+            }
+            return out;
+        }
+        out.cat = incoming.cat;
+        out.source = incoming.catSource;
+        out.suggestedCat = incoming.suggestedCat;
+        out.suggestionDismissed = existingDismissed
+                && incoming.suggestedCat != null
+                && incoming.suggestedCat.equals(existingSuggested);
+        return out;
     }
 
     // ---------- paginação por cursor ----------
@@ -551,8 +679,13 @@ public final class PluggyImport {
      */
     public static Plan plan(List<Tx> incoming, Set<String> existingRefIds,
                             Set<String> tombstones) {
+        return plan(incoming, existingRefIds, tombstones, "");
+    }
+
+    public static Plan plan(List<Tx> incoming, Set<String> existingRefIds,
+                            Set<String> tombstones, String ownerName) {
         Plan plan = new Plan();
-        markInternalPairs(incoming);
+        markInternalPairs(incoming, ownerName);
         // PENDING e POSTED do mesmo fato com ids diferentes: fica o POSTED.
         // O PENDING que já estava no aparelho entra em toUpdate marcado como
         // duplicado (sai do fluxo, continua no extrato); o que nunca entrou
