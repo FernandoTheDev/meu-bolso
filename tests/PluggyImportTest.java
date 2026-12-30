@@ -35,6 +35,7 @@ public final class PluggyImportTest {
         testResidualDecember();
         testEntriesDecember();
         testRefundDevolucao();
+        testRefundOneToOneAndRepair();
         testPullStates();
         System.out.println("PluggyImport: " + checks + " verificações, "
                 + failures + " falhas");
@@ -610,6 +611,104 @@ public final class PluggyImportTest {
         }
         checkEq("par de devolução fora dos dois lados (entrada)", 0L, flowIn);
         checkEq("par de devolução fora dos dois lados (saída)", 17260L, flowOut);
+    }
+
+    private static PluggyImport.Tx manualTx(String desc, boolean income,
+            long cents, String date, String account, String tags) {
+        PluggyImport.Tx t = new PluggyImport.Tx();
+        t.desc = desc;
+        t.income = income;
+        t.cents = cents;
+        t.ts = PluggyImport.parseDate(date);
+        t.accountExternalId = account;
+        t.tags = tags;
+        t.catKey = Categorizer.extractKey(desc);
+        t.catSource = Categorizer.SRC_AUTO;
+        return t;
+    }
+
+    /**
+     * Print de 30/12/2026 12:22: a 1.3.2 tirou DOIS gastos de
+     * R$ 172,60 (ZAMP devolvido e Pix do Vitor), quando só o ZAMP
+     * devia sair. Par é um para um, conta diferente sozinha não casa
+     * contraparte diferente, e marca errada antiga volta ao fluxo.
+     */
+    private static void testRefundOneToOneAndRepair() {
+        // Cenário exato: devolução ZAMP, gasto ZAMP e gasto Vitor,
+        // mesmo valor e mesmo dia, contas diferentes.
+        List<PluggyImport.Tx> txs = new ArrayList<PluggyImport.Tx>();
+        PluggyImport.Tx zampOut = manualTx("Pix enviado ZAMP S.A.", false,
+                17260, "2026-12-07", "acc-a", "open-finance");
+        PluggyImport.Tx refund = manualTx("Devolução de Pix enviado ZAMP S.A.",
+                true, 17260, "2026-12-07", "acc-b", "open-finance,estorno");
+        refund.cat = "Estorno";
+        refund.countsFlow = false;
+        PluggyImport.Tx vitor = manualTx("Pix enviado Vitor Silva Santos",
+                false, 17260, "2026-12-07", "acc-a", "open-finance");
+        txs.add(zampOut); txs.add(refund); txs.add(vitor);
+        PluggyImport.markInternalPairs(txs, "Fernando");
+        PluggyImport.markRefundPairs(txs);
+        check("devolução fora das entradas", !refund.countsFlow);
+        check("gasto ZAMP devolvido fora dos gastos", !zampOut.countsFlow);
+        check("Pix do Vitor continua contando nos gastos", vitor.countsFlow);
+
+        // Duas devoluções iguais casam com dois gastos distintos,
+        // nunca o mesmo gasto duas vezes nem um terceiro.
+        List<PluggyImport.Tx> two = new ArrayList<PluggyImport.Tx>();
+        PluggyImport.Tx g1 = manualTx("Pix enviado ZAMP S.A.", false,
+                10000, "2026-12-05", "acc-a", "open-finance");
+        PluggyImport.Tx g2 = manualTx("Pix enviado ZAMP S.A.", false,
+                10000, "2026-12-20", "acc-a", "open-finance");
+        PluggyImport.Tx third = manualTx("Pix enviado Vitor Silva Santos",
+                false, 10000, "2026-12-06", "acc-a", "open-finance");
+        PluggyImport.Tx r1 = manualTx("Devolução de Pix enviado ZAMP S.A.",
+                true, 10000, "2026-12-06", "acc-a", "open-finance,estorno");
+        PluggyImport.Tx r2 = manualTx("Devolução de Pix enviado ZAMP S.A.",
+                true, 10000, "2026-12-21", "acc-a", "open-finance,estorno");
+        r1.countsFlow = false; r2.countsFlow = false;
+        two.add(g1); two.add(g2); two.add(third); two.add(r1); two.add(r2);
+        PluggyImport.markRefundPairs(two);
+        check("duas devoluções casam com dois gastos distintos",
+                !g1.countsFlow && !g2.countsFlow);
+        check("terceiro de mesmo valor não casa", third.countsFlow);
+
+        // Lançamento antigo marcado errado pela 1.3.2 volta ao fluxo
+        // sem sincronizar: Vitor como movimentação interna automática
+        // e como par de estorno são desfeitos, o par certo é refeito.
+        List<PluggyImport.Tx> old = new ArrayList<PluggyImport.Tx>();
+        PluggyImport.Tx oldZamp = manualTx("Pix enviado ZAMP S.A.", false,
+                17260, "2026-12-07", "acc-a", "open-finance,estorno-par");
+        oldZamp.countsFlow = false;
+        PluggyImport.Tx oldRefund = manualTx(
+                "Devolução de Pix enviado ZAMP S.A.", true, 17260,
+                "2026-12-07", "acc-b", "open-finance,estorno");
+        oldRefund.cat = "Estorno";
+        oldRefund.countsFlow = false;
+        PluggyImport.Tx oldVitor = manualTx("Pix enviado Vitor Silva Santos",
+                false, 17260, "2026-12-07", "acc-a",
+                "open-finance,movimentacao-interna");
+        oldVitor.cat = "Movimentação interna";
+        oldVitor.countsFlow = false;
+        old.add(oldZamp); old.add(oldRefund); old.add(oldVitor);
+        PluggyImport.repairWrongInternal(old, "Fernando");
+        PluggyImport.recomputeRefundPairs(old);
+        check("Pix do Vitor marcado errado volta ao fluxo", oldVitor.countsFlow
+                && !oldVitor.tags.contains("movimentacao-interna"));
+        check("par certo refeito do zero", !oldZamp.countsFlow
+                && oldZamp.tags.contains("estorno-par"));
+        check("devolução continua fora das entradas", !oldRefund.countsFlow);
+
+        // Aprendizado do usuário não é desfeito pela varredura.
+        PluggyImport.Tx learned = manualTx("Pix enviado Vitor Silva Santos",
+                false, 17260, "2026-12-07", "acc-a",
+                "open-finance,movimentacao-interna");
+        learned.cat = "Movimentação interna";
+        learned.catSource = Categorizer.SRC_LEARNED;
+        learned.countsFlow = false;
+        List<PluggyImport.Tx> keep = new ArrayList<PluggyImport.Tx>();
+        keep.add(learned);
+        PluggyImport.repairWrongInternal(keep, "Fernando");
+        check("movimentação interna aprendida é respeitada", !learned.countsFlow);
     }
 
     /** Estados curtos do swipe para sincronizar na home. */
