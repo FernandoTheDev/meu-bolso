@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.2 (versionCode 27) — 2026-12-30
+- Swipe para sincronizar na tela inicial: puxar a home para baixo
+  sincroniza os bancos configurados, com o Bibo e estados curtos
+  (puxe, solte, sincronizando, atualizado agora, já estava
+  atualizado). Sem Open Finance configurado, o swipe avisa para
+  configurar no Perfil em vez de fingir. Nada sincroniza sozinho ao
+  abrir o app, e o checkpoint incremental continua valendo.
+- Tela do Open Finance simplificada: por perfil, só estado, última
+  sincronização e o botão na frente. Credenciais e conferência do
+  mês ficam recolhidas atrás de um toque, desconectar discreto no
+  fim e resumo da sincronização curto, sem textão.
+- Conferência do mês sem repetir lista: entradas e gastos do fluxo
+  e uma lista só dos maiores em Outros, tocáveis para ajustar.
+- Devolução de Pix é estorno: "Devolução de Pix enviado" e o gasto
+  original da mesma contraparte saem do fluxo juntos, inclusive
+  lançamento antigo já gravado. Terceiro com o mesmo valor no mesmo
+  dia continua contando.
+
 ## 1.3.1 (versionCode 26) — 2026-12-30
 - Mês pela data do lançamento, provado em teste: home, Estatísticas,
   assistente e orçamento somam pelo ano/mês local (America/Sao_Paulo)

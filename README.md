@@ -4,7 +4,7 @@ App Android para controlar gastos do dia a dia, pensado para ser usado
 por duas pessoas no mesmo aparelho. Funciona offline, os dados ficam no
 celular e não precisa de conta.
 
-Versão atual: 1.3.1 (versionamento semântico; a antiga 18.0 é a base desta versão). Android 7.0 ou mais novo.
+Versão atual: 1.3.2 (versionamento semântico; a antiga 18.0 é a base desta versão). Android 7.0 ou mais novo.
 
 ## O que dá para fazer
 
@@ -26,7 +26,8 @@ Versão atual: 1.3.1 (versionamento semântico; a antiga 18.0 é a base desta ve
   Reenviar o mesmo fechamento atualiza os lançamentos, sem duplicar
 - Conectar os bancos pelo Open Finance pessoal da Pluggy (Passport),
   um Passport para cada pessoa, somente leitura: o extrato entra como
-  lançamento local, sem duplicar ao sincronizar de novo
+  lançamento local, sem duplicar ao sincronizar de novo. Para atualizar,
+  é só puxar a tela inicial para baixo
 - Categorização inteligente e adaptativa, offline: estabelecimentos
   conhecidos são reconhecidos sozinhos, dúvida vira sugestão para
   confirmar e recategorizar um lançamento ensina o app a reconhecer
