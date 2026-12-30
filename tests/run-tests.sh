@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Testes headless da lógica pura (sem Android, sem emulador).
+set -euo pipefail
+APP="$(cd "$(dirname "$0")/.." && pwd)"
+JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/jdk}"
+export PATH="$JAVA_HOME/bin:$PATH"
+OUT="$APP/build/tests"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+SRC="$APP/src/br/com/fernandothedev/exemplo"
+javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/CaixaImport.java" \
+  "$APP/tests/CaixaImportTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.CaixaImportTest
+
+# Backup precisa guardar a configuração da integração e as marcas dos
+# lançamentos gerados, para restaurar não duplicar importação antiga.
+grep -q '"caixa_integration"' "$SRC/BolsoFeatures.java"
+grep -q 'optJSONObject("caixa_integration")' "$SRC/BolsoFeatures.java"
+grep -q 'ENVIAR_RESUMO' "$APP/AndroidManifest.xml"
+echo "backup/integração: bloco presente na escrita e na leitura"
+
+# Open Finance pessoal: lógica pura com JSON fictício.
+javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/PluggyImport.java" \
+  "$APP/tests/PluggyImportTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.PluggyImportTest
+
+# Segredo fora de backup/CSV e criptografado no aparelho.
+if grep -n "clientSecret\|SECRET_PREFIX\|openfinance_secret" "$SRC/BolsoFeatures.java" | grep -v "OpenFinance.clearAll"; then
+  echo "credencial do Open Finance vazou para BolsoFeatures" >&2
+  exit 1
+fi
+grep -q 'openfinance_tombstones' "$SRC/BolsoFeatures.java"
+grep -q 'AndroidKeyStore' "$SRC/OpenFinance.java"
+grep -q 'AES/GCM/NoPadding' "$SRC/OpenFinance.java"
+grep -q 'android.permission.INTERNET' "$APP/AndroidManifest.xml"
+echo "open finance: segredo fora do backup, Keystore e permissão presentes"
