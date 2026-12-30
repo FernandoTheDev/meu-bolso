@@ -3,7 +3,9 @@ package br.com.fernandothedev.exemplo;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 
@@ -37,6 +39,7 @@ public final class PluggyImportTest {
         testRefundDevolucao();
         testRefundOneToOneAndRepair();
         testPullStates();
+        testStoredFlowMigration();
         System.out.println("PluggyImport: " + checks + " verificações, "
                 + failures + " falhas");
         if (failures > 0) System.exit(1);
@@ -709,6 +712,77 @@ public final class PluggyImportTest {
         keep.add(learned);
         PluggyImport.repairWrongInternal(keep, "Fernando");
         check("movimentação interna aprendida é respeitada", !learned.countsFlow);
+    }
+
+
+    /**
+     * Print de 30/12/2026 12:38: na 1.3.3 os gastos continuaram
+     * R$ 2.138,25, o Pix do Vitor não voltou. A migração da 1.3.4
+     * recalcula do zero o formato gravado antigo, inclusive com
+     * perna oposta da mesma contraparte e origem ausente, preserva
+     * manual/aprendido e é idempotente.
+     */
+    private static void testStoredFlowMigration() {
+        List<PluggyImport.Tx> stored = new ArrayList<PluggyImport.Tx>();
+        PluggyImport.Tx vitor = manualTx("Pix enviado Vitor Silva Santos",
+                false, 17260, "2026-12-07", "acc-a",
+                "open-finance,movimentacao-interna");
+        vitor.cat = "Movimentação interna";
+        vitor.catSource = ""; // origem ausente, formato antigo
+        vitor.countsFlow = false;
+        vitor.profileId = "p1";
+        // Perna oposta da mesma contraparte: a varredura antiga
+        // desistia aqui e o gasto ficava fora para sempre.
+        PluggyImport.Tx vitorIn = manualTx("Pix recebido Vitor Silva Santos",
+                true, 5000, "2026-12-20", "acc-a", "open-finance");
+        vitorIn.profileId = "p1";
+        PluggyImport.Tx zampOut = manualTx("Pix enviado ZAMP S.A.", false,
+                17260, "2026-12-07", "acc-a", "open-finance,estorno-par");
+        zampOut.countsFlow = false;
+        zampOut.profileId = "p1";
+        PluggyImport.Tx refund = manualTx(
+                "Devolução de Pix enviado ZAMP S.A.", true, 17260,
+                "2026-12-07", "acc-b", "open-finance,estorno");
+        refund.cat = "Estorno";
+        refund.countsFlow = false;
+        refund.profileId = "p1";
+        PluggyImport.Tx manualInternal = manualTx(
+                "Pix enviado Maria Oliveira", false, 9000, "2026-12-10",
+                "acc-a", "open-finance,movimentacao-interna");
+        manualInternal.cat = "Movimentação interna";
+        manualInternal.catSource = Categorizer.SRC_MANUAL;
+        manualInternal.countsFlow = false;
+        manualInternal.profileId = "p1";
+        PluggyImport.Tx learnedInternal = manualTx(
+                "Pix enviado Conta Reserva Exemplo", false, 7000,
+                "2026-12-11", "acc-a", "open-finance,movimentacao-interna");
+        learnedInternal.cat = "Movimentação interna";
+        learnedInternal.catSource = "";
+        learnedInternal.countsFlow = false;
+        learnedInternal.profileId = "p1";
+        stored.add(vitor); stored.add(vitorIn); stored.add(zampOut);
+        stored.add(refund); stored.add(manualInternal);
+        stored.add(learnedInternal);
+        Map<String, String> owners = new HashMap<String, String>();
+        owners.put("p1", "Fernando");
+        Set<String> learnedKeys = new HashSet<String>();
+        learnedKeys.add("p1|out|" + learnedInternal.catKey);
+        int changed = PluggyImport.migrateStoredFlow(
+                stored, owners, learnedKeys);
+        check("migração mexeu no gravado antigo", changed > 0);
+        check("Pix do Vitor volta aos gastos", vitor.countsFlow
+                && !"Movimentação interna".equals(vitor.cat)
+                && !vitor.tags.contains("movimentacao-interna"));
+        check("par ZAMP fora dos dois lados", !zampOut.countsFlow
+                && zampOut.tags.contains("estorno-par")
+                && !refund.countsFlow);
+        check("manual interno intacto", !manualInternal.countsFlow
+                && "Movimentação interna".equals(manualInternal.cat));
+        check("aprendido interno intacto", !learnedInternal.countsFlow);
+        int again = PluggyImport.migrateStoredFlow(
+                stored, owners, learnedKeys);
+        checkEq("migração idempotente", 0, again);
+        check("idempotente mantém Vitor contando", vitor.countsFlow);
     }
 
     /** Estados curtos do swipe para sincronizar na home. */
