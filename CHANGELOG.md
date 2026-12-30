@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.3.0 (versionCode 25) — 2026-12-30
+- Categorização inteligente e adaptativa, totalmente offline e leve,
+  sem aumentar o modelo de IA: dicionário local de estabelecimentos
+  conhecidos (iFood, Uber, 99, Shopee, Amazon, Mercado Livre,
+  streaming, farmácias, supermercados e outros, com variações de
+  nome), regras por palavra-chave e níveis de confiança. Alta
+  confiança categoriza sozinha, média vira sugestão discreta no
+  Extrato ("Parece Beleza. Aplicar?") e baixa fica em Outros.
+- Recategorizar qualquer lançamento tocando nele no Extrato: folha de
+  detalhe com categoria atual, troca de categoria e excluir. Ao
+  trocar, dá para aplicar só neste, nas próximas daquele destinatário
+  ou nas próximas e anteriores, e escolher se nas próximas aplica
+  sozinho ou só sugere. O aprendizado fica só no aparelho, separado
+  por perfil, entra no backup e pode ser editado ou removido em
+  Perfil, Categorização, Categorias aprendidas.
+- Correção manual sobrevive a sincronização: re-sincronizar atualiza
+  valor, descrição e data, mas nunca volta a categoria que a pessoa
+  escolheu. Intermediário financeiro (Mercado Pago, PagSeguro,
+  PicPay, Stone e outros) é meio de pagamento, nunca estabelecimento:
+  Pix via Mercado Pago para uma pessoa aprende a pessoa.
+- Correção da movimentação interna, que na 1.2.1 não pegou o caso
+  real no Mercado Pago mesmo re-sincronizando: agora par ida/volta de
+  mesmo valor em até 7 dias, contraparte com o primeiro nome do dono
+  aparecendo nos dois sentidos (conta própria com nome parcial) e
+  conta de investimento saem do fluxo do mês sem depender de
+  palavra-chave perfeita. E há a saída garantida: marcar um
+  destinatário como "Movimentação interna" na folha de recategorizar,
+  aplicando a anteriores e próximas, resolve qualquer descrição que
+  a detecção automática não reconheça, com um toque por contraparte.
+- Resumo honesto depois de sincronizar: quantos lançamentos entraram,
+  quantos foram classificados como movimentação interna e quanto
+  isso tirou do fluxo, e quantos ficaram em Outros.
+- Nome da conta vinculada encurtado ("Mercado Pago (Conta corrente)"
+  vira "Mercado Pago"), sem cortar na home.
+- Categorias novas: Alimentação/Delivery, Streaming/Assinaturas,
+  Compras online, Beleza e Educação, integradas a estatísticas,
+  extrato, orçamento e assistente.
+
 ## 1.2.1 (versionCode 24) — 2026-12-30
 - Correção do Open Finance: movimentação interna não infla mais o mês.
   Aplicação, resgate, caixinha/reserva/cofrinho, transferência entre
