@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.3 (versionCode 28) — 2026-12-30
+- Par de devolução um para um: cada devolução cancela exatamente um
+  gasto, o de mesma contraparte, mesmo valor e data mais próxima.
+  Conta diferente sozinha não casa mais contraparte diferente: na
+  1.3.2 a devolução ZAMP de R$ 172,60 também cancelou o Pix para
+  outra pessoa de mesmo valor no mesmo dia.
+- Varredura local reversível: marca automática errada de versão
+  anterior é recalculada do zero ao abrir o app, sem sincronizar e
+  sem apagar dado. Gasto marcado errado volta ao fluxo; categoria
+  manual ou aprendida continua intocada.
+
 ## 1.3.2 (versionCode 27) — 2026-12-30
 - Swipe para sincronizar na tela inicial: puxar a home para baixo
   sincroniza os bancos configurados, com o Bibo e estados curtos
