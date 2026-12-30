@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.3.6 (versionCode 31) — 2026-12-30
+- Receitas de dezembro corrigidas na origem: o banco dizia
+  R$ 2.981,10 de terceiros mais R$ 0,74 de rendimentos, total
+  R$ 2.981,84, e o Bolso mostrava R$ 2.991,11. A diferença de
+  R$ 9,27 fecha com R$ 9,36 de resgates de cofrinho contados como
+  receita e R$ 0,09 de rendimento do cofrinho excluído ao mesmo
+  tempo. Resgate de cofrinho, reserva ou aplicação, inclusive
+  descrição genérica de dinheiro retirado, é movimentação interna
+  e fica fora das receitas; rendimento, inclusive do cofrinho,
+  conta uma vez em Rendimentos; aplicação saindo fica fora dos
+  gastos; estorno continua fora das receitas. Histórico antigo é
+  reprocessado ao abrir, preservando manual e aprendido, de forma
+  idempotente.
+- Auditoria de classificação por lançamento na conferência do mês
+  do Open Finance: resumo de receitas e gastos contados e
+  excluídos, excluídos agrupados por motivo e lista do mês com
+  descrição, data, valor, categoria, entra ou fora e motivo curto
+  de cada decisão, com filtro todos, excluídos, receitas e gastos.
+  Lançamento tocável para recategorizar. A auditoria lê a mesma
+  regra única dos indicadores.
+- Movimentações de dinheiro como configuração do usuário no
+  Perfil, igual à folha do Mercado Pago: "Incluir transferências
+  para contas próprias" e "Incluir saques", desligados por padrão.
+  Ligados, home, Estatísticas e assistente incluem na hora e a
+  auditoria mostra o motivo de configuração. Saque é identificado
+  por sinal real de saque, ATM ou terminal, e fica fora dos gastos
+  por padrão. Escolha global do aparelho, persistida.
+
 ## 1.3.5 (versionCode 30) — 2026-12-30
 - Fatura e dívida com lógica inteligente, corrigindo a divergência
   real de dezembro: o banco dizia R$ 2.346,15 de gastos e o Bolso
