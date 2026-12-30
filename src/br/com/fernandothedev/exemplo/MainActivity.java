@@ -39,7 +39,9 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.View;
 import android.view.ViewGroup;
@@ -233,6 +235,12 @@ public class MainActivity extends Activity {
     List<String[]> chatLog = new ArrayList<String[]>(); // [texto, "1"=usuário, ts]
     TextView homeGreetName;
     FrameLayout homeAvatar;
+    // Swipe na home para sincronizar o Open Finance.
+    LinearLayout pullIndicator;
+    TextView pullLabel;
+    MascotView pullMascot;
+    boolean pullSyncing = false;
+    OpenFinance openFinanceSync;
     MascotView homeMascot;       // v16: Bibo no cabeçalho da home
     MascotView assistantMascot;  // v16: Bibo como avatar do assistente
     int pendingMascotExpr = -1;  // reação aguardando a home existir (ex.: troca de tema)
@@ -928,6 +936,48 @@ public class MainActivity extends Activity {
      */
     void migrateExistingCategories() {
         boolean changed = false;
+        // Par devolução x gasto já gravado: "Devolução de Pix enviado
+        // ZAMP S.A." devolve o "Pix enviado ZAMP S.A." do mesmo dia.
+        // Com checkpoint, lançamento antigo não volta do banco, então a
+        // varredura local marca os dois lados fora do fluxo. Contraparte
+        // manda: terceiro com o mesmo valor no mesmo dia não casa.
+        for (Tx refund : txs) {
+            if (!"openfinance".equals(refund.kind) || !refund.income) continue;
+            if (Categorizer.SRC_MANUAL.equals(refund.catSource)
+                    || Categorizer.SRC_LEARNED.equals(refund.catSource)) continue;
+            if (!PluggyImport.isRefund(refund.desc, "")) continue;
+            String refundKey = refund.catKey == null || refund.catKey.isEmpty()
+                    ? Categorizer.extractKey(refund.desc) : refund.catKey;
+            if (refundKey.isEmpty()) continue;
+            if (!"Estorno".equals(refund.cat)) {
+                refund.cat = "Estorno";
+                refund.catSource = Categorizer.SRC_AUTO;
+                refund.suggestedCat = "";
+                changed = true;
+            }
+            if (refund.tags == null || !refund.tags.contains("estorno")) {
+                refund.tags = (refund.tags == null || refund.tags.isEmpty()
+                        ? "open-finance" : refund.tags) + ",estorno";
+                changed = true;
+            }
+            for (Tx expense : txs) {
+                if (!"openfinance".equals(expense.kind) || expense.income) continue;
+                if (!refund.profileId.equals(expense.profileId)) continue;
+                if (Categorizer.SRC_MANUAL.equals(expense.catSource)
+                        || Categorizer.SRC_LEARNED.equals(expense.catSource)) continue;
+                if (expense.cents != refund.cents) continue;
+                if (Math.abs(expense.ts - refund.ts) > 30L * 24 * 3600 * 1000) continue;
+                if (!countable(expense)) continue;
+                String expenseKey = expense.catKey == null
+                        || expense.catKey.isEmpty()
+                        ? Categorizer.extractKey(expense.desc) : expense.catKey;
+                if (!refundKey.equals(expenseKey)) continue;
+                expense.tags = (expense.tags == null || expense.tags.isEmpty()
+                        ? "open-finance" : expense.tags) + ",estorno-par";
+                changed = true;
+                break;
+            }
+        }
         // Par ida/volta já gravado: contraparte com o primeiro nome do
         // dono aparecendo nos dois sentidos é conta própria, mesmo que
         // a descrição não tenha reserva/aplicação. Cobre lançamento
@@ -2015,7 +2065,8 @@ public class MainActivity extends Activity {
 
     View buildPage(String tab) {
         if ("assistant".equals(tab)) return buildAssistantPage(); // chat de verdade
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = "home".equals(tab)
+                ? new PullScrollView(this) : new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
         if ("home".equals(tab)) {
@@ -2036,7 +2087,199 @@ public class MainActivity extends Activity {
         else if ("stats".equals(tab)) buildStats(content);
         else if ("profile".equals(tab)) buildProfile(content);
         staggerOnce(content); // entrada escalonada só na primeira construção
-        return scroll;
+        if (!"home".equals(tab)) return scroll;
+        FrameLayout root = new FrameLayout(this);
+        root.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(buildPullIndicator());
+        return root;
+    }
+
+    /** Pílula do swipe: Bibo pequeno + estado curto, escondida no topo. */
+    LinearLayout buildPullIndicator() {
+        pullIndicator = row();
+        pullIndicator.setBackground(rounded(TONAL, 999));
+        pullIndicator.setPadding(dp(12), dp(6), dp(16), dp(6));
+        pullIndicator.setGravity(Gravity.CENTER_VERTICAL);
+        pullMascot = mascot(34, MascotView.NEUTRAL);
+        pullIndicator.addView(pullMascot);
+        pullLabel = tvW("Puxe para sincronizar", 13, INK, 700);
+        pullLabel.setPadding(dp(8), 0, 0, 0);
+        pullLabel.setSingleLine(true);
+        pullIndicator.addView(pullLabel);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = dp(10);
+        pullIndicator.setLayoutParams(lp);
+        pullIndicator.setAlpha(0f);
+        pullIndicator.setTranslationY(-dp(56));
+        pullIndicator.setVisibility(View.INVISIBLE);
+        return pullIndicator;
+    }
+
+    OpenFinance openFinance() {
+        if (openFinanceSync == null) {
+            openFinanceSync = new OpenFinance(this, features());
+        }
+        return openFinanceSync;
+    }
+
+    void setPullState(float pullPx, float thresholdPx) {
+        if (pullIndicator == null) return;
+        boolean configured = openFinance().hasConfiguredProfile();
+        pullLabel.setText(PluggyImport.pullLabel(pullPx, thresholdPx,
+                pullSyncing, configured));
+        float progress = Math.max(0f, Math.min(1f, pullPx / thresholdPx));
+        pullIndicator.setVisibility(View.VISIBLE);
+        pullIndicator.setAlpha(Math.max(0.25f, progress));
+        pullIndicator.setTranslationY(-dp(56) + pullPx * 0.55f);
+        pullMascot.setRotation(progress * 18f);
+        if (homeMascot != null) homeMascot.lookAt(0f, -0.6f);
+    }
+
+    void hidePullIndicator() {
+        if (pullIndicator == null) return;
+        pullIndicator.animate().alpha(0f).translationY(-dp(56))
+                .setDuration(240).setInterpolator(new DecelerateInterpolator())
+                .withEndAction(new Runnable() {
+                    public void run() {
+                        if (!pullSyncing) {
+                            pullIndicator.setVisibility(View.INVISIBLE);
+                        }
+                    }
+                }).start();
+        pullMascot.setRotation(0f);
+    }
+
+    /** Soltou depois do limiar: sincroniza só quem está configurado. */
+    void triggerPullSync() {
+        if (pullSyncing || !pinGatePassed || overlayOpen || sheetOpen) {
+            hidePullIndicator();
+            return;
+        }
+        if (!openFinance().hasConfiguredProfile()) {
+            pullLabel.setText(PluggyImport.pullLabel(1f, 1f, false, false));
+            pullIndicator.setVisibility(View.VISIBLE);
+            pullIndicator.setAlpha(1f);
+            pullIndicator.animate().translationY(dp(6)).setDuration(180)
+                    .start();
+            handler.postDelayed(new Runnable() {
+                public void run() { hidePullIndicator(); }
+            }, 1600);
+            return;
+        }
+        pullSyncing = true;
+        pullIndicator.performHapticFeedback(
+                HapticFeedbackConstants.VIRTUAL_KEY);
+        pullLabel.setText(PluggyImport.pullLabel(1f, 1f, true, true));
+        pullIndicator.setVisibility(View.VISIBLE);
+        pullIndicator.setAlpha(1f);
+        pullIndicator.animate().translationY(dp(6)).setDuration(180).start();
+        pullMascot.react(MascotView.THINKING, 4000);
+        reactMascots(MascotView.THINKING, 2500);
+        openFinance().syncConfiguredProfiles(new OpenFinance.SyncDone() {
+            public void onDone(boolean ok, int newCount, int updatedCount) {
+                pullSyncing = false;
+                pullLabel.setText(PluggyImport.syncDoneLabel(
+                        newCount, updatedCount, ok, true));
+                pullMascot.react(ok ? MascotView.CELEBRATE
+                        : MascotView.SURPRISED, 1600);
+                reactMascots(ok ? MascotView.HAPPY
+                        : MascotView.SURPRISED, 1800);
+                pullIndicator.performHapticFeedback(
+                        HapticFeedbackConstants.VIRTUAL_KEY);
+                handler.postDelayed(new Runnable() {
+                    public void run() { hidePullIndicator(); }
+                }, 1400);
+            }
+        });
+    }
+
+    /**
+     * Pull-to-refresh próprio da home, na identidade bolso.: puxar do
+     * topo com resistência, soltar depois do limiar sincroniza. Rolagem
+     * normal não é tocada; toque em botão continua clique.
+     */
+    class PullScrollView extends ScrollView {
+        private float downY;
+        private float downX;
+        private boolean pulling;
+        private final int touchSlop;
+
+        PullScrollView(Context context) {
+            super(context);
+            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        private boolean canPull() {
+            return getScrollY() <= 0 && pinGatePassed
+                    && !overlayOpen && !sheetOpen;
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (pullSyncing) return super.onInterceptTouchEvent(ev);
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downY = ev.getY();
+                    downX = ev.getX();
+                    pulling = false;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (canPull()) {
+                        float dy = ev.getY() - downY;
+                        float dx = Math.abs(ev.getX() - downX);
+                        if (dy > touchSlop && dy > dx) {
+                            pulling = true;
+                            return true;
+                        }
+                    }
+                    break;
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (pulling) {
+                float threshold = dp(76);
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE: {
+                        float dy = Math.max(0f, ev.getY() - downY);
+                        float pull = Math.min(dp(130), dy * 0.55f);
+                        setPullState(pull, threshold);
+                        View child = getChildAt(0);
+                        if (child != null) child.setTranslationY(pull);
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        float dy = Math.max(0f, ev.getY() - downY);
+                        float pull = Math.min(dp(130), dy * 0.55f);
+                        pulling = false;
+                        View child = getChildAt(0);
+                        if (child != null) {
+                            child.animate().translationY(0f).setDuration(260)
+                                    .setInterpolator(
+                                            new DecelerateInterpolator())
+                                    .start();
+                        }
+                        if (ev.getActionMasked() == MotionEvent.ACTION_UP
+                                && pull >= threshold) {
+                            triggerPullSync();
+                        } else {
+                            hidePullIndicator();
+                        }
+                        return true;
+                    }
+                }
+                return true;
+            }
+            return super.onTouchEvent(ev);
+        }
     }
 
     // ---------- componentes (linguagem v8: plano, tonal, tipográfico) ----------
