@@ -90,6 +90,11 @@ public final class PluggyImport {
         String reason;
         if (ts > endOfToday(nowMs)) {
             reason = "Data futura: ainda não entrou no mês";
+        } else if (tg.contains("rendimento-cofrinho")) {
+            reason = "Rendimento do cofrinho: fora das entradas, "
+                    + "igual ao banco";
+        } else if (tg.contains("cofrinho-fora-entradas")) {
+            reason = "Cofrinho: fora das entradas, igual ao banco";
         } else if (tg.contains("resgate-cofrinho")) {
             reason = "Resgate de cofrinho: movimentação interna, fora das receitas";
         } else if (tg.contains("aplicacao-cofrinho")) {
@@ -99,8 +104,8 @@ public final class PluggyImport {
                     ? "Saque incluído pela sua configuração"
                     : "Saque: dinheiro mudou de lugar, fora dos gastos";
         } else if (tg.contains("confirmar-rendimento")) {
-            reason = "Parece rendimento do cofrinho: fora das receitas "
-                    + "até você confirmar";
+            reason = "Rendimento do cofrinho: fora das entradas, "
+                    + "igual ao banco";
         } else if (tg.contains("conta-propria")) {
             reason = counts
                     ? "Transferência para conta própria incluída pela sua configuração"
@@ -582,10 +587,21 @@ public final class PluggyImport {
                 if ("CREDIT".equals(type)) t.income = true;
                 else if ("DEBIT".equals(type)) t.income = false;
                 else t.income = amount > 0;
+                // Escolha aprendida de Rendimentos vence o padrão de
+                // rendimento do cofrinho fora das entradas: se a
+                // pessoa recategorizou e mandou aplicar no futuro, a
+                // sincronização obedece.
+                Categorizer.Association yieldAssoc = t.income
+                        && isSavingsYield(classifyText, operationType)
+                        ? learnedFor(learned, profileId, desc, descRaw,
+                                true) : null;
+                if (yieldAssoc != null && yieldAssoc.auto
+                        && "Rendimentos".equals(yieldAssoc.cat)) {
+                    applyLearnedCategory(t, yieldAssoc);
                 // Sinal forte explícito (resgate, rendimento, saque,
                 // aplicação, conta própria) decide antes do
                 // aprendizado genérico de contraparte.
-                if (applyStrongMovement(t, classifyText, ownerName)) {
+                } else if (applyStrongMovement(t, classifyText, ownerName)) {
                     // tratado: resgate fora das receitas, rendimento
                     // contando uma vez, saque fora dos gastos.
                 } else {
@@ -1022,10 +1038,13 @@ public final class PluggyImport {
         return d;
     }
 
-    /** Rendimento de verdade: conta uma vez como receita. "Rendimento
-        do cofrinho" é rendimento, não resgate: a palavra cofrinho
-        sozinha não pode jogar o rendimento para movimentação interna
-        (era o buraco dos R$ 0,09 na divergência de dezembro). */
+    /** Rendimento reconhecido pelo texto/tipo. Rendimento do saldo
+        conta uma vez como receita; rendimento de cofrinho, reserva
+        ou caixinha fica fora das entradas do mês, igual à definição
+        do banco (o assistente do Mercado Pago admitiu que somou os
+        R$ 0,09 do Cofrinho "Casa" nas entradas, mas esse valor não
+        aparece no total de entradas dele; Fernando escolheu bater
+        exato com o banco). */
     public static boolean isYield(String text, String operationType) {
         String op = operationType == null ? ""
                 : operationType.toUpperCase(Locale.US);
@@ -1056,14 +1075,25 @@ public final class PluggyImport {
                 || n.contains("conta remunerada rendeu");
     }
 
+    /** Rendimento de cofrinho/reserva/caixinha: fora das entradas
+        do mês, igual ao banco. Rendimento do saldo/conta, sem citar
+        cofrinho/reserva/caixinha, continua contando em Rendimentos. */
+    public static boolean isSavingsYield(String text,
+                                         String operationType) {
+        if (!isYield(text, operationType)) return false;
+        if (isSavingsRescue(text, operationType)) return false;
+        String n = " " + normalize(text) + " ";
+        return n.contains("cofrinho") || n.contains("caixinha")
+                || n.contains("reserva");
+    }
+
     /**
      * Crédito pequeno citando cofrinho/reserva/caixinha sem sinal de
      * resgate, aplicação ou rendimento ("Cofrinho", "Reserva"): pode
      * ser o rendimento de centavos com descrição genérica do banco,
-     * mas também pode ser principal voltando. Não conta sozinho nem
-     * some como interna genérica: fica fora das receitas com
-     * sugestão para a pessoa confirmar uma vez. Valor grande sem
-     * sinal continua movimentação interna, sem sugestão.
+     * mas também pode ser principal voltando. Fica fora das
+     * entradas, igual ao banco, sem sugestão empurrando para
+     * contar; recategorizar manualmente continua possível e vence.
      */
     public static boolean isAmbiguousYieldCredit(String text, long cents) {
         if (cents <= 0 || cents > 1000) return false;
@@ -1188,6 +1218,18 @@ public final class PluggyImport {
             t.tags = "open-finance,movimentacao-interna,resgate-cofrinho";
             return true;
         }
+        if (t.income && isSavingsYield(text, op)) {
+            // Rendimento de cofrinho/reserva/caixinha: fora das
+            // entradas do mês, igual à definição do banco.
+            t.countsFlow = false;
+            t.cardPayment = false;
+            t.cat = "Movimentação interna";
+            t.catSource = Categorizer.SRC_AUTO;
+            t.suggestedCat = "";
+            t.tags = "open-finance,movimentacao-interna,"
+                    + "rendimento-cofrinho";
+            return true;
+        }
         if (t.income && isYield(text, op)) {
             t.countsFlow = true;
             t.cardPayment = false;
@@ -1198,13 +1240,15 @@ public final class PluggyImport {
             return true;
         }
         if (t.income && isAmbiguousYieldCredit(text, t.cents)) {
+            // Crédito genérico de cofrinho: fora das entradas, igual
+            // ao banco, sem sugestão para contar. Manual vence.
             t.countsFlow = false;
             t.cardPayment = false;
-            t.cat = "Outros";
-            t.catSource = Categorizer.SRC_SUGGESTED;
-            t.suggestedCat = "Rendimentos";
+            t.cat = "Movimentação interna";
+            t.catSource = Categorizer.SRC_AUTO;
+            t.suggestedCat = "";
             t.tags = "open-finance,movimentacao-interna,"
-                    + "confirmar-rendimento";
+                    + "cofrinho-fora-entradas";
             return true;
         }
         if (!t.income && isWithdrawal(text, op)) {
@@ -1246,7 +1290,9 @@ public final class PluggyImport {
      */
     public static boolean isInternalMovement(String text, String operationType,
                                              String ownerName) {
-        // Rendimento é receita, mesmo citando cofrinho/reserva.
+        // Rendimento de cofrinho/reserva/caixinha fica fora das
+        // entradas, igual ao banco; rendimento do saldo é receita.
+        if (isSavingsYield(text, operationType)) return true;
         if (isYield(text, operationType)
                 && !isSavingsRescue(text, operationType)) return false;
         String op = operationType == null ? "" : operationType.toUpperCase(Locale.US);
@@ -1478,7 +1524,7 @@ public final class PluggyImport {
 
 
     /** Versão da migração de reparo do fluxo gravado no aparelho. */
-    public static final int FLOW_REPAIR_VERSION = 4;
+    public static final int FLOW_REPAIR_VERSION = 5;
 
     public static int migrateStoredFlow(List<Tx> txs,
                                         Map<String, String> ownerNames,
@@ -1543,6 +1589,8 @@ public final class PluggyImport {
             t.tags = stripTag(t.tags, "conta-propria");
             t.tags = stripTag(t.tags, "saque");
             t.tags = stripTag(t.tags, "rendimento");
+            t.tags = stripTag(t.tags, "rendimento-cofrinho");
+            t.tags = stripTag(t.tags, "cofrinho-fora-entradas");
             t.tags = stripTag(t.tags, "confirmar-rendimento");
             if (!cardLeg) t.tags = stripTag(t.tags, "pagamento-fatura");
             if (!isRefund(t.desc, "")) t.tags = stripTag(t.tags, "estorno");
@@ -1594,8 +1642,10 @@ public final class PluggyImport {
             markRefundPairs(e.getValue());
             // Sinal forte explícito antes de dívida/aprendizado
             // genérico: resgate antigo gravado como receita sai das
-            // receitas, rendimento do cofrinho volta a contar uma
-            // vez, saque sai dos gastos. Manual/aprendido protegido.
+            // receitas, rendimento do cofrinho que a 1.3.7 contou
+            // como receita volta para fora das entradas (igual ao
+            // banco), rendimento do saldo conta uma vez, saque sai
+            // dos gastos. Manual protegido.
             for (Tx t : e.getValue()) {
                 if (isProtectedForMigration(t, learnedInternalKeys)) continue;
                 if (t.income && t.tags.contains("estorno")) continue;
@@ -1613,6 +1663,8 @@ public final class PluggyImport {
                         || t.tags.contains("aplicacao-cofrinho")
                         || t.tags.contains("saque")
                         || t.tags.contains("rendimento")
+                        || t.tags.contains("rendimento-cofrinho")
+                        || t.tags.contains("cofrinho-fora-entradas")
                         || t.tags.contains("confirmar-rendimento")
                         || t.tags.contains("conta-propria")) continue;
                 if (t.income && t.tags.contains("estorno")) continue;
@@ -1667,18 +1719,20 @@ public final class PluggyImport {
     }
 
     /**
-     * Proteção na migração: manual nunca é tocado. Mas rendimento com
-     * sinal explícito na descrição ("Rendimento do Cofrinho", "Seu
-     * dinheiro rendeu") vence aprendizado genérico de contraparte e
-     * categoria aprendida de movimentação interna: o aprendizado
-     * costuma nascer do resgate do cofrinho e a chave genérica
-     * ("cofrinho") protegia também o rendimento de centavos, que
-     * continuava fora das receitas no aparelho real (resíduo de
-     * R$ 0,09 em dezembro, com os gastos já fechando exatos).
+     * Proteção na migração: manual nunca é tocado, e categoria
+     * aprendida de Rendimentos também vence (escolha da pessoa).
+     * Rendimento com sinal explícito vence aprendizado genérico de
+     * contraparte e categoria aprendida de movimentação interna,
+     * para a migração reaplicar a regra atual dos dois lados:
+     * rendimento do saldo conta uma vez e rendimento do cofrinho
+     * que a 1.3.7 contou como receita volta para fora das
+     * entradas, igual ao banco.
      */
     static boolean isProtectedForMigration(Tx t,
                                            Set<String> learnedInternalKeys) {
         if (Categorizer.SRC_MANUAL.equals(t.catSource)) return true;
+        if (Categorizer.SRC_LEARNED.equals(t.catSource)
+                && "Rendimentos".equals(t.cat)) return true;
         if (t.income && isYield(t.desc, "")
                 && !isSavingsRescue(t.desc, "")) return false;
         return isProtected(t, learnedInternalKeys);
@@ -1713,11 +1767,13 @@ public final class PluggyImport {
         return t.tags != null && t.tags.contains("divida-externa");
     }
 
-    /** Rendimento já decidido por sinal explícito, ou crédito ambíguo
-        de cofrinho aguardando confirmação: par ida/volta não pode
+    /** Rendimento já decidido por sinal explícito, inclusive o do
+        cofrinho fora das entradas: par ida/volta não pode
         transformar rendimento em transferência própria. */
     static boolean isYieldDecided(Tx t) {
         return t.tags != null && (t.tags.contains("rendimento")
+                || t.tags.contains("rendimento-cofrinho")
+                || t.tags.contains("cofrinho-fora-entradas")
                 || t.tags.contains("confirmar-rendimento"));
     }
 

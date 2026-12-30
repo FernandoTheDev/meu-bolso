@@ -3012,11 +3012,9 @@ public class MainActivity extends Activity {
     boolean hasSuggestion(Tx t) {
         if (t.suggestedCat == null || t.suggestedCat.isEmpty()
                 || t.suggestionDismissed) return false;
-        // Rendimento ambíguo de cofrinho fica fora das receitas até
-        // confirmar, então a sugestão aparece mesmo sem contar.
-        if (t.tags != null && t.tags.contains("confirmar-rendimento")) {
-            return true;
-        }
+        // Rendimento do cofrinho fica fora das entradas, igual ao
+        // banco, sem sugestão empurrando para contar. Recategorizar
+        // manualmente continua possível e a escolha vence.
         return countable(t)
                 && ("Outros".equals(t.cat)
                         || (t.tags != null
@@ -3034,10 +3032,6 @@ public class MainActivity extends Activity {
                 && "Movimentação interna".equals(t.suggestedCat)) {
             return "É transferência para sua conta?";
         }
-        if (t.tags != null && t.tags.contains("confirmar-rendimento")) {
-            return "Parece rendimento do cofrinho. "
-                    + "Contar nas receitas?";
-        }
         return "Parece " + t.suggestedCat + ". Aplicar?";
     }
 
@@ -3047,6 +3041,8 @@ public class MainActivity extends Activity {
                 ? "open-finance" : t.tags;
         tags = PluggyImport.stripTag(tags, "confirmar-divida");
         tags = PluggyImport.stripTag(tags, "confirmar-rendimento");
+        tags = PluggyImport.stripTag(tags, "rendimento-cofrinho");
+        tags = PluggyImport.stripTag(tags, "cofrinho-fora-entradas");
         tags = PluggyImport.stripTag(tags, "instituicao-financeira");
         if ("Movimentação interna".equals(t.cat)) {
             tags = PluggyImport.stripTag(tags, "divida-externa");
