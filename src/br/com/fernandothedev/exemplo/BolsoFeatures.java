@@ -537,7 +537,7 @@ public class BolsoFeatures {
         }
         List<Installment> out = new ArrayList<Installment>();
         if (unpaid.isEmpty()) return out;
-        Calendar end = Calendar.getInstance();
+        Calendar end = Calendar.getInstance(PluggyImport.TZ_BR);
         end.set(Calendar.DAY_OF_MONTH, end.getActualMaximum(Calendar.DAY_OF_MONTH));
         end.set(Calendar.HOUR_OF_DAY, 23);
         end.set(Calendar.MINUTE, 59);
@@ -575,7 +575,7 @@ public class BolsoFeatures {
      * closingDay significa vencimento no mês seguinte ao fechamento.
      */
     long firstDueTs(CreditCard card, long fromTs) {
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.setTimeInMillis(fromTs);
         int today = cal.get(Calendar.DAY_OF_MONTH);
         int closingOffset = today <= card.closingDay ? 0 : 1;
@@ -591,7 +591,7 @@ public class BolsoFeatures {
     }
 
     static long addMonths(long ts, int months) {
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.setTimeInMillis(ts);
         int day = cal.get(Calendar.DAY_OF_MONTH);
         cal.add(Calendar.MONTH, months);
@@ -602,7 +602,7 @@ public class BolsoFeatures {
 
     long installmentsDueInMonth(int year, int month) {
         long s = 0;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Installment in : installments) {
             if (in.paid) continue;
             cal.setTimeInMillis(in.dueTs);
@@ -621,7 +621,7 @@ public class BolsoFeatures {
      * Retorna {mediaCents, usouHistorico ? 1 : 0}.
      */
     long[] avgMonthlyIncome() {
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         long total = 0;
         for (int i = 1; i <= 3; i++) {
             Calendar m = (Calendar) cal.clone();
@@ -654,7 +654,7 @@ public class BolsoFeatures {
         pr.incomeFromHistory = avg[1] == 1;
         pr.fixedMonthly = a.fixedMonthlyTotal();
         long bal = pr.startBalance - pr.invoiceNow - pr.pendingFixed;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.set(Calendar.DAY_OF_MONTH, 1);
         for (int i = 1; i <= 6; i++) {
             Calendar m = (Calendar) cal.clone();
@@ -708,9 +708,26 @@ public class BolsoFeatures {
         return t;
     }
 
+    /** "Mercado Pago ••8777" vira título "Mercado Pago" e final "••8777",
+        para o nome caber numa linha na home sem quebrar no meio. */
+    static String[] accountTitleParts(String name) {
+        String n = name == null ? "" : name.trim();
+        int idx = n.indexOf(" ••");
+        if (idx > 0) return new String[]{n.substring(0, idx).trim(),
+                n.substring(idx + 1).trim()};
+        return new String[]{n, ""};
+    }
+
     /** Linha compacta: ícone + título/sub (quebram em 2 linhas) + valor à direita. */
     LinearLayout compactRow(int iconRes, int iconBg, int iconTint,
                             String title, String sub, String right, int rightColor) {
+        return compactRow(iconRes, iconBg, iconTint, title, sub, right,
+                rightColor, false);
+    }
+
+    LinearLayout compactRow(int iconRes, int iconBg, int iconTint,
+                            String title, String sub, String right, int rightColor,
+                            boolean oneLineTitle) {
         LinearLayout r = a.row();
         r.setPadding(0, a.dp(12), 0, a.dp(12));
         r.setLayoutParams(a.lp(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -718,7 +735,11 @@ public class BolsoFeatures {
         r.addView(a.iconBadge(iconRes, iconBg, iconTint, 44, 21));
         LinearLayout mid = a.col();
         mid.setPadding(a.dp(13), 0, a.dp(10), 0);
-        mid.addView(a.wrapLabel(a.tvW(title, 15.5f, INK, 600)));
+        // Título de conta numa linha só, fonte encolhendo por medida:
+        // "Mercado Pago" não quebra em "Mercado / Pago".
+        mid.addView(oneLineTitle
+                ? a.fitMoney(a.tvW(title, 15.5f, INK, 600), 15.5f)
+                : a.wrapLabel(a.tvW(title, 15.5f, INK, 600)));
         if (sub != null) {
             a.addSpace(mid, 2);
             mid.addView(a.wrapLabel(a.tvW(sub, 12.5f, MUTED, 500)));
@@ -953,10 +974,12 @@ public class BolsoFeatures {
             final Account ac = accounts.get(i);
             if (i > 0) list.addView(insetDivider());
             long bal = accountBalance(ac.id);
+            String[] parts = accountTitleParts(ac.name);
             String sub = accountTypeLabel(ac.type)
+                    + (parts[1].isEmpty() ? "" : " " + parts[1])
                     + (ac.id.equals(activeAccountId()) ? " • conta ativa" : "");
             LinearLayout r = compactRow(accountTypeIcon(ac.type), MINT_SOFT, PRIMARY,
-                    ac.name, sub, a.money(bal), bal < 0 ? RED : INK);
+                    parts[0], sub, a.money(bal), bal < 0 ? RED : INK, true);
             r.addView(a.icon(R.drawable.ic_chevron_right, 20, MUTED));
             a.pressEffect(r);
             r.setOnClickListener(new View.OnClickListener() {
@@ -2063,7 +2086,7 @@ public class BolsoFeatures {
         Long min = a.parseMoney(minField.getText().toString(), true);
         Long max = a.parseMoney(maxField.getText().toString(), true);
         long from = 0;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.set(Calendar.HOUR_OF_DAY, 0);
         cal.set(Calendar.MINUTE, 0);
         cal.set(Calendar.SECOND, 0);
@@ -3397,10 +3420,12 @@ public class BolsoFeatures {
                 if (!first) list.addView(insetDivider());
                 first = false;
                 long bal = accountBalance(ac.id);
+                String[] parts = accountTitleParts(ac.name);
                 LinearLayout r = compactRow(accountTypeIcon(ac.type), MINT_SOFT, PRIMARY,
-                        ac.name, accountTypeLabel(ac.type)
+                        parts[0], accountTypeLabel(ac.type)
+                                + (parts[1].isEmpty() ? "" : " " + parts[1])
                                 + (ac.id.equals(activeAccountId()) ? " • ativa" : ""),
-                        a.money(bal), bal < 0 ? RED : INK);
+                        a.money(bal), bal < 0 ? RED : INK, true);
                 a.pressEffect(r);
                 r.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) { openAccounts(); }

@@ -1122,23 +1122,18 @@ public class MainActivity extends Activity {
         // contas próprias) e duplicado PENDING já substituído pelo POSTED.
         if (t.tags != null && (t.tags.contains("pagamento-fatura")
                 || t.tags.contains("movimentacao-interna")
-                || t.tags.contains("duplicado-pendente"))) return false;
+                || t.tags.contains("duplicado-pendente")
+                || t.tags.contains("estorno"))) return false;
         // Agendado/parcela com data futura ainda não mexeu no mês; quando
         // a data chega, passa a contar sozinho, sem precisar sincronizar.
-        Calendar endOfToday = Calendar.getInstance();
-        endOfToday.set(Calendar.HOUR_OF_DAY, 23);
-        endOfToday.set(Calendar.MINUTE, 59);
-        endOfToday.set(Calendar.SECOND, 59);
-        if (t.ts > endOfToday.getTimeInMillis()) return false;
+        if (t.ts > PluggyImport.endOfToday(System.currentTimeMillis())) return false;
         return !"Ajuste".equals(t.cat) && !"box".equals(t.kind);
     }
 
+    /** Mês do lançamento pela data dele, em America/Sao_Paulo: split
+        ano/mês da data, nunca a data de sincronização ou atualização. */
     boolean sameMonth(long ts) {
-        Calendar a = Calendar.getInstance();
-        Calendar b = Calendar.getInstance();
-        b.setTimeInMillis(ts);
-        return a.get(Calendar.YEAR) == b.get(Calendar.YEAR)
-                && a.get(Calendar.MONTH) == b.get(Calendar.MONTH);
+        return PluggyImport.sameMonth(ts, System.currentTimeMillis());
     }
 
     long monthIn() {
@@ -1185,9 +1180,8 @@ public class MainActivity extends Activity {
     }
 
     String monthKey(long ts) {
-        Calendar c = Calendar.getInstance();
-        c.setTimeInMillis(ts);
-        return c.get(Calendar.YEAR) + "-" + (c.get(Calendar.MONTH) + 1);
+        int idx = PluggyImport.monthIndex(ts);
+        return (idx / 12) + "-" + (idx % 12 + 1);
     }
 
     Tx addTx(boolean income, long cents, String desc, String cat, long ts) {
@@ -4283,7 +4277,7 @@ public class MainActivity extends Activity {
 
     Map<String, Long> outByCatForMonth(int year, int month) {
         Map<String, Long> m = new HashMap<String, Long>();
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (t.income || !countable(t)) continue;
             c.setTimeInMillis(t.ts);
@@ -4297,7 +4291,7 @@ public class MainActivity extends Activity {
 
     long totalForMonth(int year, int month, boolean income) {
         long s = 0;
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (t.income != income || !countable(t)) continue;
             c.setTimeInMillis(t.ts);
@@ -4309,12 +4303,12 @@ public class MainActivity extends Activity {
 
     /** [from, to, rótulo] do período selecionado nas Estatísticas. */
     Object[] statsRange() {
-        Calendar start = Calendar.getInstance();
+        Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
         start.set(Calendar.HOUR_OF_DAY, 0);
         start.set(Calendar.MINUTE, 0);
         start.set(Calendar.SECOND, 0);
         start.set(Calendar.MILLISECOND, 0);
-        Calendar end = Calendar.getInstance();
+        Calendar end = Calendar.getInstance(PluggyImport.TZ_BR);
         end.setTimeInMillis(start.getTimeInMillis());
         String label;
         if ("mes_passado".equals(statsPeriod)) {
@@ -4572,7 +4566,7 @@ public class MainActivity extends Activity {
             int[] mYears = new int[6];
             int[] mMonths = new int[6];
             String[] monthNames = {"jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"};
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             cal.set(Calendar.DAY_OF_MONTH, 1);
             cal.add(Calendar.MONTH, -5);
             for (int i = 0; i < 6; i++) {
@@ -4878,7 +4872,7 @@ public class MainActivity extends Activity {
         int[] ys = new int[6];
         int[] ms = new int[6];
         String[] monthNames = {"jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"};
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.set(Calendar.DAY_OF_MONTH, 1);
         cal.add(Calendar.MONTH, -5);
         for (int i = 0; i < 6; i++) {
@@ -4929,7 +4923,7 @@ public class MainActivity extends Activity {
     }
 
     void openMonthDetail(int year, int month) {
-        Calendar start = Calendar.getInstance();
+        Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
         start.set(Calendar.YEAR, year);
         start.set(Calendar.MONTH, month);
         start.set(Calendar.DAY_OF_MONTH, 1);
@@ -5094,7 +5088,7 @@ public class MainActivity extends Activity {
     }
 
     void openDayDetail(long dayTs) {
-        Calendar start = Calendar.getInstance();
+        Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
         start.setTimeInMillis(dayTs);
         start.set(Calendar.HOUR_OF_DAY, 0);
         start.set(Calendar.MINUTE, 0);
@@ -5124,7 +5118,7 @@ public class MainActivity extends Activity {
         long since = System.currentTimeMillis() - 90L * 24 * 3600 * 1000;
         long[][] st = weekdayStats(null, since);
         List<Tx> list = new ArrayList<Tx>();
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (t.income || !countable(t) || t.ts < since) continue;
             cal.setTimeInMillis(t.ts);
@@ -5197,7 +5191,7 @@ public class MainActivity extends Activity {
         addSpace(statsDynamic, 14);
         {
             long[] weeks = new long[5];
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             int curM = cal.get(Calendar.MONTH), curY = cal.get(Calendar.YEAR);
             for (Tx t : txs) {
                 if (t.income || !countable(t)) continue;
@@ -5334,13 +5328,13 @@ public class MainActivity extends Activity {
         }
         wrap.addView(head);
         addSpace(wrap, 8);
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         int year = cal.get(Calendar.YEAR), month = cal.get(Calendar.MONTH);
         int today = cal.get(Calendar.DAY_OF_MONTH);
         int daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
         long[] dayTotals = new long[daysInMonth + 1];
         long maxDay = 1;
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (t.income || !countable(t)) continue;
             c.setTimeInMillis(t.ts);
@@ -5349,7 +5343,7 @@ public class MainActivity extends Activity {
                 maxDay = Math.max(maxDay, dayTotals[c.get(Calendar.DAY_OF_MONTH)]);
             }
         }
-        Calendar first = Calendar.getInstance();
+        Calendar first = Calendar.getInstance(PluggyImport.TZ_BR);
         first.set(Calendar.DAY_OF_MONTH, 1);
         int offset = (first.get(Calendar.DAY_OF_WEEK) + 5) % 7; // seg=0
         int cells = offset + daysInMonth;
@@ -5378,7 +5372,7 @@ public class MainActivity extends Activity {
                     FrameLayout.LayoutParams np = new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
                     cell.addView(num, np);
-                    final Calendar dayCal = Calendar.getInstance();
+                    final Calendar dayCal = Calendar.getInstance(PluggyImport.TZ_BR);
                     dayCal.set(Calendar.YEAR, year);
                     dayCal.set(Calendar.MONTH, month);
                     dayCal.set(Calendar.DAY_OF_MONTH, dayNum);
@@ -5406,7 +5400,7 @@ public class MainActivity extends Activity {
                 list.add("Se reduzir " + top.getKey() + " em 20%, sobram " + money(cut) + " a mais no mês.");
             }
         }
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.add(Calendar.MONTH, -1);
         long prevOut = totalForMonth(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), false);
         if (prevOut > 0 && out > 0) {
@@ -5522,9 +5516,9 @@ public class MainActivity extends Activity {
 
     /** [início, fimExclusivo] + rótulo do período pedido. */
     Object[] periodRange(String period) {
-        Calendar now = Calendar.getInstance();
-        Calendar start = Calendar.getInstance();
-        Calendar end = Calendar.getInstance();
+        Calendar now = Calendar.getInstance(PluggyImport.TZ_BR);
+        Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
+        Calendar end = Calendar.getInstance(PluggyImport.TZ_BR);
         String label = "neste mês";
         if (period == null) period = "mes";
         if ("hoje".equals(period)) {
@@ -5749,7 +5743,7 @@ public class MainActivity extends Activity {
     long parseDateNatural(String q) {
         String norm = " " + AssistantBrain.normalize(q) + " ";
         if (isSkip(norm)) return -1;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.set(Calendar.HOUR_OF_DAY, 12);
         cal.set(Calendar.MINUTE, 0);
         cal.set(Calendar.SECOND, 0);
@@ -6246,7 +6240,7 @@ public class MainActivity extends Activity {
     String checkinText(boolean mark) {
         String today = todayKey();
         // custo fixo vencendo em até 3 dias e pendente
-        Calendar now = Calendar.getInstance();
+        Calendar now = Calendar.getInstance(PluggyImport.TZ_BR);
         for (FixedCost fc : pendingFixedThisMonth()) {
             int diff = fc.day - now.get(Calendar.DAY_OF_MONTH);
             String key = "fixed:" + fc.id + ":" + today;
@@ -6300,7 +6294,7 @@ public class MainActivity extends Activity {
         }
         // v13: categoria subindo forte vs. mês passado, com sugestão concreta
         if (!today.equals(prefs.getString("checkin_insight_day", ""))) {
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             Map<String, Long> cur = monthOutByCat();
             cal.add(Calendar.MONTH, -1);
             Map<String, Long> prev = outByCatForMonth(
@@ -6411,7 +6405,7 @@ public class MainActivity extends Activity {
                 am.cancel(pi);
                 return;
             }
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             cal.set(Calendar.HOUR_OF_DAY, 18);
             cal.set(Calendar.MINUTE, 30);
             cal.set(Calendar.SECOND, 0);
@@ -6723,7 +6717,7 @@ public class MainActivity extends Activity {
         if (target <= 0) return null;
         long missing = Math.max(0, target - saved);
         long months = missing == 0 ? 0 : (missing + e.moneyCents - 1) / e.moneyCents;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.add(Calendar.MONTH, (int) months);
         String when = new SimpleDateFormat("MMMM 'de' yyyy", new Locale("pt", "BR"))
                 .format(cal.getTime());
@@ -6766,7 +6760,7 @@ public class MainActivity extends Activity {
     }
 
     String savingsPlanAnswer() {
-        Calendar now = Calendar.getInstance();
+        Calendar now = Calendar.getInstance(PluggyImport.TZ_BR);
         int day = now.get(Calendar.DAY_OF_MONTH);
         int daysInMonth = now.getActualMaximum(Calendar.DAY_OF_MONTH);
         int daysLeft = Math.max(1, daysInMonth - day);
@@ -7088,12 +7082,12 @@ public class MainActivity extends Activity {
         // mês caro / gastou tanto no mês
         if (norm.contains("mes") || norm.contains("tanto")
                 || norm.contains("caro")) {
-            Calendar prev = Calendar.getInstance();
+            Calendar prev = Calendar.getInstance(PluggyImport.TZ_BR);
             prev.add(Calendar.MONTH, -1);
             long prevOut = 0;
             for (Tx t : txs) {
                 if (t.income || !countable(t)) continue;
-                Calendar c = Calendar.getInstance();
+                Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
                 c.setTimeInMillis(t.ts);
                 if (c.get(Calendar.YEAR) == prev.get(Calendar.YEAR)
                         && c.get(Calendar.MONTH) == prev.get(Calendar.MONTH)) {
@@ -7131,7 +7125,7 @@ public class MainActivity extends Activity {
                 Long v = byCat.get(t.cat);
                 byCat.put(t.cat, (v == null ? 0 : v) + t.cents);
                 count++;
-                Calendar c = Calendar.getInstance();
+                Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
                 c.setTimeInMillis(t.ts);
                 days.add(c.get(Calendar.YEAR) + "-" + c.get(Calendar.DAY_OF_YEAR));
                 if (biggest == null || t.cents > biggest.cents) biggest = t;
@@ -7922,7 +7916,7 @@ public class MainActivity extends Activity {
                     + ", lançado por " + authorName(best) + ".";
         }
         if ("comparar_meses".equals(intent)) {
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             long cur = totalForMonth(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), false);
             cal.add(Calendar.MONTH, -1);
             long prev = totalForMonth(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), false);
@@ -8039,7 +8033,7 @@ public class MainActivity extends Activity {
                 if (missing == 0) return bx.name + " já bateu o objetivo de " + money(bx.target) + ".";
                 if (e.moneyCents > 0) {
                     long months = (missing + e.moneyCents - 1) / e.moneyCents;
-                    Calendar cal = Calendar.getInstance();
+                    Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
                     cal.add(Calendar.MONTH, (int) months);
                     String when = new SimpleDateFormat("MMMM 'de' yyyy", new Locale("pt", "BR"))
                             .format(cal.getTime());
@@ -8124,7 +8118,7 @@ public class MainActivity extends Activity {
             return sb.toString();
         }
         if ("projecao".equals(intent)) {
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             int day = cal.get(Calendar.DAY_OF_MONTH);
             int daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
             long avgDay = day == 0 ? 0 : out / day;
@@ -8137,7 +8131,7 @@ public class MainActivity extends Activity {
                     : "faltariam cerca de " + money(-projectedLeft) + " — vale segurar um pouco.");
         }
         if ("media".equals(intent)) {
-            int day = Calendar.getInstance().get(Calendar.DAY_OF_MONTH);
+            int day = Calendar.getInstance(PluggyImport.TZ_BR).get(Calendar.DAY_OF_MONTH);
             long avgDay = day == 0 ? 0 : out / day;
             return "Sua média é de " + money(avgDay) + " de gasto por dia neste mês ("
                     + money(out) + " em " + day + " dias).";
@@ -8317,7 +8311,7 @@ public class MainActivity extends Activity {
             if (t.income || !countable(t)) continue;
             if (onlyCat != null && !onlyCat.equals(t.cat)) continue;
             if (t.ts < sinceTs) continue;
-            Calendar c = Calendar.getInstance();
+            Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
             c.setTimeInMillis(t.ts);
             int idx = (c.get(Calendar.DAY_OF_WEEK) + 5) % 7; // seg=0
             totals[idx] += t.cents;
@@ -8325,13 +8319,13 @@ public class MainActivity extends Activity {
             earliest = Math.min(earliest, t.ts);
         }
         long[] occurrences = new long[7];
-        Calendar day = Calendar.getInstance();
+        Calendar day = Calendar.getInstance(PluggyImport.TZ_BR);
         day.setTimeInMillis(Math.max(sinceTs, earliest));
         day.set(Calendar.HOUR_OF_DAY, 0);
         day.set(Calendar.MINUTE, 0);
         day.set(Calendar.SECOND, 0);
         day.set(Calendar.MILLISECOND, 0);
-        Calendar today = Calendar.getInstance();
+        Calendar today = Calendar.getInstance(PluggyImport.TZ_BR);
         today.set(Calendar.HOUR_OF_DAY, 23);
         while (day.getTimeInMillis() <= today.getTimeInMillis()) {
             occurrences[(day.get(Calendar.DAY_OF_WEEK) + 5) % 7]++;
@@ -8383,7 +8377,7 @@ public class MainActivity extends Activity {
     /** Mapa "ano*12+mês" -> [entradas, gastos], ordenado. */
     java.util.TreeMap<Integer, long[]> monthHistory() {
         java.util.TreeMap<Integer, long[]> map = new java.util.TreeMap<Integer, long[]>();
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (!countable(t)) continue;
             c.setTimeInMillis(t.ts);
@@ -8447,10 +8441,10 @@ public class MainActivity extends Activity {
             spendDays.add(dateStr(t.ts));
             earliest = Math.min(earliest, t.ts);
         }
-        Calendar day = Calendar.getInstance();
+        Calendar day = Calendar.getInstance(PluggyImport.TZ_BR);
         day.setTimeInMillis(earliest);
         day.set(Calendar.HOUR_OF_DAY, 12);
-        Calendar today = Calendar.getInstance();
+        Calendar today = Calendar.getInstance(PluggyImport.TZ_BR);
         today.set(Calendar.HOUR_OF_DAY, 12);
         int record = 0, run = 0, monthFree = 0;
         int curMonth = today.get(Calendar.MONTH), curYear = today.get(Calendar.YEAR);
@@ -8508,7 +8502,7 @@ public class MainActivity extends Activity {
 
     String weekOfMonthAnswer() {
         long[] weeks = new long[5];
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         int curM = c.get(Calendar.MONTH), curY = c.get(Calendar.YEAR);
         for (Tx t : txs) {
             if (t.income || !countable(t)) continue;

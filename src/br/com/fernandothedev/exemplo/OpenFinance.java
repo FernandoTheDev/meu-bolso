@@ -38,6 +38,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -88,6 +91,10 @@ public class OpenFinance {
         long lastSync = 0;
         String lastStatus = "";
         boolean hasSecret = false;
+        // Checkpoint por conta vinculada: último ponto de parada da
+        // leitura incremental. Não é segredo; fica na configuração.
+        Map<String, PluggyImport.Checkpoint> checkpoints =
+                new LinkedHashMap<String, PluggyImport.Checkpoint>();
 
         boolean ready() {
             return !clientId.isEmpty() && hasSecret && !itemIds.isEmpty();
@@ -103,6 +110,8 @@ public class OpenFinance {
                 cfg.clientId = o.optString("clientId", "");
                 cfg.lastSync = o.optLong("lastSync", 0);
                 cfg.lastStatus = o.optString("lastStatus", "");
+                cfg.checkpoints = PluggyImport.decodeCheckpoints(
+                        o.optString("checkpoints", "{}"));
                 JSONArray items = o.optJSONArray("itemIds");
                 if (items != null) {
                     for (int i = 0; i < items.length(); i++) {
@@ -127,6 +136,7 @@ public class OpenFinance {
             o.put("itemIds", items);
             o.put("lastSync", cfg.lastSync);
             o.put("lastStatus", cfg.lastStatus);
+            o.put("checkpoints", PluggyImport.encodeCheckpoints(cfg.checkpoints));
             root.put(profileId, o);
             prefs().edit().putString(PREF_CONFIG, root.toString()).apply();
         } catch (Exception ignored) {
@@ -380,23 +390,30 @@ public class OpenFinance {
         LinearLayout card = a.sectionCard();
         card.setPadding(a.dp(16), a.dp(16), a.dp(16), a.dp(16));
 
-        f.fieldLabel(card, "Client ID");
-        final EditText clientIdField = f.textField(card, "Client ID do Passport");
+        // Client ID e itemIds mascarados por padrão: print de tela não
+        // precisa mostrar identificador nenhum. Mostrar é escolha dela.
+        final LinearLayout credentialFields = a.col();
+        f.fieldLabel(credentialFields, "Client ID");
+        final EditText clientIdField = f.textField(credentialFields,
+                "Client ID do Passport");
         clientIdField.setText(cfg.clientId);
         clientIdField.setSingleLine(true);
-        a.addSpace(card, 14);
+        clientIdField.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        a.addSpace(credentialFields, 14);
 
-        f.fieldLabel(card, "Client Secret");
-        final EditText secretField = f.textField(card, cfg.hasSecret
+        f.fieldLabel(credentialFields, "Client Secret");
+        final EditText secretField = f.textField(credentialFields, cfg.hasSecret
                 ? "Salvo neste aparelho — deixe vazio para manter"
                 : "Client Secret do Passport");
         secretField.setSingleLine(true);
         secretField.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        a.addSpace(card, 14);
+        a.addSpace(credentialFields, 14);
 
-        f.fieldLabel(card, "ItemIds dos bancos, um por linha");
-        final EditText itemsField = f.textField(card, "itemId de cada banco conectado");
+        f.fieldLabel(credentialFields, "ItemIds dos bancos, um por linha");
+        final EditText itemsField = f.textField(credentialFields,
+                "itemId de cada banco conectado");
         itemsField.setSingleLine(false);
         itemsField.setMinLines(2);
         itemsField.setGravity(Gravity.TOP | Gravity.START);
@@ -406,6 +423,38 @@ public class OpenFinance {
             joined.append(id);
         }
         itemsField.setText(joined.toString());
+        itemsField.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        card.addView(credentialFields);
+        if (!cfg.clientId.isEmpty() || !cfg.itemIds.isEmpty()) {
+            credentialFields.setVisibility(View.GONE);
+            final TextView masked = a.tvW("Credenciais salvas e ocultas "
+                    + "neste aparelho.", 13, MUTED, 600);
+            card.addView(masked);
+            a.addSpace(card, 8);
+            final TextView toggle = a.tvW("Mostrar e editar credenciais",
+                    13.5f, PRIMARY, 700);
+            toggle.setPadding(0, a.dp(6), 0, a.dp(6));
+            a.pressEffect(toggle);
+            toggle.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    boolean show = credentialFields.getVisibility() != View.VISIBLE;
+                    credentialFields.setVisibility(show ? View.VISIBLE : View.GONE);
+                    masked.setVisibility(show ? View.GONE : View.VISIBLE);
+                    toggle.setText(show ? "Ocultar credenciais"
+                            : "Mostrar e editar credenciais");
+                    int type = show ? InputType.TYPE_CLASS_TEXT
+                            : InputType.TYPE_CLASS_TEXT
+                                    | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+                    clientIdField.setInputType(type);
+                    itemsField.setInputType(type);
+                }
+            });
+            card.addView(toggle);
+        }
+        a.addSpace(card, 16);
+
+        card.addView(monthCheckCard(profile));
         a.addSpace(card, 16);
 
         final TextView status = a.tvW(statusText(cfg), 13, MUTED, 500);
@@ -467,6 +516,103 @@ public class OpenFinance {
         return wrap;
     }
 
+    /**
+     * Conferência do mês atual para fechar a conta com o banco sem
+     * adivinhar: total de gastos do fluxo, quanto está em Outros e os
+     * maiores lançamentos em Outros, tocáveis para recategorizar ou
+     * marcar como movimentação interna. Mês pela data do lançamento.
+     */
+    LinearLayout monthCheckCard(final MainActivity.Profile profile) {
+        long now = System.currentTimeMillis();
+        String[] months = {"janeiro", "fevereiro", "março", "abril", "maio",
+                "junho", "julho", "agosto", "setembro", "outubro",
+                "novembro", "dezembro"};
+        int monthIdx = PluggyImport.monthIndex(now) % 12;
+        long flowOut = 0, flowIn = 0, outrosOut = 0, outrosIn = 0;
+        final List<MainActivity.Tx> outros = new ArrayList<MainActivity.Tx>();
+        final List<MainActivity.Tx> entries = new ArrayList<MainActivity.Tx>();
+        final List<MainActivity.Tx> outrosEntries = new ArrayList<MainActivity.Tx>();
+        for (MainActivity.Tx t : a.txs) {
+            if (!profile.id.equals(t.profileId)) continue;
+            if (!PluggyImport.sameMonth(t.ts, now) || !a.countable(t)) continue;
+            if (t.income) {
+                flowIn += t.cents;
+                entries.add(t);
+                if ("Outros".equals(t.cat)) {
+                    outrosIn += t.cents;
+                    outrosEntries.add(t);
+                }
+            } else {
+                flowOut += t.cents;
+                if ("Outros".equals(t.cat)) {
+                    outrosOut += t.cents;
+                    outros.add(t);
+                }
+            }
+        }
+        Comparator<MainActivity.Tx> byValue = new Comparator<MainActivity.Tx>() {
+            public int compare(MainActivity.Tx x, MainActivity.Tx y) {
+                return y.cents > x.cents ? 1 : (y.cents < x.cents ? -1 : 0);
+            }
+        };
+        Collections.sort(outros, byValue);
+        Collections.sort(entries, byValue);
+        Collections.sort(outrosEntries, byValue);
+        LinearLayout box = a.col();
+        box.setBackground(a.rounded(MainActivity.TONAL, 16));
+        box.setPadding(a.dp(14), a.dp(14), a.dp(14), a.dp(14));
+        box.addView(a.tvW("Conferência de " + months[monthIdx], 15,
+                MainActivity.INK, 800));
+        a.addSpace(box, 6);
+        box.addView(a.wrapLabel(a.tvW("Entradas do mês no fluxo: "
+                + a.money(flowIn) + " (em Outros: " + a.money(outrosIn)
+                + "). Gastos do mês no fluxo: " + a.money(flowOut)
+                + " (em Outros: " + a.money(outrosOut) + " em "
+                + outros.size()
+                + (outros.size() == 1 ? " lançamento). " : " lançamentos). ")
+                + "Transferência de conta própria, empréstimo, estorno e "
+                + "resgate não contam como entrada. Se o banco mostra "
+                + "outro total, a diferença está num destes lançamentos: "
+                + "toque para recategorizar ou marcar como movimentação "
+                + "interna.", 13, MUTED, 500)));
+        addCheckList(box, "Maiores entradas do mês", entries, 5);
+        if (!outrosEntries.isEmpty()) {
+            addCheckList(box, "Maiores entradas em Outros", outrosEntries, 5);
+        }
+        addCheckList(box, "Maiores gastos em Outros", outros, 5);
+        return box;
+    }
+
+    void addCheckList(LinearLayout box, String title,
+                      List<MainActivity.Tx> list, int max) {
+        if (list.isEmpty()) return;
+        a.addSpace(box, 14);
+        box.addView(a.tvW(title, 13.5f, MainActivity.INK, 800));
+        int shown = Math.min(max, list.size());
+        for (int i = 0; i < shown; i++) {
+            final MainActivity.Tx t = list.get(i);
+            a.addSpace(box, 10);
+            LinearLayout row = a.row();
+            LinearLayout mid = a.col();
+            mid.addView(a.wrapLabel(a.tvW(t.desc, 13.5f, MainActivity.INK, 600)));
+            mid.addView(a.tvW(a.dateStr(t.ts) + " • " + t.cat
+                    + (t.suggestedCat == null || t.suggestedCat.isEmpty()
+                            ? "" : " • parece " + t.suggestedCat),
+                    12, MUTED, 500));
+            row.addView(mid, a.weightLp());
+            TextView val = a.fitMoney(a.num(a.tvW(
+                    (t.income ? "+ " : "− ") + a.money(t.cents), 13.5f,
+                    t.income ? GREEN : MainActivity.INK, 700)), 13.5f);
+            val.setGravity(Gravity.END);
+            row.addView(val, a.lp(a.dp(112), ViewGroup.LayoutParams.WRAP_CONTENT));
+            a.pressEffect(row);
+            row.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { a.openTxDetail(t, row); }
+            });
+            box.addView(row);
+        }
+    }
+
     String statusText(Config cfg) {
         if (cfg.lastSync > 0) {
             String when = new SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", PT)
@@ -521,6 +667,13 @@ public class OpenFinance {
         final List<PluggyImport.Tx> txs = new ArrayList<PluggyImport.Tx>();
         final List<String> errors = new ArrayList<String>();
         int skippedZero = 0;
+        int pagesFetched = 0;
+        int txsFetched = 0;
+        long fetchedSince = -1; // -1 histórico completo, senão janela
+        // Contas lidas até o fim sem erro: só elas avançam o checkpoint.
+        final Set<String> succeededAccounts = new HashSet<String>();
+        final Map<String, List<PluggyImport.Tx>> fetchedByAccount =
+                new HashMap<String, List<PluggyImport.Tx>>();
     }
 
     void setStatus(final String profileId, final String text) {
@@ -564,7 +717,7 @@ public class OpenFinance {
                         setStatus(profile.id, "Lendo banco " + bankIndex
                                 + " de " + cfg.itemIds.size() + "...");
                         try {
-                            fetchItem(token, itemId, profile, data);
+                            fetchItem(token, itemId, profile, cfg, data);
                         } catch (SyncException e) {
                             data.errors.add(e.getMessage());
                         }
@@ -604,7 +757,7 @@ public class OpenFinance {
     }
 
     void fetchItem(String token, String itemId, MainActivity.Profile profile,
-                   SyncData data) throws Exception {
+                   Config cfg, SyncData data) throws Exception {
         HttpResult accountsResult = request("GET",
                 PluggyImport.API_BASE + "/accounts?itemId=" + Uri.encode(itemId),
                 token, null);
@@ -618,6 +771,16 @@ public class OpenFinance {
         }
         for (PluggyImport.Account account : accounts) {
             data.accounts.add(account);
+            String externalId = PluggyImport.accountExternalId(profile.id, account.id);
+            // Incremental: continua do último ponto de parada da conta,
+            // com sobreposição curta para pendente que virou postado e
+            // correção do banco. Sem checkpoint, lê o histórico uma vez.
+            long since = PluggyImport.fetchSince(cfg.checkpoints.get(externalId));
+            if (data.fetchedSince < 0 || (since > 0 && since < data.fetchedSince)) {
+                data.fetchedSince = since;
+            }
+            List<PluggyImport.Tx> mine = new ArrayList<PluggyImport.Tx>();
+            data.fetchedByAccount.put(externalId, mine);
             setStatus(profile.id, "Lendo extrato de " + account.displayName + "...");
             String url = PluggyImport.API_BASE + "/v2/transactions?accountId="
                     + Uri.encode(account.id);
@@ -630,11 +793,21 @@ public class OpenFinance {
                 PluggyImport.Page page = PluggyImport.parseTransactions(
                         pageResult.body, account, profile.id, profile.name,
                         System.currentTimeMillis(), f.catLearningOf(profile.id));
-                data.txs.addAll(page.txs);
+                data.pagesFetched++;
+                data.txsFetched += page.txs.size();
+                for (PluggyImport.Tx t : page.txs) {
+                    if (PluggyImport.inFetchWindow(t, since)) {
+                        data.txs.add(t);
+                        mine.add(t);
+                    }
+                }
                 data.skippedZero += page.skippedZero;
-                url = page.next;
                 pages++;
+                // Página inteira antes da janela: já passou do checkpoint.
+                if (PluggyImport.pageBeforeWindow(page.txs, since)) break;
+                url = page.next;
             }
+            data.succeededAccounts.add(externalId);
         }
     }
 
@@ -650,7 +823,7 @@ public class OpenFinance {
         conn.setReadTimeout(30000);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
-        conn.setRequestProperty("User-Agent", "MeuBolso/1.3.0");
+        conn.setRequestProperty("User-Agent", "MeuBolso/1.3.1");
         if (apiKey != null) conn.setRequestProperty("X-API-KEY", apiKey);
         if (body != null) {
             conn.setDoOutput(true);
@@ -694,7 +867,15 @@ public class OpenFinance {
         }
 
         int[] counts = applyImport(profile, data);
-        cfg.lastSync = System.currentTimeMillis();
+        long syncTs = System.currentTimeMillis();
+        // Checkpoint avança só nas contas lidas até o fim; conta que
+        // falhou mantém o ponto antigo e relê na próxima sincronização.
+        for (String externalId : data.succeededAccounts) {
+            cfg.checkpoints.put(externalId, PluggyImport.advanceCheckpoint(
+                    cfg.checkpoints.get(externalId),
+                    data.fetchedByAccount.get(externalId), syncTs, true));
+        }
+        cfg.lastSync = syncTs;
         StringBuilder status = new StringBuilder();
         status.append(counts[0]).append(counts[0] == 1 ? " lançamento novo" : " lançamentos novos");
         if (counts[1] > 0) status.append(", ").append(counts[1]).append(" atualizados");
@@ -710,6 +891,17 @@ public class OpenFinance {
         if (counts[3] > 0) {
             status.append(" (").append(a.money(counts[4]))
                     .append(" que não contam como entrada nem gasto)");
+        }
+        if (data.fetchedSince > 0) {
+            status.append(". Busquei só desde ")
+                    .append(new SimpleDateFormat("dd/MM/yyyy", PT)
+                            .format(new Date(data.fetchedSince)))
+                    .append(" (").append(data.txsFetched)
+                    .append(" lançamentos lidos, sem reprocessar o histórico)");
+        } else {
+            status.append(". Li o histórico completo desta vez (")
+                    .append(data.txsFetched)
+                    .append(" lançamentos); nas próximas, só o que mudou");
         }
         status.append(". ").append(counts[5])
                 .append(counts[5] == 1
@@ -772,9 +964,16 @@ public class OpenFinance {
             fillTx(t, incoming, profile);
             a.txs.add(t);
         }
+        int changedUpdates = 0;
         for (PluggyImport.Tx incoming : plan.toUpdate) {
             MainActivity.Tx t = byRef.get(incoming.externalId);
-            if (t != null) fillTx(t, incoming, profile);
+            if (t == null) continue;
+            String before = t.income + "|" + t.cents + "|" + t.desc + "|" + t.ts
+                    + "|" + t.cat + "|" + t.tags + "|" + t.suggestedCat;
+            fillTx(t, incoming, profile);
+            String after = t.income + "|" + t.cents + "|" + t.desc + "|" + t.ts
+                    + "|" + t.cat + "|" + t.tags + "|" + t.suggestedCat;
+            if (!before.equals(after)) changedUpdates++;
         }
         ensureCategory("Cartão de crédito");
         // Categorias que só o import cria (Jogos de azar, Taxas,
@@ -811,7 +1010,7 @@ public class OpenFinance {
                 outrosCount++;
             }
         }
-        return new int[]{plan.toCreate.size(), plan.toUpdate.size(),
+        return new int[]{plan.toCreate.size(), changedUpdates,
                 plan.skippedTombstone, internalCount,
                 (int) Math.min(Integer.MAX_VALUE, internalCents), outrosCount};
     }

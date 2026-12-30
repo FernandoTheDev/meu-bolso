@@ -337,6 +337,7 @@ public final class Categorizer {
             "pix", "pagamento", "pagamentos", "compra", "compras", "cartao",
             "credito", "debito", "transferencia", "ted", "doc", "boleto",
             "enviado", "enviada", "recebido", "recebida", "realizado",
+            "estorno", "reembolso", "devolucao", "refund",
             "realizada", "efetuado", "efetuada", "com", "via", "pelo", "pela",
             "de", "da", "do", "das", "dos", "e", "em", "no", "na", "nos",
             "nas", "para", "por", "ao", "a", "o", "as", "os", "um", "uma",

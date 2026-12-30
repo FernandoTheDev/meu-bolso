@@ -31,6 +31,138 @@ public final class PluggyImport {
     public static final String PASSPORT_URL = "https://passport.pluggy.ai";
     public static final int MAX_ITEM_IDS = 5;
     public static final int MAX_PAGES_PER_ACCOUNT = 20;
+    /** Janela de sobreposição do checkpoint: pendente que virou postado e
+        correção do banco dentro dela ainda são relidos. */
+    public static final long CHECKPOINT_OVERLAP_MS = 7L * 24 * 3600 * 1000;
+    public static final TimeZone TZ_BR = TimeZone.getTimeZone("America/Sao_Paulo");
+
+    // ---------- mês pela data do lançamento (split ano/mês, fuso BR) ----------
+
+    /** Ano*12+mês (0-11) da data local do lançamento. É isto, e só isto,
+        que decide em que mês um lançamento entra: nunca a data em que ele
+        foi sincronizado, atualizado ou ajustado. */
+    public static int monthIndex(long ts) {
+        Calendar c = Calendar.getInstance(TZ_BR);
+        c.setTimeInMillis(ts);
+        return c.get(Calendar.YEAR) * 12 + c.get(Calendar.MONTH);
+    }
+
+    public static boolean sameMonth(long ts, long nowMs) {
+        return monthIndex(ts) == monthIndex(nowMs);
+    }
+
+    /** Início do mês local que contém ts. */
+    public static long monthStart(long ts) {
+        Calendar c = Calendar.getInstance(TZ_BR);
+        c.setTimeInMillis(ts);
+        c.set(Calendar.DAY_OF_MONTH, 1);
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
+    }
+
+    /** Início do mês local seguinte ao que contém ts (fim exclusivo). */
+    public static long nextMonthStart(long ts) {
+        Calendar c = Calendar.getInstance(TZ_BR);
+        c.setTimeInMillis(monthStart(ts));
+        c.add(Calendar.MONTH, 1);
+        return c.getTimeInMillis();
+    }
+
+    /** Fim do dia local de nowMs: lançamento futuro não conta no mês. */
+    public static long endOfToday(long nowMs) {
+        Calendar c = Calendar.getInstance(TZ_BR);
+        c.setTimeInMillis(nowMs);
+        c.set(Calendar.HOUR_OF_DAY, 23);
+        c.set(Calendar.MINUTE, 59);
+        c.set(Calendar.SECOND, 59);
+        c.set(Calendar.MILLISECOND, 999);
+        return c.getTimeInMillis();
+    }
+
+    // ---------- checkpoint incremental por perfil+conta ----------
+
+    /** Último ponto de parada de uma conta: maior data de lançamento já
+        processada e instante da última sincronização bem-sucedida dela. */
+    public static class Checkpoint {
+        public long lastTxTs = 0;
+        public long lastSyncTs = 0;
+    }
+
+    /** Desde quando buscar: checkpoint menos a sobreposição. 0 = histórico. */
+    public static long fetchSince(Checkpoint cp) {
+        if (cp == null || cp.lastTxTs <= 0) return 0;
+        return Math.max(0, cp.lastTxTs - CHECKPOINT_OVERLAP_MS);
+    }
+
+    /** Lançamento entra na leitura incremental se está na janela ou é
+        pendente (pendente pode virar postado fora da janela de data). */
+    public static boolean inFetchWindow(Tx t, long sinceMs) {
+        return sinceMs <= 0 || t.ts >= sinceMs || "PENDING".equals(t.status);
+    }
+
+    /** Página inteira anterior à janela: parar de paginar. A Pluggy
+        entrega do mais novo para o mais antigo; se um dia inverter, a
+        página com qualquer lançamento na janela continua a leitura. */
+    public static boolean pageBeforeWindow(List<Tx> pageTxs, long sinceMs) {
+        if (sinceMs <= 0 || pageTxs == null || pageTxs.isEmpty()) return false;
+        for (Tx t : pageTxs) if (inFetchWindow(t, sinceMs)) return false;
+        return true;
+    }
+
+    /** Novo checkpoint só depois de sucesso; falha mantém o antigo, para
+        a próxima sincronização reler o que não foi processado. O ponto de
+        parada nunca anda para trás, inclusive na virada do mês. */
+    public static Checkpoint advanceCheckpoint(Checkpoint old, List<Tx> fetched,
+                                               long syncTs, boolean success) {
+        Checkpoint out = new Checkpoint();
+        if (old != null) {
+            out.lastTxTs = old.lastTxTs;
+            out.lastSyncTs = old.lastSyncTs;
+        }
+        if (!success) return out;
+        if (fetched != null) {
+            for (Tx t : fetched) {
+                if (t.ts > out.lastTxTs && t.ts <= syncTs) out.lastTxTs = t.ts;
+            }
+        }
+        out.lastSyncTs = syncTs;
+        return out;
+    }
+
+    public static String encodeCheckpoints(Map<String, Checkpoint> map) {
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
+        if (map != null) {
+            for (Map.Entry<String, Checkpoint> e : map.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append('"').append(jsonEscape(e.getKey())).append("\":{\"tx\":")
+                        .append(e.getValue().lastTxTs).append(",\"sync\":")
+                        .append(e.getValue().lastSyncTs).append('}');
+            }
+        }
+        return sb.append('}').toString();
+    }
+
+    public static Map<String, Checkpoint> decodeCheckpoints(String json) {
+        Map<String, Checkpoint> out = new LinkedHashMap<String, Checkpoint>();
+        Object root = parseJson(json == null || json.isEmpty() ? "{}" : json);
+        if (!(root instanceof Map)) return out;
+        for (Map.Entry<?, ?> e : ((Map<?, ?>) root).entrySet()) {
+            if (!(e.getValue() instanceof Map)) continue;
+            Map<?, ?> m = (Map<?, ?>) e.getValue();
+            Checkpoint cp = new Checkpoint();
+            cp.lastTxTs = m.get("tx") instanceof Number
+                    ? ((Number) m.get("tx")).longValue() : 0;
+            cp.lastSyncTs = m.get("sync") instanceof Number
+                    ? ((Number) m.get("sync")).longValue() : 0;
+            out.put(String.valueOf(e.getKey()), cp);
+        }
+        return out;
+    }
 
     // ---------- modelos normalizados ----------
 
@@ -294,6 +426,8 @@ public final class PluggyImport {
                     t.income = true;
                     applyClassification(t, Categorizer.classify(desc, descRaw + " " + extra,
                             pluggyCat, operationType, false, profileId, learned));
+                    t.countsFlow = false;
+                    t.cat = "Estorno";
                     t.tags = "open-finance,estorno";
                 } else if (creditLeg) {
                     // Pagamento da fatura: entra na conta do cartão para
@@ -315,13 +449,20 @@ public final class PluggyImport {
                 else if ("DEBIT".equals(type)) t.income = false;
                 else t.income = amount > 0;
                 if (isInvoicePayment(classifyText, pluggyCat)
-                        || "PAGAMENTO_FATURA".equals(operationType)) {
+                        || operationType.contains("FATURA")) {
                     // A compra já contou como gasto no cartão; pagar a
                     // fatura pelo banco não pode contar o gasto de novo.
                     t.cardPayment = true;
                     t.countsFlow = false;
                     t.cat = "Cartão de crédito";
                     t.tags = "open-finance,pagamento-fatura";
+                } else if (isLoanMovement(classifyText, operationType)) {
+                    // Empréstimo não é renda e a parcela não é gasto de
+                    // consumo: o banco não conta na análise de gastos.
+                    // Fica no extrato e no saldo, fora do fluxo do mês.
+                    t.countsFlow = false;
+                    t.cat = "Financiamento";
+                    t.tags = "open-finance,movimentacao-interna,financiamento";
                 } else if (isInvestmentAccount(account)
                         && !operationType.contains("RENDIMENTO")
                         && !normalize(classifyText).contains("rendimento")) {
@@ -338,6 +479,14 @@ public final class PluggyImport {
                     t.countsFlow = false;
                     t.cat = "Movimentação interna";
                     t.tags = "open-finance,movimentacao-interna";
+                } else if (t.income && (isRefund(classifyText, pluggyCat)
+                        || "ESTORNO".equals(operationType))) {
+                    // Estorno não é renda: devolve um gasto. Fora das
+                    // entradas; se o gasto original estiver no extrato,
+                    // o par sai do fluxo junto (markRefundPairs).
+                    t.countsFlow = false;
+                    t.cat = "Estorno";
+                    t.tags = "open-finance,estorno";
                 } else {
                     applyClassification(t, Categorizer.classify(desc, descRaw + " " + extra,
                             pluggyCat, operationType, t.income, profileId, learned));
@@ -381,7 +530,25 @@ public final class PluggyImport {
                 || n.contains("pagto fatura") || n.contains("fatura cartao")
                 || n.contains("credit card payment")
                 || n.contains("pagamento cartao de credito")
-                || n.contains("pagamento de cartao");
+                || n.contains("pagamento de cartao")
+                || n.contains("pagamento parcial") || n.contains("pagto parcial")
+                || n.contains("pagamento minimo") || n.contains("fatura parcial")
+                || n.contains("pagamento recebido fatura");
+    }
+
+    /** Empréstimo/financiamento: sinal da instituição ou descrição clara. */
+    public static boolean isLoanMovement(String text, String operationType) {
+        String op = operationType == null ? "" : operationType.toUpperCase(Locale.US);
+        if (op.contains("OPERACAO_CREDITO") || op.contains("EMPRESTIMO")
+                || op.contains("FINANCIAMENTO")) return true;
+        String n = " " + normalize(text) + " ";
+        String[] phrases = {
+                "emprestimo", "financiamento", "credito pessoal",
+                "parcela emprestimo", "parcela financiamento",
+                "amortizacao", "antecipacao de recebiveis"
+        };
+        for (String phrase : phrases) if (n.contains(phrase)) return true;
+        return false;
     }
 
     static String tagsFor(String pluggyCat) {
@@ -421,7 +588,13 @@ public final class PluggyImport {
                 "movimentacao interna", "transferencia interna",
                 "pix para si", "transferencia para si",
                 "investimento aplicado", "aplicado em cdb", "aplicacao cdb",
-                "tesouro direto", "fundo de investimento"
+                "tesouro direto", "fundo de investimento",
+                "dinheiro aplicado", "valor aplicado", "aplicacao automatica",
+                "resgate automatico", "dinheiro investido", "valor investido",
+                "investido em", "aplicado no", "resgatado do", "resgatado da",
+                "guardado na conta", "dinheiro guardado na",
+                "reserva do mercado pago", "cofrinho mercado pago",
+                "cdb mercado pago", "conta remunerada"
         };
         for (String phrase : phrases) if (n.contains(phrase)) return true;
         // Pix/transferência para o próprio nome completo (2+ partes do nome
@@ -429,6 +602,19 @@ public final class PluggyImport {
         String owner = normalize(ownerName);
         if (owner.contains(" ") && (n.contains("pix") || n.contains("transferencia")
                 || n.contains("ted")) && n.contains(" " + owner + " ")) return true;
+        // Conta própria num sentido só, valor diferente e sem par exato:
+        // transferência/Pix citando o primeiro nome do dono com sobrenome
+        // E um banco/conta de destino. Sem o banco citado não chuta:
+        // pode ser parente com o mesmo primeiro nome.
+        String first = firstToken(owner);
+        if (first.length() >= 3 && (n.contains("pix") || n.contains("transferencia")
+                || n.contains("ted"))) {
+            String key = Categorizer.extractKey(text);
+            if (keyHasOwner(key, first)
+                    && (n.contains("conta") || sameBankMention(text, text))) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -494,6 +680,37 @@ public final class PluggyImport {
                 if (diffAccount || ownerKey || bankOnly) {
                     markInternal(a);
                     markInternal(b);
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * Estorno com o gasto original no extrato: os dois saem do fluxo,
+     * porque o dinheiro voltou. Sem par, o estorno já nasce fora das
+     * entradas e o gasto continua contando, sem inventar compensação.
+     */
+    public static void markRefundPairs(List<Tx> txs) {
+        for (Tx refund : txs) {
+            if (!refund.income || refund.tags == null
+                    || !refund.tags.contains("estorno")) continue;
+            String refundKey = keyOf(refund);
+            for (Tx expense : txs) {
+                if (expense.income || !expense.countsFlow || expense.cardPayment) continue;
+                if (Categorizer.SRC_LEARNED.equals(expense.catSource)) continue;
+                if (expense.cents != refund.cents) continue;
+                if (Math.abs(expense.ts - refund.ts) > 30L * 24 * 3600 * 1000) continue;
+                String expenseKey = keyOf(expense);
+                boolean sameKey = !refundKey.isEmpty()
+                        && refundKey.equals(expenseKey);
+                boolean sameDesc = normalizedDesc(refund.desc)
+                        .equals(normalizedDesc(expense.desc));
+                if (sameKey || sameDesc) {
+                    expense.countsFlow = false;
+                    if (!expense.tags.contains("estorno-par")) {
+                        expense.tags += ",estorno-par";
+                    }
                     break;
                 }
             }
@@ -686,6 +903,7 @@ public final class PluggyImport {
                             Set<String> tombstones, String ownerName) {
         Plan plan = new Plan();
         markInternalPairs(incoming, ownerName);
+        markRefundPairs(incoming);
         // PENDING e POSTED do mesmo fato com ids diferentes: fica o POSTED.
         // O PENDING que já estava no aparelho entra em toUpdate marcado como
         // duplicado (sai do fluxo, continua no extrato); o que nunca entrou
