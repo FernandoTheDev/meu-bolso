@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3.8 (versionCode 33) — 2026-12-30
+- Rendimento de cofrinho, reserva ou caixinha volta a ficar fora
+  das entradas do mês, igual à definição do banco, por decisão do
+  Fernando: o assistente do Mercado Pago admitiu que somou os
+  R$ 0,09 do Cofrinho "Casa" nas entradas por engano, e o Bolso na
+  1.3.6 já estava consistente em R$ 2.981,75 recebidos
+  (R$ 2.981,10 de terceiros mais R$ 0,65 de rendimento do saldo),
+  R$ 2.346,15 gastos e R$ 635,60 de sobra em dezembro. A 1.3.7
+  tinha passado a contar esse rendimento como receita; a migração
+  de reparo versão 5 reprocessa o histórico ao abrir, antes de
+  qualquer soma, e devolve o rendimento do cofrinho para fora das
+  entradas, preservando marca manual e categoria aprendida de
+  Rendimentos, de forma idempotente. Rendimento do saldo continua
+  contando uma vez em Rendimentos e resgate de cofrinho continua
+  fora das receitas. A auditoria do mês mostra o lançamento
+  excluído com o motivo "Rendimento do cofrinho: fora das
+  entradas, igual ao banco", sem sugestão empurrando para contar;
+  recategorizar manualmente continua possível e a escolha vence.
+  Gastos, dívida externa, interruptores de movimentações de
+  dinheiro, swipe, checkpoint e categorização não se mexem.
+
 ## 1.3.7 (versionCode 32) — 2026-12-30
 - Resíduo de R$ 0,09 das receitas de dezembro corrigido: na 1.3.6
   os gastos fecharam exatos com o banco em R$ 2.346,15, mas o
