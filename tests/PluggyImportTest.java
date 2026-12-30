@@ -34,6 +34,8 @@ public final class PluggyImportTest {
         testCheckpoint();
         testResidualDecember();
         testEntriesDecember();
+        testRefundDevolucao();
+        testPullStates();
         System.out.println("PluggyImport: " + checks + " verificações, "
                 + failures + " falhas");
         if (failures > 0) System.exit(1);
@@ -577,6 +579,59 @@ public final class PluggyImportTest {
                 && "Financiamento".equals(page.txs.get(4).cat));
         check("estorno não vira entrada", !page.txs.get(5).countsFlow);
         check("resgate voltando fora do fluxo", !page.txs.get(6).countsFlow);
+    }
+
+    /** Print real de 30/12/2026: devolução ZAMP e gasto ZAMP no mesmo
+        dia contavam os dois; terceiro com o mesmo valor não pode casar. */
+    private static void testRefundDevolucao() {
+        long now = PluggyImport.parseDate("2026-12-30");
+        String json = "{\"results\":["
+                + txJson("z1", "2026-12-07", "Pix enviado ZAMP S.A.", -172.60, "DEBIT", "POSTED", "PIX") + ","
+                + txJson("z2", "2026-12-07", "Devolução de Pix enviado ZAMP S.A.", 172.60, "CREDIT", "POSTED", "PIX") + ","
+                + txJson("z3", "2026-12-07", "Pix enviado Vitor Silva Santos", -172.60, "DEBIT", "POSTED", "PIX")
+                + "]}";
+        PluggyImport.Page page = PluggyImport.parseTransactions(
+                json, bankAccount(), "p1", "Fernando", now);
+        PluggyImport.plan(page.txs, new HashSet<String>(),
+                new HashSet<String>(), "Fernando");
+        check("devolução é estorno, não entrada",
+                !page.txs.get(1).countsFlow
+                        && "Estorno".equals(page.txs.get(1).cat)
+                        && page.txs.get(1).tags.contains("estorno"));
+        check("gasto devolvido sai do fluxo com o par",
+                !page.txs.get(0).countsFlow
+                        && page.txs.get(0).tags.contains("estorno-par"));
+        check("terceiro de mesmo valor continua contando",
+                page.txs.get(2).countsFlow);
+        long flowIn = 0, flowOut = 0;
+        for (PluggyImport.Tx t : page.txs) {
+            if (!t.countsFlow) continue;
+            if (t.income) flowIn += t.cents; else flowOut += t.cents;
+        }
+        checkEq("par de devolução fora dos dois lados (entrada)", 0L, flowIn);
+        checkEq("par de devolução fora dos dois lados (saída)", 17260L, flowOut);
+    }
+
+    /** Estados curtos do swipe para sincronizar na home. */
+    private static void testPullStates() {
+        checkEq("puxando pouco", "Puxe para sincronizar",
+                PluggyImport.pullLabel(30f, 80f, false, true));
+        checkEq("passou do limiar", "Solte para sincronizar",
+                PluggyImport.pullLabel(90f, 80f, false, true));
+        checkEq("sincronizando", "Sincronizando...",
+                PluggyImport.pullLabel(90f, 80f, true, true));
+        checkEq("sem configurar não finge", "Configure o Open Finance no Perfil",
+                PluggyImport.pullLabel(90f, 80f, false, false));
+        checkEq("atualizou com novidade", "Atualizado agora",
+                PluggyImport.syncDoneLabel(2, 0, true, true));
+        checkEq("atualizou com correção", "Atualizado agora",
+                PluggyImport.syncDoneLabel(0, 3, true, true));
+        checkEq("nada mudou", "Já estava atualizado",
+                PluggyImport.syncDoneLabel(0, 0, true, true));
+        checkEq("falhou sem mudar nada", "Não deu para sincronizar",
+                PluggyImport.syncDoneLabel(0, 0, false, true));
+        checkEq("fim sem configurar", "Configure o Open Finance no Perfil",
+                PluggyImport.syncDoneLabel(0, 0, true, false));
     }
 
     private static void check(String name, boolean ok) {
