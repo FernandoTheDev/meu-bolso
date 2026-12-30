@@ -936,11 +936,59 @@ public class MainActivity extends Activity {
      */
     void migrateExistingCategories() {
         boolean changed = false;
+        // Varredura reversível: marca automática errada de versão
+        // anterior não fica para sempre. Limpa o par de devolução e
+        // recalcula um para um abaixo; e movimentação interna
+        // automática cuja contraparte é outra pessoa/empresa, sem
+        // perna oposta da mesma chave e sem sinal de reserva ou conta
+        // própria, volta ao fluxo. Foi assim que o Pix para o Vitor
+        // (R$ 172,60, mesmo valor da devolução ZAMP) sumiu dos gastos
+        // na 1.3.2. Manual e aprendido nunca são tocados.
+        for (Tx t : txs) {
+            if (!"openfinance".equals(t.kind) || t.tags == null) continue;
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
+            if (t.tags.contains("estorno-par")) {
+                t.tags = t.tags.replace(",estorno-par", "")
+                        .replace("estorno-par,", "").replace("estorno-par", "");
+                changed = true;
+            }
+            if (!t.tags.contains("movimentacao-interna")) continue;
+            String key = t.catKey == null || t.catKey.isEmpty()
+                    ? Categorizer.extractKey(t.desc) : t.catKey;
+            if (key.isEmpty()) continue;
+            Profile owner = profileById(t.profileId);
+            String ownerName = owner == null ? "" : owner.name;
+            String first = Categorizer.extractKey(ownerName).split(" ")[0];
+            boolean hasOwner = false;
+            for (String tok : key.split(" ")) {
+                if (tok.equals(first) && key.split(" ").length >= 2) hasOwner = true;
+            }
+            if (hasOwner) continue;
+            if (PluggyImport.isInternalMovement(t.desc, "", ownerName)) continue;
+            boolean oppositeLeg = false;
+            for (Tx other : txs) {
+                if (other == t || other.income == t.income) continue;
+                if (!t.profileId.equals(other.profileId)) continue;
+                String otherKey = other.catKey == null || other.catKey.isEmpty()
+                        ? Categorizer.extractKey(other.desc) : other.catKey;
+                if (key.equals(otherKey)) { oppositeLeg = true; break; }
+            }
+            if (oppositeLeg) continue;
+            t.tags = t.tags.replace(",movimentacao-interna", "")
+                    .replace("movimentacao-interna,", "")
+                    .replace("movimentacao-interna", "");
+            if ("Movimentação interna".equals(t.cat)) t.cat = "Outros";
+            changed = true;
+        }
         // Par devolução x gasto já gravado: "Devolução de Pix enviado
         // ZAMP S.A." devolve o "Pix enviado ZAMP S.A." do mesmo dia.
         // Com checkpoint, lançamento antigo não volta do banco, então a
         // varredura local marca os dois lados fora do fluxo. Contraparte
-        // manda: terceiro com o mesmo valor no mesmo dia não casa.
+        // manda: terceiro com o mesmo valor no mesmo dia não casa. Um
+        // para um: cada devolução cancela exatamente um gasto, o de
+        // data mais próxima, e gasto já casado não casa de novo.
+        java.util.Set<Tx> refundUsed = new java.util.HashSet<Tx>();
         for (Tx refund : txs) {
             if (!"openfinance".equals(refund.kind) || !refund.income) continue;
             if (Categorizer.SRC_MANUAL.equals(refund.catSource)
@@ -960,22 +1008,29 @@ public class MainActivity extends Activity {
                         ? "open-finance" : refund.tags) + ",estorno";
                 changed = true;
             }
+            Tx best = null;
+            long bestGap = Long.MAX_VALUE;
             for (Tx expense : txs) {
                 if (!"openfinance".equals(expense.kind) || expense.income) continue;
+                if (refundUsed.contains(expense)) continue;
                 if (!refund.profileId.equals(expense.profileId)) continue;
                 if (Categorizer.SRC_MANUAL.equals(expense.catSource)
                         || Categorizer.SRC_LEARNED.equals(expense.catSource)) continue;
                 if (expense.cents != refund.cents) continue;
-                if (Math.abs(expense.ts - refund.ts) > 30L * 24 * 3600 * 1000) continue;
+                long gap = Math.abs(expense.ts - refund.ts);
+                if (gap > 30L * 24 * 3600 * 1000) continue;
                 if (!countable(expense)) continue;
                 String expenseKey = expense.catKey == null
                         || expense.catKey.isEmpty()
                         ? Categorizer.extractKey(expense.desc) : expense.catKey;
                 if (!refundKey.equals(expenseKey)) continue;
-                expense.tags = (expense.tags == null || expense.tags.isEmpty()
-                        ? "open-finance" : expense.tags) + ",estorno-par";
+                if (gap < bestGap) { best = expense; bestGap = gap; }
+            }
+            if (best != null) {
+                refundUsed.add(best);
+                best.tags = (best.tags == null || best.tags.isEmpty()
+                        ? "open-finance" : best.tags) + ",estorno-par";
                 changed = true;
-                break;
             }
         }
         // Par ida/volta já gravado: contraparte com o primeiro nome do

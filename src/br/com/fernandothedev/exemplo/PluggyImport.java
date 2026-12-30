@@ -703,8 +703,14 @@ public final class PluggyImport {
                 boolean sameKey = !keyA.isEmpty() && keyA.equals(keyB);
                 boolean ownerKey = sameKey && keyHasOwner(keyA, firstName);
                 boolean bankOnly = keyA.isEmpty() && keyB.isEmpty()
-                        && sameBankMention(a.desc, b.desc);
-                if (diffAccount || ownerKey || bankOnly) {
+                        && (sameBankMention(a.desc, b.desc) || diffAccount);
+                // Conta diferente sozinha NÃO basta: devolução entrando
+                // numa conta casaria com Pix para outra pessoa saindo de
+                // outra, mesmo valor e contraparte diferente (o Pix do
+                // Vitor de R$ 172,60 sumiu assim na 1.3.2). Contraparte
+                // manda: mesma chave entre contas, chave do dono ou os
+                // dois lados só citando o próprio banco.
+                if (ownerKey || bankOnly || (sameKey && diffAccount)) {
                     markInternal(a);
                     markInternal(b);
                     break;
@@ -719,27 +725,97 @@ public final class PluggyImport {
      * entradas e o gasto continua contando, sem inventar compensação.
      */
     public static void markRefundPairs(List<Tx> txs) {
+        // Um para um: cada devolução cancela exatamente um gasto, o de
+        // mesma contraparte, mesmo valor e data mais próxima. Gasto já
+        // casado não casa de novo, e valor sozinho nunca casa com
+        // terceiro de outra contraparte.
+        Set<Tx> used = new HashSet<Tx>();
         for (Tx refund : txs) {
             if (!refund.income || refund.tags == null
                     || !refund.tags.contains("estorno")) continue;
             String refundKey = keyOf(refund);
+            Tx best = null;
+            long bestGap = Long.MAX_VALUE;
             for (Tx expense : txs) {
                 if (expense.income || !expense.countsFlow || expense.cardPayment) continue;
-                if (Categorizer.SRC_LEARNED.equals(expense.catSource)) continue;
+                if (used.contains(expense)) continue;
+                if (Categorizer.SRC_LEARNED.equals(expense.catSource)
+                        || Categorizer.SRC_MANUAL.equals(expense.catSource)) continue;
                 if (expense.cents != refund.cents) continue;
-                if (Math.abs(expense.ts - refund.ts) > 30L * 24 * 3600 * 1000) continue;
+                long gap = Math.abs(expense.ts - refund.ts);
+                if (gap > 30L * 24 * 3600 * 1000) continue;
                 String expenseKey = keyOf(expense);
                 boolean sameKey = !refundKey.isEmpty()
                         && refundKey.equals(expenseKey);
                 boolean sameDesc = normalizedDesc(refund.desc)
                         .equals(normalizedDesc(expense.desc));
-                if (sameKey || sameDesc) {
-                    expense.countsFlow = false;
-                    if (!expense.tags.contains("estorno-par")) {
-                        expense.tags += ",estorno-par";
-                    }
-                    break;
+                if ((sameKey || sameDesc) && gap < bestGap) {
+                    best = expense;
+                    bestGap = gap;
                 }
+            }
+            if (best != null) {
+                used.add(best);
+                best.countsFlow = false;
+                if (!best.tags.contains("estorno-par")) {
+                    best.tags += ",estorno-par";
+                }
+            }
+        }
+    }
+
+    /**
+     * Recalcula os pares de devolução do zero: limpa a marca automática
+     * antiga e casa de novo um para um. Gasto marcado errado por versão
+     * anterior volta a contar sem precisar sincronizar. Manual e
+     * aprendido nunca são tocados.
+     */
+    public static void recomputeRefundPairs(List<Tx> txs) {
+        for (Tx t : txs) {
+            if (t.income || t.tags == null || !t.tags.contains("estorno-par")) continue;
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
+            t.tags = t.tags.replace(",estorno-par", "").replace("estorno-par,", "")
+                    .replace("estorno-par", "");
+            if (!t.tags.contains("movimentacao-interna")
+                    && !t.tags.contains("pagamento-fatura")
+                    && !t.tags.contains("duplicado-pendente")) {
+                t.countsFlow = true;
+            }
+        }
+        markRefundPairs(txs);
+    }
+
+    /**
+     * Desfaz movimentação interna automática marcada errada: contraparte
+     * que é outra pessoa ou empresa, sem perna oposta da mesma chave e
+     * sem sinal de reserva/aplicação/conta própria, volta ao fluxo.
+     * É o conserto do Pix para terceiro cancelado por par de mesmo
+     * valor em conta diferente. Manual e aprendido ficam intocados.
+     */
+    public static void repairWrongInternal(List<Tx> txs, String ownerName) {
+        String firstName = firstToken(normalize(ownerName));
+        for (Tx t : txs) {
+            if (t.tags == null || !t.tags.contains("movimentacao-interna")) continue;
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
+            String key = keyOf(t);
+            if (key.isEmpty() || keyHasOwner(key, firstName)) continue;
+            if (isInternalMovement(t.desc, t.operationType, ownerName)) continue;
+            boolean oppositeLeg = false;
+            for (Tx other : txs) {
+                if (other == t || other.income == t.income) continue;
+                if (key.equals(keyOf(other))) { oppositeLeg = true; break; }
+            }
+            if (oppositeLeg) continue;
+            t.tags = t.tags.replace(",movimentacao-interna", "")
+                    .replace("movimentacao-interna,", "")
+                    .replace("movimentacao-interna", "");
+            if ("Movimentação interna".equals(t.cat)) t.cat = "Outros";
+            if (!t.tags.contains("pagamento-fatura")
+                    && !t.tags.contains("duplicado-pendente")
+                    && !t.tags.contains("estorno")) {
+                t.countsFlow = true;
             }
         }
     }
