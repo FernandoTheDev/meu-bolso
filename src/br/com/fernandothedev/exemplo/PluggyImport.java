@@ -521,7 +521,34 @@ public final class PluggyImport {
 
     static boolean isRefund(String desc, String cat) {
         String n = normalize(desc + " " + cat);
-        return n.contains("estorno") || n.contains("refund") || n.contains("reembolso");
+        // "Devolução de Pix enviado ZAMP S.A." é estorno com outro nome:
+        // sem "devolucao" aqui, a devolução contava como entrada e o
+        // gasto original continuava contando, inflando os dois lados.
+        return n.contains("estorno") || n.contains("refund")
+                || n.contains("reembolso") || n.contains("devolucao")
+                || n.contains("chargeback");
+    }
+
+    // ---------- estados do swipe para sincronizar (lógica pura) ----------
+
+    /** Texto curto do indicador enquanto a pessoa puxa a home. */
+    public static String pullLabel(float pullPx, float thresholdPx,
+                                   boolean syncing, boolean configured) {
+        if (syncing) return "Sincronizando...";
+        if (!configured) return "Configure o Open Finance no Perfil";
+        return pullPx >= thresholdPx
+                ? "Solte para sincronizar" : "Puxe para sincronizar";
+    }
+
+    /** Texto curto ao terminar: atualizado, já estava, ou falhou. */
+    public static String syncDoneLabel(int newCount, int updatedCount,
+                                       boolean ok, boolean configured) {
+        if (!configured) return "Configure o Open Finance no Perfil";
+        if (!ok && newCount == 0 && updatedCount == 0) {
+            return "Não deu para sincronizar";
+        }
+        if (newCount == 0 && updatedCount == 0) return "Já estava atualizado";
+        return "Atualizado agora";
     }
 
     static boolean isInvoicePayment(String desc, String cat) {
