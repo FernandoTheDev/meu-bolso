@@ -685,7 +685,7 @@ public class BolsoFeatures {
         return t;
     }
 
-    /** Linha compacta: ícone + título/sub (truncam) + valor à direita (nunca corta). */
+    /** Linha compacta: ícone + título/sub (quebram em 2 linhas) + valor à direita. */
     LinearLayout compactRow(int iconRes, int iconBg, int iconTint,
                             String title, String sub, String right, int rightColor) {
         LinearLayout r = a.row();
@@ -695,17 +695,17 @@ public class BolsoFeatures {
         r.addView(a.iconBadge(iconRes, iconBg, iconTint, 44, 21));
         LinearLayout mid = a.col();
         mid.setPadding(a.dp(13), 0, a.dp(10), 0);
-        mid.addView(singleLine(a.tvW(title, 15.5f, INK, 600)));
+        mid.addView(a.wrapLabel(a.tvW(title, 15.5f, INK, 600)));
         if (sub != null) {
             a.addSpace(mid, 2);
-            mid.addView(a.fitMoney(a.tvW(sub, 12.5f, MUTED, 500), 12.5f));
+            mid.addView(a.wrapLabel(a.tvW(sub, 12.5f, MUTED, 500)));
         }
         r.addView(mid, a.weightLp());
         if (right != null) {
             // v16: largura explícita à direita (padrão defensivo da linha de custo fixo)
             TextView val = a.fitMoney(a.num(a.tvW(right, 15.5f, rightColor, 700)), 15.5f);
             val.setGravity(Gravity.END);
-            r.addView(val, a.lp(a.dp(154), ViewGroup.LayoutParams.WRAP_CONTENT));
+            r.addView(val, a.lp(a.dp(118), ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         return r;
     }

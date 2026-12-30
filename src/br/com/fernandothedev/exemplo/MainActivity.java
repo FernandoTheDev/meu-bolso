@@ -1012,9 +1012,20 @@ public class MainActivity extends Activity {
     }
 
     boolean countable(Tx t) {
-        // Pagamento de fatura (Open Finance) só abate a fatura: a compra
-        // já contou como gasto, então ele não é renda nem gasto de novo.
-        if (t.tags != null && t.tags.contains("pagamento-fatura")) return false;
+        // Fora do fluxo do mês, mas dentro do extrato e do saldo:
+        // pagamento de fatura (a compra já contou), movimentação interna
+        // do Open Finance (aplicação/resgate/caixinha/transferência entre
+        // contas próprias) e duplicado PENDING já substituído pelo POSTED.
+        if (t.tags != null && (t.tags.contains("pagamento-fatura")
+                || t.tags.contains("movimentacao-interna")
+                || t.tags.contains("duplicado-pendente"))) return false;
+        // Agendado/parcela com data futura ainda não mexeu no mês; quando
+        // a data chega, passa a contar sozinho, sem precisar sincronizar.
+        Calendar endOfToday = Calendar.getInstance();
+        endOfToday.set(Calendar.HOUR_OF_DAY, 23);
+        endOfToday.set(Calendar.MINUTE, 59);
+        endOfToday.set(Calendar.SECOND, 59);
+        if (t.ts > endOfToday.getTimeInMillis()) return false;
         return !"Ajuste".equals(t.cat) && !"box".equals(t.kind);
     }
 
@@ -1502,6 +1513,14 @@ public class MainActivity extends Activity {
     TextView oneLine(TextView t) {
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    /** Texto que cabe inteiro: quebra em até 2 linhas, nunca reticências. */
+    TextView wrapLabel(TextView t) {
+        t.setSingleLine(false);
+        t.setMaxLines(2);
+        t.setEllipsize(null);
         return t;
     }
 
@@ -2351,12 +2370,12 @@ public class MainActivity extends Activity {
         r.addView(iconBadge(iconFor(t.cat), MINT_SOFT, PRIMARY, 44, 21));
         LinearLayout mid = col();
         mid.setPadding(dp(13), 0, dp(10), 0);
-        TextView d = oneLine(tvW(t.desc, 15.5f, INK, 600));
+        TextView d = wrapLabel(tvW(t.desc, 15.5f, INK, 600));
         mid.addView(d);
         addSpace(mid, 3);
         LinearLayout subRow = row();
         subRow.addView(avatarForTx(t, 17));
-        TextView sub = oneLine(tvW(authorName(t) + " • " + t.cat + " • " + shortDate(t.ts), 12.5f, MUTED, 500));
+        TextView sub = wrapLabel(tvW(authorName(t) + " • " + t.cat + " • " + shortDate(t.ts), 12.5f, MUTED, 500));
         sub.setPadding(dp(6), 0, 0, 0);
         subRow.addView(sub, weightLp());
         mid.addView(subRow);
@@ -2364,7 +2383,7 @@ public class MainActivity extends Activity {
         TextView val = fitMoney(num(tvW(signedMoney(t.cents, t.income), 15.5f,
                 signedColor(t.cents, t.income), 700)), 15.5f);
         val.setGravity(Gravity.END);
-        r.addView(val, lp(dp(136), ViewGroup.LayoutParams.WRAP_CONTENT));
+        r.addView(val, lp(dp(118), ViewGroup.LayoutParams.WRAP_CONTENT));
         if (clickable) {
             pressEffect(r);
             r.setOnClickListener(new View.OnClickListener() {
@@ -3918,9 +3937,8 @@ public class MainActivity extends Activity {
                 tab.setGravity(Gravity.CENTER);
                 tab.setMinimumHeight(dp(44));
                 tab.setPadding(0, dp(6), 0, dp(2));
-                TextView lab = tvW(pr[1], 14, sel ? PRIMARY : MUTED, sel ? 700 : 500);
+                TextView lab = fitMoney(tvW(pr[1], 14, sel ? PRIMARY : MUTED, sel ? 700 : 500), 14);
                 lab.setGravity(Gravity.CENTER);
-                lab.setSingleLine(true);
                 tab.addView(lab);
                 addSpace(tab, 7);
                 View mark = new View(this);
@@ -3938,7 +3956,10 @@ public class MainActivity extends Activity {
                         fillStats(false);
                     }
                 });
-                tabs.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                // Peso proporcional ao rótulo: "Mês passado" ganha mais
+                // largura que "3 meses" e nenhum corta no meio.
+                tabs.addView(tab, new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, pr[1].length()));
             }
             statsDynamic.addView(tabs);
             addSpace(statsDynamic, 26);
@@ -8380,6 +8401,8 @@ public class MainActivity extends Activity {
         // perguntas rápidas: chips pequenos em uma linha rolável lateral
         HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
         chipsScroll.setHorizontalScrollBarEnabled(false);
+        chipsScroll.setHorizontalFadingEdgeEnabled(true);
+        chipsScroll.setFadingEdgeLength(dp(28));
         chipsScroll.setClipToPadding(false);
         chipsScroll.setPadding(0, 0, 0, 0);
         LinearLayout chipsRow = row();
