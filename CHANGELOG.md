@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.3.1 (versionCode 26) — 2026-12-30
+- Mês pela data do lançamento, provado em teste: home, Estatísticas,
+  assistente e orçamento somam pelo ano/mês local (America/Sao_Paulo)
+  da data de cada lançamento, nunca pela data de sincronização.
+  Lançamento de novembro sincronizado em dezembro não entra em
+  dezembro, e a virada 30/11 23:30 para 01/12 00:30 cai no mês certo.
+- Sincronização incremental com checkpoint por perfil e conta: guarda
+  o último ponto de parada e continua a partir dele, com sobreposição
+  de 7 dias para pendente que virou postado e correção do banco, em
+  vez de reprocessar o histórico inteiro a cada sincronização. Falha
+  no meio não avança o checkpoint, e a virada do mês não perde
+  lançamento. O resumo diz desde quando buscou e quantos leu.
+- Resíduo da análise do banco fora do fluxo: pagamento parcial ou
+  mínimo de fatura, empréstimo e financiamento (não são renda nem
+  gasto de consumo) e estorno, que devolve um gasto em vez de virar
+  entrada; com o gasto original no extrato, o par sai do fluxo junto.
+  Pix para conta própria citando o banco de destino também é
+  movimentação interna mesmo num sentido só.
+- Conferência do mês na tela Open Finance: gastos do fluxo, total em
+  Outros e os maiores lançamentos em Outros do mês, tocáveis para
+  recategorizar ou marcar como movimentação interna. Se o total não
+  fecha com o banco, dá para ver o lançamento exato da diferença.
+- Client ID e itemIds mascarados por padrão, com mostrar e editar só
+  quando a pessoa pede. Client Secret continua nunca exibido.
+- Nome da conta na home numa linha só, com o final da conta no
+  subtítulo: "Mercado Pago" e "Conta bancária ••8777", sem quebrar.
+
 ## 1.3.0 (versionCode 25) — 2026-12-30
 - Categorização inteligente e adaptativa, totalmente offline e leve,
   sem aumentar o modelo de IA: dicionário local de estabelecimentos
