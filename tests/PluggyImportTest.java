@@ -1033,11 +1033,11 @@ public final class PluggyImportTest {
 
 
     /**
-     * Divergência real de dezembro: banco R$ 2.981,10 de terceiros +
-     * R$ 0,74 de rendimentos = R$ 2.981,84; Bolso R$ 2.991,11, com
-     * R$ 9,36 de resgates de cofrinho. 9,36 - 9,27 = 0,09: resgate
-     * contado como receita e rendimento do cofrinho excluído ao
-     * mesmo tempo. Resgate sai, rendimento conta uma vez.
+     * Dezembro batendo exato com o banco: R$ 2.981,10 de terceiros
+     * + R$ 0,65 de rendimento do saldo = R$ 2.981,75 de entradas.
+     * Os R$ 0,09 de rendimento do Cofrinho "Casa" ficam fora das
+     * entradas, igual ao banco (o assistente do Mercado Pago somou
+     * os 0,09 por engano), e os R$ 9,36 de resgates também fora.
      */
     private static void testRevenueAuditAndSettings() {
         long now = PluggyImport.parseDate("2026-12-30");
@@ -1061,13 +1061,18 @@ public final class PluggyImportTest {
                     t.ts, now, off)) continue;
             if (t.income) flowIn += t.cents; else flowOut += t.cents;
         }
-        checkEq("receitas dezembro fecham com terceiros+rendimento",
-                298184L, flowIn);
+        checkEq("receitas dezembro batem exato com o banco",
+                298175L, flowIn);
         checkEq("aplicação, saque e conta própria fora dos gastos",
                 0L, flowOut);
-        check("rendimento do cofrinho conta uma vez",
-                page.txs.get(1).countsFlow
-                        && "Rendimentos".equals(page.txs.get(1).cat));
+        check("rendimento do cofrinho fora das entradas, igual ao banco",
+                !page.txs.get(1).countsFlow
+                        && page.txs.get(1).tags.contains(
+                                "rendimento-cofrinho")
+                        && page.txs.get(1).suggestedCat.isEmpty());
+        check("rendimento do saldo conta uma vez em Rendimentos",
+                page.txs.get(2).countsFlow
+                        && "Rendimentos".equals(page.txs.get(2).cat));
         check("resgate genérico fora das receitas",
                 !page.txs.get(3).countsFlow
                         && page.txs.get(3).tags.contains("resgate-cofrinho"));
@@ -1079,10 +1084,15 @@ public final class PluggyImportTest {
                 PluggyImport.auditReason(true, page.txs.get(3).cat, "",
                         page.txs.get(3).tags, page.txs.get(3).ts, now,
                         off, page.txs.get(3).catSource));
-        checkEq("motivo rendimento na auditoria", "Rendimento",
+        checkEq("motivo rendimento do cofrinho na auditoria",
+                "Rendimento do cofrinho: fora das entradas, igual ao banco",
                 PluggyImport.auditReason(true, page.txs.get(1).cat, "",
                         page.txs.get(1).tags, page.txs.get(1).ts, now,
                         off, page.txs.get(1).catSource));
+        checkEq("motivo rendimento do saldo na auditoria", "Rendimento",
+                PluggyImport.auditReason(true, page.txs.get(2).cat, "",
+                        page.txs.get(2).tags, page.txs.get(2).ts, now,
+                        off, page.txs.get(2).catSource));
 
         // Interruptores: ligados incluem, com motivo de configuração.
         PluggyImport.FlowSettings on = new PluggyImport.FlowSettings();
@@ -1113,8 +1123,9 @@ public final class PluggyImportTest {
                 !PluggyImport.countsInFlow(true, page.txs.get(3).cat, "",
                         page.txs.get(3).tags, page.txs.get(3).ts, now, on));
 
-        // Migração: resgate antigo gravado como receita sai, rendimento
-        // do cofrinho gravado como interno volta, manual fica.
+        // Migração: resgate antigo gravado como receita sai,
+        // rendimento do cofrinho contado pela 1.3.7 volta para fora
+        // das entradas, manual fica.
         List<PluggyImport.Tx> old = new ArrayList<PluggyImport.Tx>();
         PluggyImport.Tx oldRescue = manualTx(
                 "Dinheiro retirado do Cofrinho", true, 936,
@@ -1123,9 +1134,9 @@ public final class PluggyImportTest {
         oldRescue.profileId = "p1";
         PluggyImport.Tx oldYield = manualTx("Rendimento do Cofrinho",
                 true, 9, "2026-12-06", "acc-a",
-                "open-finance,movimentacao-interna");
-        oldYield.cat = "Movimentação interna";
-        oldYield.countsFlow = false;
+                "open-finance,rendimento");
+        oldYield.cat = "Rendimentos";
+        oldYield.countsFlow = true;
         oldYield.profileId = "p1";
         PluggyImport.Tx manual = manualTx("Resgate do Cofrinho", true,
                 500, "2026-12-09", "acc-a", "open-finance");
@@ -1145,9 +1156,9 @@ public final class PluggyImportTest {
         check("resgate antigo sai das receitas na migração",
                 !oldRescue.countsFlow
                         && oldRescue.tags.contains("resgate-cofrinho"));
-        check("rendimento antigo volta a contar uma vez",
-                oldYield.countsFlow
-                        && "Rendimentos".equals(oldYield.cat));
+        check("rendimento do cofrinho da 1.3.7 volta para fora",
+                !oldYield.countsFlow
+                        && oldYield.tags.contains("rendimento-cofrinho"));
         check("manual preservado na migração",
                 manual.countsFlow && "Outros".equals(manual.cat));
         check("saque antigo identificado e fora dos gastos",
@@ -1158,14 +1169,14 @@ public final class PluggyImportTest {
     }
 
     /**
-     * Resíduo real da 1.3.6: gastos fecharam exatos em R$ 2.346,15,
-     * mas o recebido ficou R$ 2.981,75 contra R$ 2.981,84 do banco.
-     * Faltam os R$ 0,09 do rendimento do cofrinho, gravado como
-     * movimentação interna e protegido por aprendizado genérico de
-     * contraparte ("cofrinho" aprendido do resgate). Rendimento com
-     * sinal explícito vence o aprendizado genérico; manual fica;
-     * crédito genérico pequeno de cofrinho vira sugestão fora das
-     * receitas até confirmar, sem contar sozinho.
+     * Decisão do Fernando: bater exato com as entradas do banco.
+     * O assistente do Mercado Pago admitiu que somou os R$ 0,09 do
+     * Cofrinho "Casa" nas entradas por engano; o Bolso na 1.3.6 já
+     * estava consistente em R$ 2.981,75 recebidos, R$ 2.346,15
+     * gastos e R$ 635,60 de sobra. A 1.3.7 contou o rendimento do
+     * cofrinho como receita; a migração devolve para fora, manual
+     * e aprendido de Rendimentos vencem, e crédito genérico de
+     * cofrinho fica fora sem sugestão para contar.
      */
     private static void testYieldResidualDecember() {
         long now = PluggyImport.parseDate("2026-12-30");
@@ -1180,11 +1191,11 @@ public final class PluggyImportTest {
         yield65.profileId = "p1";
         PluggyImport.Tx yield9 = manualTx("Rendimento do Cofrinho",
                 true, 9, "2026-12-06", "acc-a",
-                "open-finance,movimentacao-interna");
-        yield9.cat = "Movimentação interna";
-        yield9.catSource = Categorizer.SRC_LEARNED;
+                "open-finance,rendimento");
+        yield9.cat = "Rendimentos";
+        yield9.catSource = Categorizer.SRC_AUTO;
         yield9.catKey = "cofrinho";
-        yield9.countsFlow = false;
+        yield9.countsFlow = true;
         yield9.profileId = "p1";
         PluggyImport.Tx rescue1 = manualTx(
                 "Dinheiro retirado do Cofrinho", true, 500,
@@ -1213,14 +1224,16 @@ public final class PluggyImportTest {
                     t.ts, now, off)) continue;
             if (t.income) flowIn += t.cents; else flowOut += t.cents;
         }
-        checkEq("recebido fecha em 2.981,84 com os 0,09 de volta",
-                298184L, flowIn);
+        checkEq("recebido bate exato com o banco em 2.981,75",
+                298175L, flowIn);
         checkEq("gasto intacto em 2.346,15", 234615L, flowOut);
-        checkEq("sobrou 635,69", 63569L, flowIn - flowOut);
-        check("rendimento de 0,09 conta em Rendimentos",
-                yield9.countsFlow && "Rendimentos".equals(yield9.cat)
-                        && yield9.tags.contains("rendimento"));
-        checkEq("auditoria do 0,09 mostra Rendimento", "Rendimento",
+        checkEq("sobrou 635,60", 63560L, flowIn - flowOut);
+        check("rendimento de 0,09 fora das entradas",
+                !yield9.countsFlow
+                        && yield9.tags.contains("rendimento-cofrinho")
+                        && yield9.suggestedCat.isEmpty());
+        checkEq("auditoria do 0,09 mostra fora igual ao banco",
+                "Rendimento do cofrinho: fora das entradas, igual ao banco",
                 PluggyImport.auditReason(true, yield9.cat, "",
                         yield9.tags, yield9.ts, now, off, yield9.catSource));
         check("resgates de 9,36 continuam fora",
@@ -1242,12 +1255,23 @@ public final class PluggyImportTest {
             check("variante de rendimento: " + d,
                     PluggyImport.isYield(d, ""));
         }
+        check("rendimento do cofrinho é de cofrinho",
+                PluggyImport.isSavingsYield("Rendimento do Cofrinho", "")
+                        && PluggyImport.isSavingsYield("Cofrinho rendeu", "")
+                        && PluggyImport.isSavingsYield(
+                                "Rendimento da Reserva", ""));
+        check("rendimento do saldo não é de cofrinho",
+                !PluggyImport.isSavingsYield("Rendimentos", "")
+                        && !PluggyImport.isSavingsYield(
+                                "Seu dinheiro rendeu", "")
+                        && !PluggyImport.isSavingsYield(
+                                "Juros sobre saldo", ""));
         check("operationType INTEREST é rendimento",
                 PluggyImport.isYield("Mercado Pago", "INTEREST"));
         check("operationType YIELD é rendimento",
                 PluggyImport.isYield("Mercado Pago", "YIELD"));
 
-        // Crédito genérico pequeno de cofrinho: fora, com sugestão.
+        // Crédito genérico pequeno de cofrinho: fora, sem sugestão.
         List<PluggyImport.Tx> amb = new ArrayList<PluggyImport.Tx>();
         PluggyImport.Tx generic = manualTx("Cofrinho", true, 9,
                 "2026-12-06", "acc-a",
@@ -1260,30 +1284,41 @@ public final class PluggyImportTest {
         genericBig.profileId = "p1";
         PluggyImport.Tx manualYield = manualTx(
                 "Rendimento do Cofrinho", true, 9, "2026-12-06",
-                "acc-a", "open-finance,movimentacao-interna");
-        manualYield.cat = "Movimentação interna";
+                "acc-a", "open-finance,rendimento");
+        manualYield.cat = "Rendimentos";
         manualYield.catSource = Categorizer.SRC_MANUAL;
-        manualYield.countsFlow = false;
+        manualYield.countsFlow = true;
         manualYield.profileId = "p1";
+        PluggyImport.Tx learnedYield = manualTx(
+                "Rendimento da Reserva", true, 9, "2026-12-06",
+                "acc-a", "open-finance,rendimento");
+        learnedYield.cat = "Rendimentos";
+        learnedYield.catSource = Categorizer.SRC_LEARNED;
+        learnedYield.countsFlow = true;
+        learnedYield.profileId = "p1";
         amb.add(generic); amb.add(genericBig); amb.add(manualYield);
+        amb.add(learnedYield);
         PluggyImport.migrateStoredFlow(amb, owners,
                 new HashSet<String>(), null, null);
-        check("cofrinho genérico de 0,09 fora com sugestão",
+        check("cofrinho genérico de 0,09 fora sem sugestão",
                 !generic.countsFlow
-                        && "Rendimentos".equals(generic.suggestedCat)
-                        && generic.tags.contains("confirmar-rendimento"));
-        check("auditoria do ambíguo pede confirmação",
+                        && generic.suggestedCat.isEmpty()
+                        && !generic.tags.contains("confirmar-rendimento"));
+        check("auditoria do ambíguo mostra fora igual ao banco",
                 PluggyImport.auditReason(true, generic.cat, "",
                         generic.tags, generic.ts, now, off,
-                        generic.catSource).contains("confirmar"));
+                        generic.catSource).contains("igual ao banco"));
         check("cofrinho genérico grande sem sugestão, interno",
                 !genericBig.countsFlow
                         && genericBig.suggestedCat.isEmpty()
                         && genericBig.tags.contains(
                                 "movimentacao-interna"));
-        check("rendimento manual preservado fora",
-                !manualYield.countsFlow
-                        && "Movimentação interna".equals(manualYield.cat));
+        check("rendimento manual preservado contando",
+                manualYield.countsFlow
+                        && "Rendimentos".equals(manualYield.cat));
+        check("rendimento aprendido preservado contando",
+                learnedYield.countsFlow
+                        && "Rendimentos".equals(learnedYield.cat));
         int ambAgain = PluggyImport.migrateStoredFlow(amb, owners,
                 new HashSet<String>(), null, null);
         checkEq("migração do ambíguo idempotente", 0, ambAgain);
