@@ -254,7 +254,7 @@ public final class PluggyImportTest {
                 + txJson("d2", "2026-12-05", "Aposta Pixbet", -609.00, "DEBIT", "POSTED", "PIX") + ","
                 + txJson("d3", "2026-12-07", "Tarifa pacote de servicos", -207.00, "DEBIT", "POSTED", "PACOTE_TARIFA_SERVICOS") + ","
                 + txJson("d4", "2026-12-09", "Supermercado Exemplo", -300.00, "DEBIT", "POSTED", "CARTAO") + ","
-                + txJson("d5", "2026-12-11", "Farmacia Exemplo", -157.15, "DEBIT", "POSTED", "CARTAO") + ","
+                + txJson("d5", "2026-12-11", "Droga Raia Exemplo", -157.15, "DEBIT", "POSTED", "CARTAO") + ","
                 // movimentação interna: sai para a reserva e volta depois
                 + txJson("i1", "2026-12-04", "Dinheiro reservado", -1374.96, "DEBIT", "POSTED", "OUTROS") + ","
                 + txJson("i2", "2026-12-20", "Resgate aplicacao financeira", 1374.96, "CREDIT", "POSTED", "RESGATE_APLIC_FINANCEIRA") + ","
@@ -382,9 +382,11 @@ public final class PluggyImportTest {
                 PluggyImport.mapCategory("", "Juros cheque especial", false));
         checkEq("uber vira transporte", "Transporte",
                 PluggyImport.mapCategory("", "Uber viagem", false));
-        checkEq("aluguel vira moradia", "Moradia",
+        // Palavra genérica é sugestão (confiança média), não categoria
+        // automática: mapCategory só devolve alta confiança.
+        checkEq("aluguel é sugestão, não automática", "Outros",
                 PluggyImport.mapCategory("", "Aluguel dezembro", false));
-        checkEq("restaurante vira lazer", "Lazer",
+        checkEq("restaurante é sugestão, não automática", "Outros",
                 PluggyImport.mapCategory("", "Restaurante Exemplo", false));
         checkEq("salario pela descricao", "Salário/Freela",
                 PluggyImport.mapCategory("", "Salario empresa", true));

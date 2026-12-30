@@ -22,9 +22,17 @@ echo "backup/integração: bloco presente na escrita e na leitura"
 
 # Open Finance pessoal: lógica pura com JSON fictício.
 javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Categorizer.java" \
   "$SRC/PluggyImport.java" \
-  "$APP/tests/PluggyImportTest.java"
+  "$APP/tests/PluggyImportTest.java" \
+  "$APP/tests/CategorizerTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.PluggyImportTest
+java -cp "$OUT" br.com.fernandothedev.exemplo.CategorizerTest
+
+# Aprendizado de categorização entra no backup; segredo continua fora.
+grep -q '"cat_learning"' "$SRC/BolsoFeatures.java"
+grep -q 'optJSONArray("cat_learning")' "$SRC/BolsoFeatures.java"
+echo "categorização: aprendizado presente na escrita e na leitura do backup"
 
 # Segredo fora de backup/CSV e criptografado no aparelho.
 if grep -n "clientSecret\|SECRET_PREFIX\|openfinance_secret" "$SRC/BolsoFeatures.java" | grep -v "OpenFinance.clearAll"; then
