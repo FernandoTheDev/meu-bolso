@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.3.7 (versionCode 32) — 2026-12-30
+- Resíduo de R$ 0,09 das receitas de dezembro corrigido: na 1.3.6
+  os gastos fecharam exatos com o banco em R$ 2.346,15, mas o
+  recebido ficou R$ 2.981,75 contra R$ 2.981,84 do banco (sobrou
+  R$ 635,60 em vez de R$ 635,69). Faltava o rendimento de R$ 0,09
+  do cofrinho, gravado como movimentação interna e protegido na
+  migração por aprendizado genérico de contraparte: a chave
+  "cofrinho", aprendida do resgate, protegia também o rendimento.
+  Agora rendimento com sinal explícito na descrição vence
+  aprendizado genérico e categoria aprendida de movimentação
+  interna na migração; marca manual continua intocada. Variantes
+  de descrição do Mercado Pago reconhecidas: "Seu dinheiro
+  rendeu", "Cofrinho rendeu", "Remuneração da conta", "Juros
+  sobre saldo", "Crédito de rendimento" e operationType de
+  rendimento/juros. Par ida/volta não engole rendimento decidido.
+- Crédito pequeno citando cofrinho, reserva ou caixinha sem sinal
+  de resgate ou rendimento não conta sozinho nem some como interna
+  genérica: fica fora das receitas com sugestão discreta "Parece
+  rendimento do cofrinho. Contar nas receitas?" no extrato, no
+  detalhe e na auditoria do mês, com o motivo aparecendo na
+  auditoria. Confirmar conta uma vez em Rendimentos; chave
+  genérica não vira aprendizado, para o resgate não virar receita.
+- Migração de reparo versão 4 reprocessa o histórico ao abrir,
+  antes de qualquer soma, preservando manual e idempotente.
+  Resgate continua fora, os R$ 0,65 de rendimento que já contavam
+  não duplicam e os gastos não se mexem.
+
 ## 1.3.6 (versionCode 31) — 2026-12-30
 - Receitas de dezembro corrigidas na origem: o banco dizia
   R$ 2.981,10 de terceiros mais R$ 0,74 de rendimentos, total
