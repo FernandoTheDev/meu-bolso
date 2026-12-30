@@ -199,8 +199,10 @@ public class MainActivity extends Activity {
     }
 
     static final String[] CATEGORIES = {
-            "Salário/Freela", "Mercado", "Transporte", "Moradia",
-            "Contas", "Lazer", "Saúde", "Outros"
+            "Salário/Freela", "Mercado", "Alimentação/Delivery", "Transporte",
+            "Moradia", "Contas", "Streaming/Assinaturas", "Compras online",
+            "Lazer", "Saúde", "Beleza", "Educação", "Taxas", "Jogos de azar",
+            "Rendimentos", "Outros"
     };
     static final String[] TABS = {"home", "history", "stats", "assistant", "profile"};
 
@@ -296,6 +298,12 @@ public class MainActivity extends Activity {
         String refId = "";         // id da caixinha ou chave do custo fixo pago
         String accountId = "principal"; // v14: conta/carteira do lançamento
         String tags = "";          // v14: tags separadas por vírgula
+        // Categorização adaptativa: origem da categoria, chave do
+        // destinatário e sugestão aguardando confirmação.
+        String catSource = "";     // manual|aprendida|automatica|sugerida
+        String catKey = "";
+        String suggestedCat = "";
+        boolean suggestionDismissed = false;
     }
 
     static class Profile {
@@ -825,6 +833,10 @@ public class MainActivity extends Activity {
                 t.refId = o.optString("ref", "");
                 t.accountId = o.optString("acc", "principal");
                 t.tags = o.optString("tags", "");
+                t.catSource = o.optString("catSrc", "");
+                t.catKey = o.optString("catKey", "");
+                t.suggestedCat = o.optString("sugCat", "");
+                t.suggestionDismissed = o.optBoolean("sugOff", false);
                 txs.add(t);
             }
         } catch (Exception ignored) {
@@ -905,6 +917,94 @@ public class MainActivity extends Activity {
         remindersOn = prefs.getBoolean("reminders_on", false);
         reminderFreq = prefs.getString("reminder_freq", "2x");
         features().load();
+        migrateExistingCategories();
+    }
+
+    /**
+     * Lançamento importado antigo em Outros ganha a categorização nova
+     * sem precisar sincronizar: confiança alta aplica, média vira
+     * sugestão. Categoria manual ou já classificada nunca é tocada, e
+     * movimentação interna continua fora do fluxo, sem categoria de gasto.
+     */
+    void migrateExistingCategories() {
+        boolean changed = false;
+        // Par ida/volta já gravado: contraparte com o primeiro nome do
+        // dono aparecendo nos dois sentidos é conta própria, mesmo que
+        // a descrição não tenha reserva/aplicação. Cobre lançamento
+        // antigo que o re-sync não reclassificou.
+        Map<String, Boolean> keyOut = new HashMap<String, Boolean>();
+        Map<String, Boolean> keyIn = new HashMap<String, Boolean>();
+        for (Tx t : txs) {
+            if (!"openfinance".equals(t.kind)) continue;
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
+            if (!countable(t)) continue;
+            Profile owner = profileById(t.profileId);
+            String first = owner == null ? ""
+                    : Categorizer.extractKey(owner.name).split(" ")[0];
+            String key = t.catKey == null || t.catKey.isEmpty()
+                    ? Categorizer.extractKey(t.desc) : t.catKey;
+            if (first.length() < 3 || key.split(" ").length < 2) continue;
+            boolean hasFirst = false;
+            for (String tok : key.split(" ")) {
+                if (tok.equals(first)) hasFirst = true;
+            }
+            if (!hasFirst) continue;
+            String mapKey = t.profileId + "|" + key;
+            (t.income ? keyIn : keyOut).put(mapKey, Boolean.TRUE);
+        }
+        for (Tx t : txs) {
+            if (!"openfinance".equals(t.kind)) continue;
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
+            if (!countable(t)) continue;
+            String key = t.catKey == null || t.catKey.isEmpty()
+                    ? Categorizer.extractKey(t.desc) : t.catKey;
+            String mapKey = t.profileId + "|" + key;
+            if (keyOut.containsKey(mapKey) && keyIn.containsKey(mapKey)) {
+                t.cat = "Movimentação interna";
+                t.catSource = Categorizer.SRC_AUTO;
+                t.suggestedCat = "";
+                t.catKey = key;
+                if (t.tags == null || !t.tags.contains("movimentacao-interna")) {
+                    t.tags = (t.tags == null || t.tags.isEmpty()
+                            ? "open-finance" : t.tags) + ",movimentacao-interna";
+                }
+                changed = true;
+            }
+        }
+        for (Tx t : txs) {
+            if (!"openfinance".equals(t.kind)) continue;
+            if (t.catKey == null || t.catKey.isEmpty()) {
+                t.catKey = Categorizer.extractKey(t.desc);
+                changed = true;
+            }
+            if (!"Outros".equals(t.cat)) continue;
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)) continue;
+            if (t.tags != null && (t.tags.contains("movimentacao-interna")
+                    || t.tags.contains("pagamento-fatura")
+                    || t.tags.contains("duplicado-pendente"))) continue;
+            Categorizer.Result r = Categorizer.classify(t.desc, "", "", "",
+                    t.income, t.profileId, features().catLearningOf(t.profileId));
+            if (r.confidence == Categorizer.HIGH) {
+                t.cat = r.cat;
+                t.catSource = r.source;
+                t.suggestedCat = "";
+                if ("Movimentação interna".equals(r.cat)
+                        && (t.tags == null
+                                || !t.tags.contains("movimentacao-interna"))) {
+                    t.tags = (t.tags == null || t.tags.isEmpty()
+                            ? "open-finance" : t.tags) + ",movimentacao-interna";
+                }
+                changed = true;
+            } else if (r.confidence == Categorizer.MEDIUM
+                    && !t.suggestionDismissed) {
+                t.suggestedCat = r.cat;
+                t.catSource = Categorizer.SRC_SUGGESTED;
+                changed = true;
+            }
+        }
+        if (changed) save();
     }
 
     void save() {
@@ -924,6 +1024,10 @@ public class MainActivity extends Activity {
                 o.put("ref", t.refId);
                 o.put("acc", t.accountId);
                 o.put("tags", t.tags);
+                o.put("catSrc", t.catSource == null ? "" : t.catSource);
+                o.put("catKey", t.catKey == null ? "" : t.catKey);
+                o.put("sugCat", t.suggestedCat == null ? "" : t.suggestedCat);
+                o.put("sugOff", t.suggestionDismissed);
                 arr.put(o);
             }
             JSONArray parr = new JSONArray();
@@ -1103,6 +1207,8 @@ public class MainActivity extends Activity {
         t.profileName = author.name;
         t.kind = kind;
         t.refId = refId;
+        t.catSource = Categorizer.SRC_MANUAL;
+        t.catKey = Categorizer.extractKey(desc);
         t.accountId = features().activeAccountId();
         txs.add(t);
         sortTxs();
@@ -1250,6 +1356,14 @@ public class MainActivity extends Activity {
         if ("Contas".equals(cat)) return R.drawable.ic_receipt;
         if ("Lazer".equals(cat)) return R.drawable.ic_play;
         if ("Saúde".equals(cat)) return R.drawable.ic_health;
+        if ("Alimentação/Delivery".equals(cat)) return R.drawable.ic_cart;
+        if ("Streaming/Assinaturas".equals(cat)) return R.drawable.ic_play;
+        if ("Compras online".equals(cat)) return R.drawable.ic_cart;
+        if ("Beleza".equals(cat)) return R.drawable.ic_spark;
+        if ("Educação".equals(cat)) return R.drawable.ic_list;
+        if ("Taxas".equals(cat)) return R.drawable.ic_receipt;
+        if ("Jogos de azar".equals(cat)) return R.drawable.ic_target;
+        if ("Rendimentos".equals(cat)) return R.drawable.ic_arrow_up;
         if ("Ajuste".equals(cat)) return R.drawable.ic_sliders;
         return R.drawable.ic_grid;
     }
@@ -2379,6 +2493,31 @@ public class MainActivity extends Activity {
         sub.setPadding(dp(6), 0, 0, 0);
         subRow.addView(sub, weightLp());
         mid.addView(subRow);
+        // Sugestão discreta de categoria (confiança média): aplicar ou
+        // dispensar sem sair do extrato; dispensar não martela de novo.
+        if (clickable && hasSuggestion(t)) {
+            addSpace(mid, 6);
+            LinearLayout sug = row();
+            sug.setBackground(rounded(MINT_SOFT, 12));
+            sug.setPadding(dp(10), dp(7), dp(10), dp(7));
+            TextView sugText = tvW("Parece " + t.suggestedCat + ".", 12.5f, PRIMARY, 700);
+            sug.addView(sugText, weightLp());
+            TextView apply = tvW("Aplicar", 12.5f, PRIMARY, 800);
+            apply.setPadding(dp(8), dp(2), dp(4), dp(2));
+            pressEffect(apply);
+            apply.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { applySuggestion(t); }
+            });
+            sug.addView(apply);
+            TextView dismiss = tvW("Agora não", 12.5f, MUTED, 600);
+            dismiss.setPadding(dp(8), dp(2), dp(2), dp(2));
+            pressEffect(dismiss);
+            dismiss.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { dismissSuggestion(t); }
+            });
+            sug.addView(dismiss);
+            mid.addView(sug);
+        }
         r.addView(mid, weightLp());
         TextView val = fitMoney(num(tvW(signedMoney(t.cents, t.income), 15.5f,
                 signedColor(t.cents, t.income), 700)), 15.5f);
@@ -2387,7 +2526,7 @@ public class MainActivity extends Activity {
         if (clickable) {
             pressEffect(r);
             r.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { confirmDeleteTx(t, v); }
+                public void onClick(View v) { openTxDetail(t, v); }
             });
         }
         return r;
@@ -2557,6 +2696,322 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT));
             }
         });
+    }
+
+    boolean hasSuggestion(Tx t) {
+        return "Outros".equals(t.cat) && t.suggestedCat != null
+                && !t.suggestedCat.isEmpty() && !t.suggestionDismissed
+                && countable(t);
+    }
+
+    void applySuggestion(Tx t) {
+        t.cat = t.suggestedCat;
+        if ("Movimentação interna".equals(t.cat)
+                && (t.tags == null || !t.tags.contains("movimentacao-interna"))) {
+            t.tags = (t.tags == null || t.tags.isEmpty()
+                    ? "open-finance" : t.tags) + ",movimentacao-interna";
+        }
+        t.suggestedCat = "";
+        t.catSource = Categorizer.SRC_MANUAL;
+        t.suggestionDismissed = false;
+        if (t.catKey == null || t.catKey.isEmpty()) {
+            t.catKey = Categorizer.extractKey(t.desc);
+        }
+        features().ensureCategoryExists(t.cat);
+        features().save();
+        save();
+        onDataChanged();
+        snack("Categoria aplicada: " + t.cat);
+    }
+
+    void dismissSuggestion(Tx t) {
+        t.suggestionDismissed = true;
+        save();
+        onDataChanged();
+    }
+
+    /** Fora do aprendizado: movimentação interna, fatura, ajuste e caixinha. */
+    boolean learnable(Tx t) {
+        if ("box".equals(t.kind) || "transfer".equals(t.kind)
+                || "fatura".equals(t.kind)) return false;
+        if ("Ajuste".equals(t.cat) || "Cartão de crédito".equals(t.cat)) return false;
+        // Interna marcada na mão pode ser desfeita recategorizando;
+        // interna detectada pelo import não vira categoria de gasto.
+        if ("Movimentação interna".equals(t.cat)) {
+            return Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource);
+        }
+        if (t.tags != null && (t.tags.contains("pagamento-fatura")
+                || t.tags.contains("ajuste-saldo"))) return false;
+        if (t.tags != null && t.tags.contains("movimentacao-interna")) {
+            return Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource);
+        }
+        return true;
+    }
+
+    String catSourceLabel(Tx t) {
+        if (Categorizer.SRC_MANUAL.equals(t.catSource)) return "categoria sua";
+        if (Categorizer.SRC_LEARNED.equals(t.catSource)) {
+            return "categoria aprendida com você";
+        }
+        if (Categorizer.SRC_AUTO.equals(t.catSource)) {
+            return "categoria automática";
+        }
+        if (Categorizer.SRC_SUGGESTED.equals(t.catSource)) {
+            return "categoria a confirmar";
+        }
+        return null;
+    }
+
+    /**
+     * Detalhe do lançamento: categoria atual, trocar categoria com
+     * aprendizado opcional (só este, próximas, próximas e anteriores;
+     * aplicar sozinho ou só sugerir) e excluir, que continua claro.
+     */
+    void openTxDetail(final Tx t, final View rowView) {
+        openSheet(new SheetBuilder() {
+            public void build(LinearLayout sheet) {
+                sheet.addView(iconBadge(iconFor(t.cat), MINT_SOFT, PRIMARY, 52, 25));
+                addSpace(sheet, 12);
+                TextView title = wrapLabel(tvW(t.desc, 19, INK, 800));
+                sheet.addView(title);
+                addSpace(sheet, 4);
+                StringBuilder sub = new StringBuilder();
+                sub.append(t.income ? "+ " : "− ").append(money(t.cents));
+                sub.append(" • ").append(dateStr(t.ts));
+                sub.append(" • ").append(authorName(t));
+                String accName = features().accountName(
+                        t.accountId == null || t.accountId.isEmpty()
+                                ? "principal" : t.accountId);
+                if (accName != null && !accName.isEmpty()) {
+                    sub.append(" • ").append(accName);
+                }
+                TextView subView = wrapLabel(tvW(sub.toString(), 13.5f, MUTED, 500));
+                sheet.addView(subView);
+                addSpace(sheet, 4);
+                String origin = catSourceLabel(t);
+                sheet.addView(tvW("Categoria: " + t.cat
+                        + (origin == null ? "" : " (" + origin + ")"),
+                        13.5f, MUTED, 600));
+
+                if (hasSuggestion(t)) {
+                    addSpace(sheet, 14);
+                    LinearLayout sug = row();
+                    sug.setBackground(rounded(MINT_SOFT, 14));
+                    sug.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    TextView sugText = wrapLabel(tvW(
+                            "Parece " + t.suggestedCat + ". Aplicar?",
+                            14, PRIMARY, 700));
+                    sug.addView(sugText, weightLp());
+                    TextView apply = tvW("Aplicar", 14, PRIMARY, 800);
+                    apply.setPadding(dp(10), dp(4), dp(4), dp(4));
+                    pressEffect(apply);
+                    apply.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) {
+                            closeSheet(new Runnable() {
+                                public void run() { applySuggestion(t); }
+                            });
+                        }
+                    });
+                    sug.addView(apply);
+                    TextView dismiss = tvW("Agora não", 14, MUTED, 600);
+                    dismiss.setPadding(dp(10), dp(4), dp(4), dp(4));
+                    pressEffect(dismiss);
+                    dismiss.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) {
+                            closeSheet(new Runnable() {
+                                public void run() { dismissSuggestion(t); }
+                            });
+                        }
+                    });
+                    sug.addView(dismiss);
+                    sheet.addView(sug);
+                }
+
+                if (learnable(t)) {
+                    final String key = t.catKey == null || t.catKey.isEmpty()
+                            ? Categorizer.extractKey(t.desc) : t.catKey;
+                    final String label = Categorizer.labelOf(key);
+                    addSpace(sheet, 18);
+                    sheet.addView(eyebrow("Trocar categoria", MUTED));
+                    addSpace(sheet, 8);
+                    final String[] selCat = {t.cat};
+                    List<String> detailCats = features().allCategories();
+                    if (!detailCats.contains("Movimentação interna")) {
+                        detailCats.add("Movimentação interna");
+                    }
+                    sheet.addView(features().categoryChipRow(
+                            detailCats, selCat, null));
+                    addSpace(sheet, 6);
+                    TextView internalHint = tvW("Movimentação interna é "
+                            + "dinheiro entre suas contas: sai do fluxo "
+                            + "do mês, continua no extrato e no saldo.",
+                            12.5f, MUTED, 500);
+                    internalHint.setLineSpacing(dp(2), 1f);
+                    sheet.addView(internalHint);
+                    final String[] scope = {"next"};
+                    final String[] mode = {"auto"};
+                    if (!key.isEmpty()) {
+                        addSpace(sheet, 16);
+                        sheet.addView(eyebrow("Aplicar a", MUTED));
+                        addSpace(sheet, 8);
+                        List<String[]> scopeOpts = new ArrayList<String[]>();
+                        scopeOpts.add(new String[]{"only", "Só este"});
+                        scopeOpts.add(new String[]{"next",
+                                "Próximas de " + label});
+                        scopeOpts.add(new String[]{"both",
+                                "Próximas e anteriores"});
+                        sheet.addView(features().chipRow(scopeOpts, scope, null));
+                        addSpace(sheet, 14);
+                        sheet.addView(eyebrow("Nas próximas vezes", MUTED));
+                        addSpace(sheet, 8);
+                        List<String[]> modeOpts = new ArrayList<String[]>();
+                        modeOpts.add(new String[]{"auto", "Aplicar sozinho"});
+                        modeOpts.add(new String[]{"suggest", "Só sugerir"});
+                        sheet.addView(features().chipRow(modeOpts, mode, null));
+                    }
+                    addSpace(sheet, 20);
+                    Button saveBtn = bigButton("Salvar categoria", 0);
+                    saveBtn.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) {
+                            final String newCat = selCat[0];
+                            final String chosenScope = key.isEmpty()
+                                    ? "only" : scope[0];
+                            final boolean auto = "auto".equals(mode[0]);
+                            closeSheet(new Runnable() {
+                                public void run() {
+                                    recategorize(t, newCat, chosenScope, auto);
+                                }
+                            });
+                        }
+                    });
+                    sheet.addView(saveBtn, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+                    addSpace(sheet, 4);
+                } else {
+                    addSpace(sheet, 14);
+                    TextView note = tvW("Este lançamento fica fora do fluxo "
+                            + "do mês, então não ganha categoria de gasto "
+                            + "nem entra no aprendizado.", 13.5f, MUTED, 500);
+                    note.setLineSpacing(dp(3), 1f);
+                    sheet.addView(note);
+                    addSpace(sheet, 16);
+                }
+                Button delete = bigButton("Excluir lançamento", 3);
+                delete.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        closeSheet(new Runnable() {
+                            public void run() { confirmDeleteTx(t, rowView); }
+                        });
+                    }
+                });
+                sheet.addView(delete, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                addSpace(sheet, 4);
+                Button cancel = bigButton("Fechar", 2);
+                cancel.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) { closeSheet(null); }
+                });
+                sheet.addView(cancel, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+        });
+    }
+
+    /**
+     * Recategoriza na mão e, se a pessoa mandar, aprende a associação
+     * destinatário -> categoria neste perfil. "both" também reclassifica
+     * os anteriores com a mesma chave, sem tocar em correção manual de
+     * outro lançamento, valor, data ou conta.
+     */
+    void recategorize(Tx t, String newCat, String scope, boolean auto) {
+        String key = t.catKey == null || t.catKey.isEmpty()
+                ? Categorizer.extractKey(t.desc) : t.catKey;
+        t.cat = newCat;
+        t.catSource = Categorizer.SRC_MANUAL;
+        t.suggestedCat = "";
+        t.suggestionDismissed = false;
+        t.catKey = key;
+        if ("Movimentação interna".equals(newCat)) {
+            auto = true;
+            if (t.tags == null || !t.tags.contains("movimentacao-interna")) {
+                t.tags = (t.tags == null || t.tags.isEmpty()
+                        ? "open-finance" : t.tags) + ",movimentacao-interna";
+            }
+        } else if (t.tags != null) {
+            t.tags = t.tags.replace(",movimentacao-interna", "")
+                    .replace("movimentacao-interna,", "")
+                    .replace("movimentacao-interna", "");
+        }
+        features().ensureCategoryExists(newCat);
+        int changed = 0;
+        String label = Categorizer.labelOf(key);
+        if (!"only".equals(scope) && !key.isEmpty() && learnable(t)) {
+            Categorizer.Association assoc = Categorizer.learn(
+                    features().catLearning, t.profileId, key, label, newCat,
+                    t.income, auto, System.currentTimeMillis());
+            if ("both".equals(scope)) {
+                changed = applyAssociationToExisting(assoc, false);
+            }
+        }
+        features().save();
+        save();
+        onDataChanged();
+        if ("only".equals(scope) || key.isEmpty()) {
+            snack("Categoria salva: " + newCat);
+        } else if ("both".equals(scope)) {
+            snack("Aprendi: " + label + " é " + newCat
+                    + (changed > 0
+                            ? " • " + changed + " anteriores atualizados" : ""));
+        } else {
+            snack("Aprendi: " + label + " é " + newCat
+                    + (auto ? " • aplico sozinho" : " • só sugiro"));
+        }
+    }
+
+    /**
+     * Aplica uma associação aos lançamentos existentes do mesmo perfil,
+     * direção e chave. Correção manual de outro lançamento é respeitada.
+     * Retorna quantos mudaram.
+     */
+    int applyAssociationToExisting(Categorizer.Association assoc,
+                                   boolean includeAll) {
+        int changed = 0;
+        for (Tx t : txs) {
+            if (!assoc.profileId.equals(t.profileId)) continue;
+            if (t.income != assoc.income) continue;
+            if (!learnable(t)) continue;
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)) continue;
+            String key = t.catKey == null || t.catKey.isEmpty()
+                    ? Categorizer.extractKey(t.desc) : t.catKey;
+            if (!assoc.key.equals(key)) continue;
+            if (assoc.auto || "Movimentação interna".equals(assoc.cat)) {
+                if (!assoc.cat.equals(t.cat)
+                        || !Categorizer.SRC_LEARNED.equals(t.catSource)) {
+                    t.cat = assoc.cat;
+                    t.catSource = Categorizer.SRC_LEARNED;
+                    t.suggestedCat = "";
+                    t.catKey = key;
+                    if ("Movimentação interna".equals(assoc.cat)
+                            && (t.tags == null
+                                    || !t.tags.contains("movimentacao-interna"))) {
+                        t.tags = (t.tags == null || t.tags.isEmpty()
+                                ? "open-finance" : t.tags)
+                                + ",movimentacao-interna";
+                    }
+                    changed++;
+                }
+            } else if ("Outros".equals(t.cat)
+                    && !assoc.cat.equals(t.suggestedCat)) {
+                t.suggestedCat = assoc.cat;
+                t.catSource = Categorizer.SRC_SUGGESTED;
+                t.suggestionDismissed = false;
+                t.catKey = key;
+                changed++;
+            }
+        }
+        return changed;
     }
 
     void confirmDeleteTx(final Tx t, final View rowView) {
@@ -2965,7 +3420,7 @@ public class MainActivity extends Activity {
     }
 
     void buildHistory(LinearLayout c) {
-        header(c, "Extrato", "Toque num lançamento para excluir.",
+        header(c, "Extrato", "Toque num lançamento para ver, recategorizar ou excluir.",
                 R.drawable.ic_plus, new View.OnClickListener() {
                     public void onClick(View v) {
                         pendingIncome = false;
@@ -7284,7 +7739,7 @@ public class MainActivity extends Activity {
         if ("ajuda_lancar".equals(intent)) {
             return "Três jeitos: pelos atalhos Entrada e Gasto na tela inicial, pelo + no Extrato, ou falando aqui comigo — "
                     + "“gastei 50 no mercado” ou “recebi 600 de freela” que eu monto o lançamento e você só confirma. "
-                    + "Pra excluir, toque num lançamento no Extrato. Pra acertar o saldo, use o atalho Ajustar.";
+                    + "Toque num lançamento no Extrato para ver o detalhe, recategorizar ou excluir. Se você mandar lembrar do destinatário, eu aprendo a categoria aqui no aparelho. Pra acertar o saldo, use o atalho Ajustar.";
         }
         if ("ajuda_perfil".equals(intent)) {
             return "Na aba Perfil, em Perfis da casa, você adiciona outra pessoa com nome e cor. "

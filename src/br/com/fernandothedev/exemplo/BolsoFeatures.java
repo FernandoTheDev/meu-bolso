@@ -117,6 +117,10 @@ public class BolsoFeatures {
     public final List<Installment> installments = new ArrayList<Installment>();
     public final Map<String, Long> budgets = new LinkedHashMap<String, Long>();
     public final List<String> customCategories = new ArrayList<String>();
+    // Aprendizado de categorização por perfil (destinatário -> categoria),
+    // só no aparelho, sem segredo: entra no backup.
+    public final List<Categorizer.Association> catLearning =
+            new ArrayList<Categorizer.Association>();
     String activeAccountId = PRINCIPAL_ID;
     // Integração com o Meu Caixa: ligação inicial única e depois
     // lançamento automático, sem confirmação a cada envio.
@@ -158,7 +162,7 @@ public class BolsoFeatures {
                 JSONObject o = arr.getJSONObject(i);
                 Account ac = new Account();
                 ac.id = o.optString("id", "");
-                ac.name = o.optString("name", "Conta");
+                ac.name = PluggyImport.cleanAccountName(o.optString("name", "Conta"));
                 ac.type = o.optString("type", "dinheiro");
                 ac.initialCents = o.optLong("initial", 0);
                 if (!ac.id.isEmpty()) accounts.add(ac);
@@ -238,6 +242,9 @@ public class BolsoFeatures {
         } catch (Exception ignored) {
         }
 
+        catLearning.clear();
+        catLearning.addAll(Categorizer.decode(p.getString("cat_learning", "[]")));
+
         caixaLinked = p.getBoolean("caixa_linked", false);
         caixaAuto = p.getBoolean("caixa_auto", true);
         caixaDetailed = p.getBoolean("caixa_detailed", true);
@@ -297,6 +304,7 @@ public class BolsoFeatures {
                     .putString("installments", instArr.toString())
                     .putString("budgets", budObj.toString())
                     .putString("custom_categories", catArr.toString())
+                    .putString("cat_learning", Categorizer.encode(catLearning))
                     .putString("active_account", activeAccountId)
                     .putBoolean("caixa_linked", caixaLinked)
                     .putBoolean("caixa_auto", caixaAuto)
@@ -319,6 +327,7 @@ public class BolsoFeatures {
         installments.clear();
         budgets.clear();
         customCategories.clear();
+        catLearning.clear();
         accounts.clear();
         Account principal = new Account();
         principal.id = PRINCIPAL_ID;
@@ -423,13 +432,27 @@ public class BolsoFeatures {
     /** Ícone da categoria; subcategoria herda o ícone da categoria pai. */
     public int categoryIcon(String cat) {
         if (cat == null) return R.drawable.ic_grid;
+        int full = a.iconFor(cat);
+        if (full != R.drawable.ic_grid) return full;
         int slash = cat.indexOf('/');
         String base = slash > 0 ? cat.substring(0, slash) : cat;
         return a.iconFor(base);
     }
 
+    /** Associações aprendidas de um perfil (o import só usa as dele). */
+    public List<Categorizer.Association> catLearningOf(String profileId) {
+        List<Categorizer.Association> out = new ArrayList<Categorizer.Association>();
+        for (Categorizer.Association a : catLearning) {
+            if ((profileId == null ? "" : profileId).equals(a.profileId)) out.add(a);
+        }
+        return out;
+    }
+
     public int categoryColor(String cat) {
         if (cat == null) return a.catColor("Outros");
+        for (String c : MainActivity.CATEGORIES) {
+            if (c.equals(cat)) return a.catColor(cat);
+        }
         int slash = cat.indexOf('/');
         String base = slash > 0 ? cat.substring(0, slash) : cat;
         return a.catColor(base);
@@ -2301,6 +2324,10 @@ public class BolsoFeatures {
                 o.put("ref", t.refId);
                 o.put("acc", txAccount(t));
                 o.put("tags", t.tags == null ? "" : t.tags);
+                o.put("catSrc", t.catSource == null ? "" : t.catSource);
+                o.put("catKey", t.catKey == null ? "" : t.catKey);
+                o.put("sugCat", t.suggestedCat == null ? "" : t.suggestedCat);
+                o.put("sugOff", t.suggestionDismissed);
                 txArr.put(o);
             }
             root.put("txs", txArr);
@@ -2411,6 +2438,8 @@ public class BolsoFeatures {
             // ressuscitar o que a pessoa apagou. Credencial do Open
             // Finance nunca entra no backup.
             root.put("openfinance_tombstones", OpenFinance.tombstonesJson(prefs()));
+            // Aprendizado de categorização: sem segredo, restaura junto.
+            root.put("cat_learning", new JSONArray(Categorizer.encode(catLearning)));
 
             return root.toString(2);
         } catch (Exception e) {
@@ -2506,6 +2535,10 @@ public class BolsoFeatures {
                     t.refId = o.optString("ref", "");
                     t.accountId = o.optString("acc", PRINCIPAL_ID);
                     t.tags = o.optString("tags", "");
+                    t.catSource = o.optString("catSrc", "");
+                    t.catKey = o.optString("catKey", "");
+                    t.suggestedCat = o.optString("sugCat", "");
+                    t.suggestionDismissed = o.optBoolean("sugOff", false);
                     a.txs.add(t);
                 }
             }
@@ -2642,6 +2675,13 @@ public class BolsoFeatures {
 
             OpenFinance.mergeTombstones(prefs(),
                     root.optJSONArray("openfinance_tombstones"));
+
+            // Backup antigo sem aprendizado restaura sem associações.
+            catLearning.clear();
+            JSONArray learnArr = root.optJSONArray("cat_learning");
+            if (learnArr != null) {
+                catLearning.addAll(Categorizer.decode(learnArr.toString()));
+            }
 
             a.save();
             save();
@@ -3467,6 +3507,20 @@ public class BolsoFeatures {
                 }, true);
         wrap.addView(openFinanceCard);
 
+        wrap.addView(a.sectionTitle("Categorização"));
+        LinearLayout catCard = a.sectionCard();
+        addToolRow(catCard, R.drawable.ic_spark, "Categorias aprendidas",
+                catLearning.isEmpty()
+                        ? "Recategorize um lançamento no Extrato e eu aprendo aqui"
+                        : catLearning.size()
+                                + (catLearning.size() == 1
+                                        ? " associação aprendida neste aparelho"
+                                        : " associações aprendidas neste aparelho"),
+                new View.OnClickListener() {
+                    public void onClick(View v) { openCatLearning(); }
+                }, true);
+        wrap.addView(catCard);
+
         wrap.addView(a.sectionTitle("Ferramentas"));
         LinearLayout tools = a.sectionCard();
         addToolRow(tools, R.drawable.ic_list, "Buscar no extrato",
@@ -3502,6 +3556,137 @@ public class BolsoFeatures {
         return wrap;
     }
 
+
+    // ---------- categorização aprendida ----------
+
+    /**
+     * Associações que a pessoa ensinou recategorizando lançamentos.
+     * Ficam só neste aparelho, separadas por perfil; tocar numa linha
+     * permite trocar categoria, modo (aplicar sozinho ou só sugerir)
+     * e remover o aprendizado.
+     */
+    public void openCatLearning() {
+        LinearLayout body = openPanel("Categorias aprendidas",
+                "Quando você recategoriza um lançamento e manda lembrar, "
+                        + "o destinatário fica guardado aqui, só neste aparelho.");
+        if (catLearning.isEmpty()) {
+            body.addView(a.emptyState(R.drawable.ic_spark,
+                    "Nada aprendido ainda",
+                    "No Extrato, toque num lançamento, troque a categoria "
+                            + "e escolha lembrar deste destinatário. "
+                            + "Da próxima vez eu já categorizo sozinho "
+                            + "ou sugiro, do jeito que você preferir."));
+            return;
+        }
+        LinearLayout card = a.sectionCard();
+        boolean first = true;
+        for (final Categorizer.Association assoc : catLearning) {
+            if (!first) {
+                View d = a.divider();
+                LinearLayout.LayoutParams dpLp = a.lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT, a.dp(1));
+                dpLp.setMargins(a.dp(66), 0, a.dp(12), 0);
+                d.setLayoutParams(dpLp);
+                card.addView(d);
+            }
+            first = false;
+            MainActivity.Profile owner = a.profileById(assoc.profileId);
+            String sub = assoc.cat
+                    + (assoc.auto ? " • aplica sozinho" : " • só sugere")
+                    + (assoc.income ? " • entradas" : " • gastos")
+                    + (owner != null && a.profiles.size() > 1
+                            ? " • " + owner.name : "");
+            LinearLayout r = a.listRow(categoryIcon(assoc.cat),
+                    assoc.label == null || assoc.label.isEmpty()
+                            ? Categorizer.labelOf(assoc.key) : assoc.label,
+                    sub, PRIMARY);
+            r.addView(a.icon(R.drawable.ic_chevron_right, 20, MUTED));
+            a.pressEffect(r);
+            r.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { editAssociationSheet(assoc); }
+            });
+            card.addView(r);
+        }
+        body.addView(card);
+        a.addSpace(body, 16);
+        TextView note = a.tvW("Remover uma associação não muda os lançamentos "
+                + "que já foram categorizados; ela só para de valer "
+                + "para as próximas sincronizações.", 13, MUTED, 500);
+        note.setLineSpacing(a.dp(3), 1f);
+        body.addView(note);
+    }
+
+    void editAssociationSheet(final Categorizer.Association assoc) {
+        a.openSheet(new MainActivity.SheetBuilder() {
+            public void build(LinearLayout sheet) {
+                String label = assoc.label == null || assoc.label.isEmpty()
+                        ? Categorizer.labelOf(assoc.key) : assoc.label;
+                sheetTitle(sheet, label,
+                        (assoc.income ? "Entradas" : "Gastos")
+                                + " deste destinatário");
+                fieldLabel(sheet, "Categoria");
+                final String[] cat = {assoc.cat};
+                List<String> editCats = allCategories();
+                if (!editCats.contains("Movimentação interna")) {
+                    editCats.add("Movimentação interna");
+                }
+                sheet.addView(categoryChipRow(editCats, cat, null));
+                a.addSpace(sheet, 18);
+                fieldLabel(sheet, "Nas próximas vezes");
+                final String[] mode = {assoc.auto ? "auto" : "suggest"};
+                List<String[]> opts = new ArrayList<String[]>();
+                opts.add(new String[]{"auto", "Aplicar sozinho"});
+                opts.add(new String[]{"suggest", "Só sugerir"});
+                sheet.addView(chipRow(opts, mode, null));
+                a.addSpace(sheet, 22);
+                sheetButton(sheet, "Salvar", 0, new View.OnClickListener() {
+                    public void onClick(View v) {
+                        assoc.cat = cat[0];
+                        assoc.auto = "auto".equals(mode[0]);
+                        assoc.updatedTs = System.currentTimeMillis();
+                        ensureCategoryExists(assoc.cat);
+                        int changed = a.applyAssociationToExisting(assoc, true);
+                        save();
+                        a.save();
+                        a.onDataChanged();
+                        a.closeSheet(new Runnable() {
+                            public void run() {
+                                a.snack(changed > 0
+                                        ? "Associação atualizada e aplicada em "
+                                                + changed + " lançamentos"
+                                        : "Associação atualizada");
+                                openCatLearning();
+                            }
+                        });
+                    }
+                });
+                a.addSpace(sheet, 4);
+                sheetButton(sheet, "Remover aprendizado", 3,
+                        new View.OnClickListener() {
+                            public void onClick(View v) {
+                                catLearning.remove(assoc);
+                                save();
+                                a.closeSheet(new Runnable() {
+                                    public void run() {
+                                        a.snack("Aprendizado removido");
+                                        a.dirty.add("profile");
+                                        openCatLearning();
+                                    }
+                                });
+                            }
+                        });
+                a.addSpace(sheet, 4);
+                sheetButton(sheet, "Cancelar", 2, new View.OnClickListener() {
+                    public void onClick(View v) { a.closeSheet(null); }
+                });
+            }
+        });
+    }
+
+    void ensureCategoryExists(String cat) {
+        if (cat == null || cat.isEmpty()) return;
+        if (!allCategories().contains(cat)) customCategories.add(cat);
+    }
 
     // ---------- integração com o Meu Caixa ----------
 
