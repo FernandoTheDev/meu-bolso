@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.4 (versionCode 29) — 2026-12-30
+- Migração de reparo versionada do fluxo: ao abrir, recalcula do
+  zero as marcas automáticas de movimentação interna e par de
+  estorno dos lançamentos já gravados, preservando só o que foi
+  marcado manualmente ou aprendido. A varredura da 1.3.3 desistia
+  diante de perna oposta da mesma contraparte e o Pix para terceiro
+  continuou fora dos gastos; agora ele volta na primeira abertura,
+  sem sincronizar. Idempotente.
+- Swipe para sincronizar mais leve: limiar menor na home, estados
+  puxe/solte/sincronizando/atualizado agora/já estava atualizado.
+- Indicativo de versão no Perfil: "Meu Bolso 1.3.4" visível no
+  cartão do perfil, direto do pacote instalado.
+
 ## 1.3.3 (versionCode 28) — 2026-12-30
 - Par de devolução um para um: cada devolução cancela exatamente um
   gasto, o de mesma contraparte, mesmo valor e data mais próxima.
