@@ -936,146 +936,72 @@ public class MainActivity extends Activity {
      */
     void migrateExistingCategories() {
         boolean changed = false;
-        // Varredura reversível: marca automática errada de versão
-        // anterior não fica para sempre. Limpa o par de devolução e
-        // recalcula um para um abaixo; e movimentação interna
-        // automática cuja contraparte é outra pessoa/empresa, sem
-        // perna oposta da mesma chave e sem sinal de reserva ou conta
-        // própria, volta ao fluxo. Foi assim que o Pix para o Vitor
-        // (R$ 172,60, mesmo valor da devolução ZAMP) sumiu dos gastos
-        // na 1.3.2. Manual e aprendido nunca são tocados.
-        for (Tx t : txs) {
-            if (!"openfinance".equals(t.kind) || t.tags == null) continue;
-            if (Categorizer.SRC_MANUAL.equals(t.catSource)
-                    || Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
-            if (t.tags.contains("estorno-par")) {
-                t.tags = t.tags.replace(",estorno-par", "")
-                        .replace("estorno-par,", "").replace("estorno-par", "");
-                changed = true;
+        // Migração de reparo versionada (1.3.4), antes de qualquer soma
+        // ou tela: recalcula do zero as marcas automáticas de
+        // movimentação interna e par de estorno dos lançamentos já
+        // gravados, preservando só manual/aprendido de verdade. A
+        // varredura da 1.3.3 desistia diante de perna oposta, chave
+        // vazia ou origem ambígua e o Pix para terceiro continuou fora
+        // dos gastos no aparelho real. Idempotente: roda a cada
+        // abertura sem mudar nada na segunda vez, e carimba a versão.
+        {
+            java.util.List<PluggyImport.Tx> stored =
+                    new java.util.ArrayList<PluggyImport.Tx>();
+            java.util.Map<PluggyImport.Tx, Tx> back =
+                    new java.util.HashMap<PluggyImport.Tx, Tx>();
+            java.util.Map<String, String> owners =
+                    new HashMap<String, String>();
+            java.util.Set<String> learnedInternal =
+                    new java.util.HashSet<String>();
+            for (Profile pr : profiles) {
+                owners.put(pr.id, pr.name);
+                for (Categorizer.Association a
+                        : features().catLearningOf(pr.id)) {
+                    if ("Movimentação interna".equals(a.cat) && a.auto) {
+                        learnedInternal.add(pr.id + "|"
+                                + (a.income ? "in" : "out") + "|" + a.key);
+                    }
+                }
             }
-            if (!t.tags.contains("movimentacao-interna")) continue;
-            String key = t.catKey == null || t.catKey.isEmpty()
-                    ? Categorizer.extractKey(t.desc) : t.catKey;
-            if (key.isEmpty()) continue;
-            Profile owner = profileById(t.profileId);
-            String ownerName = owner == null ? "" : owner.name;
-            String first = Categorizer.extractKey(ownerName).split(" ")[0];
-            boolean hasOwner = false;
-            for (String tok : key.split(" ")) {
-                if (tok.equals(first) && key.split(" ").length >= 2) hasOwner = true;
+            for (Tx t : txs) {
+                if (!"openfinance".equals(t.kind)) continue;
+                PluggyImport.Tx pt = new PluggyImport.Tx();
+                pt.income = t.income;
+                pt.cents = t.cents;
+                pt.desc = t.desc == null ? "" : t.desc;
+                pt.cat = t.cat == null ? "Outros" : t.cat;
+                pt.ts = t.ts;
+                pt.tags = t.tags == null || t.tags.isEmpty()
+                        ? "open-finance" : t.tags;
+                pt.catSource = t.catSource == null ? "" : t.catSource;
+                pt.catKey = t.catKey == null ? "" : t.catKey;
+                pt.suggestedCat = t.suggestedCat == null ? "" : t.suggestedCat;
+                pt.profileId = t.profileId == null ? "" : t.profileId;
+                pt.accountExternalId = t.accountId == null ? "" : t.accountId;
+                pt.cardPayment = pt.tags.contains("pagamento-fatura");
+                pt.countsFlow = countable(t);
+                stored.add(pt);
+                back.put(pt, t);
             }
-            if (hasOwner) continue;
-            if (PluggyImport.isInternalMovement(t.desc, "", ownerName)) continue;
-            boolean oppositeLeg = false;
-            for (Tx other : txs) {
-                if (other == t || other.income == t.income) continue;
-                if (!t.profileId.equals(other.profileId)) continue;
-                String otherKey = other.catKey == null || other.catKey.isEmpty()
-                        ? Categorizer.extractKey(other.desc) : other.catKey;
-                if (key.equals(otherKey)) { oppositeLeg = true; break; }
-            }
-            if (oppositeLeg) continue;
-            t.tags = t.tags.replace(",movimentacao-interna", "")
-                    .replace("movimentacao-interna,", "")
-                    .replace("movimentacao-interna", "");
-            if ("Movimentação interna".equals(t.cat)) t.cat = "Outros";
-            changed = true;
-        }
-        // Par devolução x gasto já gravado: "Devolução de Pix enviado
-        // ZAMP S.A." devolve o "Pix enviado ZAMP S.A." do mesmo dia.
-        // Com checkpoint, lançamento antigo não volta do banco, então a
-        // varredura local marca os dois lados fora do fluxo. Contraparte
-        // manda: terceiro com o mesmo valor no mesmo dia não casa. Um
-        // para um: cada devolução cancela exatamente um gasto, o de
-        // data mais próxima, e gasto já casado não casa de novo.
-        java.util.Set<Tx> refundUsed = new java.util.HashSet<Tx>();
-        for (Tx refund : txs) {
-            if (!"openfinance".equals(refund.kind) || !refund.income) continue;
-            if (Categorizer.SRC_MANUAL.equals(refund.catSource)
-                    || Categorizer.SRC_LEARNED.equals(refund.catSource)) continue;
-            if (!PluggyImport.isRefund(refund.desc, "")) continue;
-            String refundKey = refund.catKey == null || refund.catKey.isEmpty()
-                    ? Categorizer.extractKey(refund.desc) : refund.catKey;
-            if (refundKey.isEmpty()) continue;
-            if (!"Estorno".equals(refund.cat)) {
-                refund.cat = "Estorno";
-                refund.catSource = Categorizer.SRC_AUTO;
-                refund.suggestedCat = "";
-                changed = true;
-            }
-            if (refund.tags == null || !refund.tags.contains("estorno")) {
-                refund.tags = (refund.tags == null || refund.tags.isEmpty()
-                        ? "open-finance" : refund.tags) + ",estorno";
-                changed = true;
-            }
-            Tx best = null;
-            long bestGap = Long.MAX_VALUE;
-            for (Tx expense : txs) {
-                if (!"openfinance".equals(expense.kind) || expense.income) continue;
-                if (refundUsed.contains(expense)) continue;
-                if (!refund.profileId.equals(expense.profileId)) continue;
-                if (Categorizer.SRC_MANUAL.equals(expense.catSource)
-                        || Categorizer.SRC_LEARNED.equals(expense.catSource)) continue;
-                if (expense.cents != refund.cents) continue;
-                long gap = Math.abs(expense.ts - refund.ts);
-                if (gap > 30L * 24 * 3600 * 1000) continue;
-                if (!countable(expense)) continue;
-                String expenseKey = expense.catKey == null
-                        || expense.catKey.isEmpty()
-                        ? Categorizer.extractKey(expense.desc) : expense.catKey;
-                if (!refundKey.equals(expenseKey)) continue;
-                if (gap < bestGap) { best = expense; bestGap = gap; }
-            }
-            if (best != null) {
-                refundUsed.add(best);
-                best.tags = (best.tags == null || best.tags.isEmpty()
-                        ? "open-finance" : best.tags) + ",estorno-par";
-                changed = true;
-            }
-        }
-        // Par ida/volta já gravado: contraparte com o primeiro nome do
-        // dono aparecendo nos dois sentidos é conta própria, mesmo que
-        // a descrição não tenha reserva/aplicação. Cobre lançamento
-        // antigo que o re-sync não reclassificou.
-        Map<String, Boolean> keyOut = new HashMap<String, Boolean>();
-        Map<String, Boolean> keyIn = new HashMap<String, Boolean>();
-        for (Tx t : txs) {
-            if (!"openfinance".equals(t.kind)) continue;
-            if (Categorizer.SRC_MANUAL.equals(t.catSource)
-                    || Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
-            if (!countable(t)) continue;
-            Profile owner = profileById(t.profileId);
-            String first = owner == null ? ""
-                    : Categorizer.extractKey(owner.name).split(" ")[0];
-            String key = t.catKey == null || t.catKey.isEmpty()
-                    ? Categorizer.extractKey(t.desc) : t.catKey;
-            if (first.length() < 3 || key.split(" ").length < 2) continue;
-            boolean hasFirst = false;
-            for (String tok : key.split(" ")) {
-                if (tok.equals(first)) hasFirst = true;
-            }
-            if (!hasFirst) continue;
-            String mapKey = t.profileId + "|" + key;
-            (t.income ? keyIn : keyOut).put(mapKey, Boolean.TRUE);
-        }
-        for (Tx t : txs) {
-            if (!"openfinance".equals(t.kind)) continue;
-            if (Categorizer.SRC_MANUAL.equals(t.catSource)
-                    || Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
-            if (!countable(t)) continue;
-            String key = t.catKey == null || t.catKey.isEmpty()
-                    ? Categorizer.extractKey(t.desc) : t.catKey;
-            String mapKey = t.profileId + "|" + key;
-            if (keyOut.containsKey(mapKey) && keyIn.containsKey(mapKey)) {
-                t.cat = "Movimentação interna";
-                t.catSource = Categorizer.SRC_AUTO;
-                t.suggestedCat = "";
-                t.catKey = key;
-                if (t.tags == null || !t.tags.contains("movimentacao-interna")) {
-                    t.tags = (t.tags == null || t.tags.isEmpty()
-                            ? "open-finance" : t.tags) + ",movimentacao-interna";
+            int repaired = PluggyImport.migrateStoredFlow(
+                    stored, owners, learnedInternal);
+            if (repaired > 0) {
+                for (PluggyImport.Tx pt : stored) {
+                    Tx t = back.get(pt);
+                    t.cat = pt.cat;
+                    t.tags = pt.tags;
+                    t.catSource = pt.catSource;
+                    t.catKey = pt.catKey;
+                    t.suggestedCat = pt.suggestedCat;
                 }
                 changed = true;
+            }
+            if (prefs.getInt("flow_repair_version", 0)
+                    < PluggyImport.FLOW_REPAIR_VERSION) {
+                if (changed) save();
+                prefs.edit().putInt("flow_repair_version",
+                        PluggyImport.FLOW_REPAIR_VERSION).apply();
+                changed = false;
             }
         }
         for (Tx t : txs) {
@@ -2300,11 +2226,11 @@ public class MainActivity extends Activity {
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
             if (pulling) {
-                float threshold = dp(76);
+                float threshold = dp(48);
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_MOVE: {
                         float dy = Math.max(0f, ev.getY() - downY);
-                        float pull = Math.min(dp(130), dy * 0.55f);
+                        float pull = Math.min(dp(110), dy * 0.7f);
                         setPullState(pull, threshold);
                         View child = getChildAt(0);
                         if (child != null) child.setTranslationY(pull);
@@ -2313,7 +2239,7 @@ public class MainActivity extends Activity {
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL: {
                         float dy = Math.max(0f, ev.getY() - downY);
-                        float pull = Math.min(dp(130), dy * 0.55f);
+                        float pull = Math.min(dp(110), dy * 0.7f);
                         pulling = false;
                         View child = getChildAt(0);
                         if (child != null) {
@@ -9306,6 +9232,16 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    /** Indicativo visível da versão instalada, direto do pacote. */
+    String appVersionName() {
+        try {
+            String v = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+            if (v != null && !v.isEmpty()) return v;
+        } catch (Exception ignored) { }
+        return "1.3.4";
+    }
+
     void fillProfile() {
         profileDynamic.removeAllViews();
 
@@ -9330,6 +9266,16 @@ public class MainActivity extends Activity {
                 12.5f, Color.rgb(190, 220, 210), 500)));
         r.addView(mid, weightLp());
         prof.addView(r);
+        addSpace(prof, 10);
+        TextView versionTag = tvW("Meu Bolso " + appVersionName(),
+                12.5f, Color.rgb(190, 220, 210), 700);
+        versionTag.setBackground(glass(999));
+        versionTag.setPadding(dp(12), dp(5), dp(12), dp(5));
+        LinearLayout.LayoutParams vtLp = lp(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        versionTag.setLayoutParams(vtLp);
+        prof.addView(versionTag);
         profileDynamic.addView(prof);
 
         // seção Aparência (tema claro/escuro/sistema)
@@ -9671,11 +9617,7 @@ public class MainActivity extends Activity {
         aboutMid.setPadding(dp(12), 0, dp(8), 0);
         aboutMid.addView(wordmark(18, INK));
         addSpace(aboutMid, 2);
-        String versionName = "1.0.0";
-        try {
-            versionName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (Exception ignored) { }
-        aboutMid.addView(tvW("Meu Bolso • versão " + versionName, 12.5f, MUTED, 500));
+        aboutMid.addView(tvW("Meu Bolso " + appVersionName(), 12.5f, MUTED, 500));
         aboutRow.addView(aboutMid, weightLp());
         aboutCard.addView(aboutRow);
         View div2 = divider();

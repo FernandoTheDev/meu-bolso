@@ -201,6 +201,7 @@ public final class PluggyImport {
         public String catSource = "";
         public String catKey = "";
         public String suggestedCat = "";
+        public String profileId = "";   // dono do lançamento (migração local)
     }
 
     public static class Page {
@@ -675,13 +676,14 @@ public final class PluggyImport {
                 if (!t.countsFlow || t.cardPayment) continue;
                 String key = keyOf(t);
                 if (!keyHasOwner(key, firstName)) continue;
-                (t.income ? inKeys : outKeys).add(key);
+                (t.income ? inKeys : outKeys).add(t.profileId + "|" + key);
             }
             for (Tx t : txs) {
                 if (!t.countsFlow || t.cardPayment) continue;
                 if (Categorizer.SRC_LEARNED.equals(t.catSource)) continue;
                 String key = keyOf(t);
-                if (outKeys.contains(key) && inKeys.contains(key)) {
+                if (outKeys.contains(t.profileId + "|" + key)
+                        && inKeys.contains(t.profileId + "|" + key)) {
                     markInternal(t);
                 }
             }
@@ -695,6 +697,7 @@ public final class PluggyImport {
                 if (!b.countsFlow || b.cardPayment) continue;
                 if (Categorizer.SRC_LEARNED.equals(b.catSource)) continue;
                 if (a.income == b.income || a.cents != b.cents) continue;
+                if (!a.profileId.equals(b.profileId)) continue;
                 if (Math.abs(a.ts - b.ts) > 7L * 24 * 3600 * 1000) continue;
                 if (!looksLikeTransfer(a.desc) || !looksLikeTransfer(b.desc)) continue;
                 String keyA = keyOf(a);
@@ -739,6 +742,7 @@ public final class PluggyImport {
             for (Tx expense : txs) {
                 if (expense.income || !expense.countsFlow || expense.cardPayment) continue;
                 if (used.contains(expense)) continue;
+                if (!refund.profileId.equals(expense.profileId)) continue;
                 if (Categorizer.SRC_LEARNED.equals(expense.catSource)
                         || Categorizer.SRC_MANUAL.equals(expense.catSource)) continue;
                 if (expense.cents != refund.cents) continue;
@@ -818,6 +822,122 @@ public final class PluggyImport {
                 t.countsFlow = true;
             }
         }
+    }
+
+
+    /** Versão da migração de reparo do fluxo gravado no aparelho. */
+    public static final int FLOW_REPAIR_VERSION = 1;
+
+    /**
+     * Migração de reparo (1.3.4): recalcula do zero TODAS as marcas
+     * automáticas de movimentação interna e par de estorno dos
+     * lançamentos importados já gravados, e só então reaplica as regras
+     * atuais. A varredura da 1.3.3 tentava desfazer marca a marca e
+     * desistia se existisse qualquer perna oposta da mesma contraparte,
+     * se a chave viesse vazia ou se a origem gravada parecesse manual:
+     * no aparelho real o Pix para terceiro continuou fora do fluxo.
+     * Aqui marca automática antiga não é prova de nada: sai tudo, e só
+     * volta o que as regras de hoje provam (reserva/aplicação, conta
+     * própria, par ida/volta da mesma contraparte, devolução um para
+     * um). O que a pessoa marcou na mão ou ensinou explicitamente
+     * (origem manual/aprendida ou associação aprendida de movimentação
+     * interna) nunca é tocado. Idempotente: rodar de novo não muda nada.
+     * Retorna quantos lançamentos mudaram.
+     */
+    public static int migrateStoredFlow(List<Tx> txs,
+                                        Map<String, String> ownerNames,
+                                        Set<String> learnedInternalKeys) {
+        if (txs == null) return 0;
+        Map<Tx, String> before = new LinkedHashMap<Tx, String>();
+        for (Tx t : txs) before.put(t, flowSignature(t));
+
+        // 1) Limpa marca automática antiga. Manual/aprendido fica.
+        for (Tx t : txs) {
+            if (t.tags == null) t.tags = "open-finance";
+            if (isProtected(t, learnedInternalKeys)) continue;
+            t.tags = stripTag(t.tags, "movimentacao-interna");
+            t.tags = stripTag(t.tags, "estorno-par");
+            if (!isRefund(t.desc, "")) t.tags = stripTag(t.tags, "estorno");
+            if ("Movimentação interna".equals(t.cat)
+                    || "Estorno".equals(t.cat)) {
+                t.cat = "Outros";
+                t.catSource = "";
+                t.suggestedCat = "";
+            }
+            t.countsFlow = !t.cardPayment
+                    && !t.tags.contains("pagamento-fatura")
+                    && !t.tags.contains("duplicado-pendente")
+                    && !t.tags.contains("financiamento");
+            if (t.tags.contains("financiamento")) {
+                t.cat = "Financiamento";
+                t.tags += ",movimentacao-interna";
+            }
+            if (t.catKey == null || t.catKey.isEmpty()) {
+                t.catKey = Categorizer.extractKey(t.desc);
+            }
+        }
+
+        // 2) Reaplica as regras atuais, por perfil.
+        Map<String, List<Tx>> byProfile = new LinkedHashMap<String, List<Tx>>();
+        for (Tx t : txs) {
+            List<Tx> list = byProfile.get(t.profileId);
+            if (list == null) {
+                list = new ArrayList<Tx>();
+                byProfile.put(t.profileId, list);
+            }
+            list.add(t);
+        }
+        for (Map.Entry<String, List<Tx>> e : byProfile.entrySet()) {
+            String owner = ownerNames == null ? ""
+                    : ownerNames.get(e.getKey());
+            if (owner == null) owner = "";
+            // Devolução primeiro: se o par ida/volta marcar o gasto
+            // como interno antes, o casamento um para um não o vê.
+            for (Tx t : e.getValue()) {
+                if (!t.income || isProtected(t, learnedInternalKeys)) continue;
+                if (!isRefund(t.desc, "")) continue;
+                t.cat = "Estorno";
+                t.catSource = Categorizer.SRC_AUTO;
+                t.suggestedCat = "";
+                t.countsFlow = false;
+                if (!t.tags.contains("estorno")) t.tags += ",estorno";
+            }
+            markRefundPairs(e.getValue());
+            for (Tx t : e.getValue()) {
+                if (isProtected(t, learnedInternalKeys)) continue;
+                if (!t.countsFlow) continue;
+                if (isInternalMovement(t.desc, t.operationType, owner)) {
+                    markInternal(t);
+                }
+            }
+            markInternalPairs(e.getValue(), owner);
+        }
+
+        int changed = 0;
+        for (Tx t : txs) {
+            if (!flowSignature(t).equals(before.get(t))) changed++;
+        }
+        return changed;
+    }
+
+    static boolean isProtected(Tx t, Set<String> learnedInternalKeys) {
+        if (Categorizer.SRC_MANUAL.equals(t.catSource)
+                || Categorizer.SRC_LEARNED.equals(t.catSource)) return true;
+        if (learnedInternalKeys == null) return false;
+        String key = keyOf(t);
+        return !key.isEmpty() && learnedInternalKeys.contains(
+                t.profileId + "|" + (t.income ? "in" : "out") + "|" + key);
+    }
+
+    static String stripTag(String tags, String tag) {
+        String out = tags.replace("," + tag, "").replace(tag + ",", "")
+                .replace(tag, "");
+        return out.isEmpty() ? "open-finance" : out;
+    }
+
+    static String flowSignature(Tx t) {
+        return t.cat + "|" + t.catSource + "|" + t.tags + "|"
+                + t.countsFlow + "|" + t.suggestedCat;
     }
 
     static void markInternal(Tx t) {
