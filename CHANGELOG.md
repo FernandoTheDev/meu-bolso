@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.1 (versionCode 24) — 2026-12-30
+- Correção do Open Finance: movimentação interna não infla mais o mês.
+  Aplicação, resgate, caixinha/reserva/cofrinho, transferência entre
+  contas próprias e Pix para si mesmo continuam no extrato e no saldo,
+  mas não contam como entrada nem gasto, igual à análise do banco. O
+  import agora lê operationType, status e descriptionRaw da Pluggy.
+- Agendado e parcela com data futura (PENDING) não contam no mês até a
+  data chegar; compra de cartão pendente já realizada continua contando.
+  PENDING e POSTED do mesmo lançamento com ids diferentes não duplicam:
+  fica o POSTED e o antigo sai do fluxo sem sumir do extrato.
+- Categoria também pela descrição, porque no Passport a category da
+  Pluggy costuma vir nula e quase tudo caía em Outros. Jogos de azar,
+  Taxas, Rendimentos, Mercado, Transporte, Saúde, Contas, Moradia,
+  Lazer e Salário/Freela agora são reconhecidos pela descrição.
+- Sincronizar de novo reclassifica os lançamentos já importados, sem
+  apagar dados nem desconectar: os totais do mês se corrigem sozinhos.
+- Layout sem truncamento: descrição e perfil no Extrato, nome da conta
+  na home e rótulos das Estatísticas cabem inteiros (quebra em duas
+  linhas ou fonte que encolhe), sem reticências; chips de sugestão do
+  assistente ganham esmaecimento na borda indicando rolagem.
+
 ## 1.2.0 (versionCode 23) — 2026-12-30
 - Open Finance pessoal via Pluggy Passport, somente leitura, pensado
   para uso do casal sem servidor: cada perfil cola as próprias
