@@ -27,6 +27,9 @@ public final class PluggyImportTest {
         testPlanIdempotent();
         testProfileSeparation();
         testHttpErrors();
+        testDecemberFixture();
+        testInternalAndPending();
+        testCategoryByDescription();
         System.out.println("PluggyImport: " + checks + " verificações, "
                 + failures + " falhas");
         if (failures > 0) System.exit(1);
@@ -237,6 +240,156 @@ public final class PluggyImportTest {
                 PluggyImport.httpErrorMessage(429).contains("esperar"));
         check("500 preserva dados locais",
                 PluggyImport.httpErrorMessage(500).contains("ficaram como estavam"));
+    }
+
+    /**
+     * Regressão do print de 30/12/2026: o banco dizia gastos de dezembro
+     * de R$ 2.346,15 e o Bolso R$ 3.721,11, diferença de R$ 1.374,96 de
+     * movimentação interna contada como gasto (e a volta, como entrada).
+     * Fixture fictícia no formato Pluggy, sem category (como no Passport).
+     */
+    private static void testDecemberFixture() {
+        String json = "{\"results\":["
+                + txJson("d1", "2026-12-03", "Pix enviado para loja desconhecida", -1073.00, "DEBIT", "POSTED", "PIX") + ","
+                + txJson("d2", "2026-12-05", "Aposta Pixbet", -609.00, "DEBIT", "POSTED", "PIX") + ","
+                + txJson("d3", "2026-12-07", "Tarifa pacote de servicos", -207.00, "DEBIT", "POSTED", "PACOTE_TARIFA_SERVICOS") + ","
+                + txJson("d4", "2026-12-09", "Supermercado Exemplo", -300.00, "DEBIT", "POSTED", "CARTAO") + ","
+                + txJson("d5", "2026-12-11", "Farmacia Exemplo", -157.15, "DEBIT", "POSTED", "CARTAO") + ","
+                // movimentação interna: sai para a reserva e volta depois
+                + txJson("i1", "2026-12-04", "Dinheiro reservado", -1374.96, "DEBIT", "POSTED", "OUTROS") + ","
+                + txJson("i2", "2026-12-20", "Resgate aplicacao financeira", 1374.96, "CREDIT", "POSTED", "RESGATE_APLIC_FINANCEIRA") + ","
+                + txJson("r1", "2026-12-29", "Rendimentos", 0.13, "CREDIT", "POSTED", "RENDIMENTO_APLIC_FINANCEIRA")
+                + "]}";
+        long now = PluggyImport.parseDate("2026-12-30");
+        PluggyImport.Page page = PluggyImport.parseTransactions(
+                json, bankAccount(), "p1", "Fernando Exemplo", now);
+        long flowOut = 0, flowIn = 0, outros = 0;
+        for (PluggyImport.Tx t : page.txs) {
+            if (!t.countsFlow) continue;
+            if (t.income) flowIn += t.cents;
+            else {
+                flowOut += t.cents;
+                if ("Outros".equals(t.cat)) outros += t.cents;
+            }
+        }
+        checkEq("dezembro fecha com o banco: gastos 2.346,15", 234615L, flowOut);
+        checkEq("resgate não vira entrada do mês", 13L, flowIn);
+        checkEq("Outros deixa de ser 89%: só o não identificado", 107300L, outros);
+        checkEq("jogos de azar pela descrição", "Jogos de azar", page.txs.get(1).cat);
+        checkEq("taxas pelo operationType", "Taxas", page.txs.get(2).cat);
+        checkEq("mercado pela descrição", "Mercado", page.txs.get(3).cat);
+        checkEq("saúde pela descrição", "Saúde", page.txs.get(4).cat);
+        check("reserva fora do fluxo, dentro do extrato",
+                !page.txs.get(5).countsFlow
+                        && page.txs.get(5).tags.contains("movimentacao-interna"));
+        check("resgate fora do fluxo", !page.txs.get(6).countsFlow);
+        checkEq("rendimento categorizado", "Rendimentos", page.txs.get(7).cat);
+
+        // Re-sincronizar reclassifica o que já estava importado como Outros.
+        Set<String> existing = new HashSet<String>();
+        for (PluggyImport.Tx t : page.txs) existing.add(t.externalId);
+        PluggyImport.Plan plan = PluggyImport.plan(
+                page.txs, existing, new HashSet<String>());
+        checkEq("re-sync não cria de novo", 0, plan.toCreate.size());
+        checkEq("re-sync atualiza todos (reclassifica)",
+                page.txs.size(), plan.toUpdate.size());
+    }
+
+    private static String txJson(String id, String date, String desc, double amount,
+                                 String type, String status, String operationType) {
+        return "{\"id\":\"" + id + "\",\"date\":\"" + date + "\""
+                + ",\"description\":\"" + desc + "\""
+                + ",\"amount\":" + amount
+                + ",\"type\":\"" + type + "\""
+                + ",\"status\":\"" + status + "\""
+                + ",\"operationType\":\"" + operationType + "\""
+                + ",\"category\":null}";
+    }
+
+    private static void testInternalAndPending() {
+        long now = PluggyImport.parseDate("2026-12-30");
+        String json = "{\"results\":["
+                // agendado futuro: fora do mês
+                + txJson("f1", "2027-01-05", "Boleto agendado", -500, "DEBIT", "PENDING", "BOLETO") + ","
+                // compra pendente já realizada: conta
+                + txJson("f2", "2026-12-28", "Loja Exemplo", -80, "DEBIT", "PENDING", "CARTAO") + ","
+                // PENDING e POSTED do mesmo fato, ids diferentes
+                + txJson("f3", "2026-12-27", "Pix enviado para Maria Exemplo", -120, "DEBIT", "PENDING", "PIX") + ","
+                + txJson("f4", "2026-12-28", "Pix enviado para Maria Exemplo", -120, "DEBIT", "POSTED", "PIX") + ","
+                // Pix para outra pessoa no mesmo banco NÃO é interno
+                + txJson("f5", "2026-12-26", "Pix enviado para Joao Exemplo", -200, "DEBIT", "POSTED", "TRANSFERENCIA_MESMA_INSTITUICAO") + ","
+                // Pix para si mesmo, nome completo
+                + txJson("f6", "2026-12-25", "Pix enviado para Fernando Exemplo", -300, "DEBIT", "POSTED", "PIX")
+                + "]}";
+        PluggyImport.Page page = PluggyImport.parseTransactions(
+                json, bankAccount(), "p1", "Fernando Exemplo", now);
+        check("agendado futuro fora do fluxo", !page.txs.get(0).countsFlow
+                && page.txs.get(0).tags.contains("pendente-futuro"));
+        check("pendente já realizado conta", page.txs.get(1).countsFlow);
+        check("pix para outra pessoa conta", page.txs.get(4).countsFlow);
+        check("pix para si mesmo é interno", !page.txs.get(5).countsFlow);
+
+        // Dedupe: sem existir no aparelho, só o POSTED é criado.
+        PluggyImport.Plan plan = PluggyImport.plan(page.txs,
+                new HashSet<String>(), new HashSet<String>());
+        boolean pendingCreated = false;
+        for (PluggyImport.Tx t : plan.toCreate) {
+            if (t.externalId.endsWith(":f3")) pendingCreated = true;
+        }
+        check("PENDING duplicado não é criado", !pendingCreated);
+        checkEq("duplicado contado", 1, plan.duplicatesInPayload);
+
+        // Dedupe: PENDING já importado antes vira update fora do fluxo.
+        String json2 = "{\"results\":["
+                + txJson("f3", "2026-12-27", "Pix enviado para Maria Exemplo", -120, "DEBIT", "PENDING", "PIX") + ","
+                + txJson("f4", "2026-12-28", "Pix enviado para Maria Exemplo", -120, "DEBIT", "POSTED", "PIX")
+                + "]}";
+        PluggyImport.Page page2 = PluggyImport.parseTransactions(
+                json2, bankAccount(), "p1", "Fernando Exemplo", now);
+        Set<String> existing = new HashSet<String>();
+        existing.add("pluggy:p1:f3");
+        PluggyImport.Plan plan2 = PluggyImport.plan(
+                page2.txs, existing, new HashSet<String>());
+        boolean pendingReclassified = false;
+        for (PluggyImport.Tx t : plan2.toUpdate) {
+            if (t.externalId.endsWith(":f3") && !t.countsFlow
+                    && t.tags.contains("duplicado-pendente")) {
+                pendingReclassified = true;
+            }
+        }
+        check("PENDING antigo reclassificado fora do fluxo", pendingReclassified);
+
+        // Par entre contas vinculadas: sai de uma, entra na outra.
+        PluggyImport.Account other = new PluggyImport.Account();
+        other.id = "acc-other";
+        other.type = "BANK";
+        String outJson = "{\"results\":[" + txJson("x1", "2026-12-15",
+                "Transferencia enviada", -700, "DEBIT", "POSTED", "TED") + "]}";
+        String inJson = "{\"results\":[" + txJson("x2", "2026-12-15",
+                "Transferencia recebida", 700, "CREDIT", "POSTED", "TED") + "]}";
+        List<PluggyImport.Tx> pair = new ArrayList<PluggyImport.Tx>();
+        pair.addAll(PluggyImport.parseTransactions(outJson, bankAccount(), "p1").txs);
+        pair.addAll(PluggyImport.parseTransactions(inJson, other, "p1").txs);
+        PluggyImport.plan(pair, new HashSet<String>(), new HashSet<String>());
+        check("par entre contas próprias fora do fluxo",
+                !pair.get(0).countsFlow && !pair.get(1).countsFlow);
+    }
+
+    private static void testCategoryByDescription() {
+        checkEq("bet vira jogos", "Jogos de azar",
+                PluggyImport.mapCategory("", "Betano aposta", false));
+        checkEq("juros vira taxas", "Taxas",
+                PluggyImport.mapCategory("", "Juros cheque especial", false));
+        checkEq("uber vira transporte", "Transporte",
+                PluggyImport.mapCategory("", "Uber viagem", false));
+        checkEq("aluguel vira moradia", "Moradia",
+                PluggyImport.mapCategory("", "Aluguel dezembro", false));
+        checkEq("restaurante vira lazer", "Lazer",
+                PluggyImport.mapCategory("", "Restaurante Exemplo", false));
+        checkEq("salario pela descricao", "Salário/Freela",
+                PluggyImport.mapCategory("", "Salario empresa", true));
+        checkEq("mercado pago não é mercado", "Outros",
+                PluggyImport.mapCategory("", "Pagamento Mercado Pago", false));
     }
 
     private static void check(String name, boolean ok) {
