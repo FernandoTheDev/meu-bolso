@@ -40,6 +40,7 @@ public final class PluggyImportTest {
         testRefundOneToOneAndRepair();
         testPullStates();
         testStoredFlowMigration();
+        testDebtInvoiceLogic();
         System.out.println("PluggyImport: " + checks + " verificações, "
                 + failures + " falhas");
         if (failures > 0) System.exit(1);
@@ -136,8 +137,10 @@ public final class PluggyImportTest {
                 && page.txs.get(1).cents == 25075);
         checkEq("categoria mercado", "Mercado", page.txs.get(1).cat);
         check("sem type usa sinal do amount", page.txs.get(2).income);
-        check("pagamento de fatura marcado", page.txs.get(3).cardPayment
-                && page.txs.get(3).tags.contains("pagamento-fatura"));
+        check("fatura sem compras no app é dívida externa contando",
+                page.txs.get(3).countsFlow && !page.txs.get(3).cardPayment
+                && PluggyImport.CAT_DEBT.equals(page.txs.get(3).cat)
+                && page.txs.get(3).tags.contains("divida-externa"));
         checkEq("refId estável com perfil", "pluggy:p1:t1", page.txs.get(0).externalId);
         checkEq("conta vinculada", "pluggy:p1:acc-bank",
                 page.txs.get(0).accountExternalId);
@@ -507,8 +510,9 @@ public final class PluggyImportTest {
                 back.get("pluggy:p1:acc-bank").lastTxTs == janTx.ts);
     }
 
-    /** Resíduo tipo os R$ 137,30: fatura parcial, empréstimo e estorno
-        com par não são gasto de dezembro na análise do banco. */
+    /** Fatura parcial de cartão com compras já no app não duplica;
+        parcela de empréstimo é saída de dívida; estorno com par sai
+        dos dois lados. */
     private static void testResidualDecember() {
         long now = PluggyImport.parseDate("2026-12-30");
         String json = "{\"results\":["
@@ -518,13 +522,21 @@ public final class PluggyImportTest {
                 + txJson("g4", "2026-12-09", "Supermercado Exemplo", -300.00, "DEBIT", "POSTED", "CARTAO") + ","
                 + txJson("g5", "2026-12-11", "Droga Raia Exemplo", -157.15, "DEBIT", "POSTED", "CARTAO") + ","
                 // resíduo de 137,30 que o banco não conta como gasto
-                + txJson("x1", "2026-12-12", "Pagamento parcial fatura", -80.00, "DEBIT", "POSTED", "OUTROS") + ","
+                + txJson("x1", "2026-12-12", "Pagamento parcial fatura Cartão Exemplo", -80.00, "DEBIT", "POSTED", "OUTROS") + ","
                 + txJson("x2", "2026-12-13", "Parcela emprestimo", -37.30, "DEBIT", "POSTED", "OPERACAO_CREDITO") + ","
                 + txJson("x3", "2026-12-14", "Compra loja exemplo", -20.00, "DEBIT", "POSTED", "CARTAO") + ","
                 + txJson("x4", "2026-12-16", "Estorno compra loja exemplo", 20.00, "CREDIT", "POSTED", "ESTORNO")
                 + "]}";
+        PluggyImport.DebtContext ctx = new PluggyImport.DebtContext();
+        PluggyImport.CardEvidence ev = new PluggyImport.CardEvidence();
+        ev.profileId = "p1";
+        ev.name = "Cartão Exemplo";
+        ev.hasPurchases = true;
+        ev.purchaseCents = 100000;
+        ev.invoiceCents = 100000;
+        ctx.cards.add(ev);
         PluggyImport.Page page = PluggyImport.parseTransactions(
-                json, bankAccount(), "p1", "Fernando Exemplo", now);
+                json, bankAccount(), "p1", "Fernando Exemplo", now, null, ctx);
         PluggyImport.plan(page.txs, new HashSet<String>(),
                 new HashSet<String>(), "Fernando Exemplo");
         long flowOut = 0, flowIn = 0;
@@ -532,13 +544,14 @@ public final class PluggyImportTest {
             if (!t.countsFlow) continue;
             if (t.income) flowIn += t.cents; else flowOut += t.cents;
         }
-        checkEq("dezembro com resíduo fecha em 2.346,15", 234615L, flowOut);
+        checkEq("dezembro: consumo 2.346,15 + parcela de dívida 37,30",
+                238345L, flowOut);
         checkEq("estorno não vira entrada", 0L, flowIn);
-        check("pagamento parcial de fatura fora do fluxo",
-                !page.txs.get(5).countsFlow);
-        check("parcela de empréstimo fora do fluxo",
-                !page.txs.get(6).countsFlow
-                        && "Financiamento".equals(page.txs.get(6).cat));
+        check("pagamento parcial de fatura vinculada fora do fluxo",
+                !page.txs.get(5).countsFlow && page.txs.get(5).cardPayment);
+        check("parcela de empréstimo conta como dívida",
+                page.txs.get(6).countsFlow
+                && PluggyImport.CAT_DEBT.equals(page.txs.get(6).cat));
         check("gasto estornado sai do fluxo com o par",
                 !page.txs.get(7).countsFlow && !page.txs.get(8).countsFlow);
         check("empréstimo pela descrição",
@@ -580,7 +593,7 @@ public final class PluggyImportTest {
         check("transferência própria entrando fora do fluxo",
                 !page.txs.get(3).countsFlow);
         check("empréstimo não é renda", !page.txs.get(4).countsFlow
-                && "Financiamento".equals(page.txs.get(4).cat));
+                && PluggyImport.CAT_DEBT.equals(page.txs.get(4).cat));
         check("estorno não vira entrada", !page.txs.get(5).countsFlow);
         check("resgate voltando fora do fluxo", !page.txs.get(6).countsFlow);
     }
@@ -783,6 +796,215 @@ public final class PluggyImportTest {
                 stored, owners, learnedKeys);
         checkEq("migração idempotente", 0, again);
         check("idempotente mantém Vitor contando", vitor.countsFlow);
+    }
+
+
+    /**
+     * Caso real de 30/12/2026: Mercado Pago dizia R$ 2.346,15 de
+     * gastos em dezembro e o Bolso R$ 2.138,25. A diferença exata de
+     * R$ 207,90 era um Pix para Nu Pagamentos S.A., fatura atrasada
+     * renegociada de cartão externo, excluído como se as compras já
+     * estivessem no app. Não estavam.
+     */
+    private static void testDebtInvoiceLogic() {
+        long now = PluggyImport.parseDate("2026-12-30");
+        String nuJson = "{\"results\":["
+                + txJson("nu1", "2026-12-15",
+                        "Pix enviado Nu Pagamentos S.A. fatura atrasada renegociada",
+                        -207.90, "DEBIT", "POSTED", "PIX")
+                + "]}";
+        // Sem cartão Nubank vinculado e sem compras no app: dívida externa.
+        PluggyImport.Page external = PluggyImport.parseTransactions(
+                nuJson, bankAccount(), "p1", "Fernando Exemplo", now);
+        PluggyImport.Tx nu = external.txs.get(0);
+        check("caso real R$ 207,90 conta como saída do mês", nu.countsFlow);
+        checkEq("caso real cai em Dívidas e financiamentos",
+                PluggyImport.CAT_DEBT, nu.cat);
+        check("caso real não é perna de fatura vinculada",
+                !nu.cardPayment && nu.tags.contains("divida-externa"));
+
+        // Mesmo pagamento com cartão vinculado e compras já no app:
+        // fora do fluxo, sem duplicar o gasto das compras.
+        PluggyImport.DebtContext tracked = new PluggyImport.DebtContext();
+        PluggyImport.CardEvidence nubank = new PluggyImport.CardEvidence();
+        nubank.profileId = "p1";
+        nubank.name = "Nubank";
+        nubank.hasPurchases = true;
+        nubank.purchaseCents = 50000;
+        nubank.invoiceCents = 20790;
+        tracked.cards.add(nubank);
+        PluggyImport.Page linked = PluggyImport.parseTransactions(
+                nuJson, bankAccount(), "p1", "Fernando Exemplo", now,
+                null, tracked);
+        check("fatura vinculada com compras fora do fluxo",
+                !linked.txs.get(0).countsFlow
+                && linked.txs.get(0).cardPayment
+                && linked.txs.get(0).tags.contains("pagamento-fatura"));
+
+        // Cartão local com compras lançadas também prova duplicação.
+        PluggyImport.DebtContext local = new PluggyImport.DebtContext();
+        PluggyImport.CardEvidence localCard = new PluggyImport.CardEvidence();
+        localCard.name = "Nubank Roxinho";
+        localCard.hasPurchases = true;
+        localCard.purchaseCents = 30000;
+        local.cards.add(localCard);
+        PluggyImport.Page localPage = PluggyImport.parseTransactions(
+                nuJson, bankAccount(), "p1", "Fernando Exemplo", now,
+                null, local);
+        check("fatura de cartão local com compras fora do fluxo",
+                !localPage.txs.get(0).countsFlow);
+
+        // Pagamento maior que tudo que foi comprado no app é dívida
+        // de fora, mesmo com cartão vinculado.
+        nubank.purchaseCents = 10000;
+        nubank.invoiceCents = 10000;
+        PluggyImport.Page bigger = PluggyImport.parseTransactions(
+                nuJson, bankAccount(), "p1", "Fernando Exemplo", now,
+                null, tracked);
+        check("pagamento maior que compras no app conta como dívida",
+                bigger.txs.get(0).countsFlow
+                && PluggyImport.CAT_DEBT.equals(bigger.txs.get(0).cat));
+
+        // Contraparte é o dono: transferência própria, mesmo citando
+        // instituição financeira.
+        String ownJson = "{\"results\":["
+                + txJson("own1", "2026-12-15",
+                        "Pix enviado para Fernando Exemplo Nu Pagamentos",
+                        -500.00, "DEBIT", "POSTED", "PIX")
+                + "]}";
+        PluggyImport.Page own = PluggyImport.parseTransactions(
+                ownJson, bankAccount(), "p1", "Fernando Exemplo", now);
+        PluggyImport.plan(own.txs, new HashSet<String>(),
+                new HashSet<String>(), "Fernando Exemplo");
+        check("pix para o dono em instituição é conta própria",
+                !own.txs.get(0).countsFlow
+                && "Movimentação interna".equals(own.txs.get(0).cat));
+
+        // Só o nome da instituição, sem sinal de fatura/dívida: não
+        // classifica como fatura sozinho. Conta em Outros e sugere.
+        String ambJson = "{\"results\":["
+                + txJson("amb1", "2026-12-15", "Pix enviado Nu Pagamentos S.A.",
+                        -207.90, "DEBIT", "POSTED", "PIX")
+                + "]}";
+        PluggyImport.Page amb = PluggyImport.parseTransactions(
+                ambJson, bankAccount(), "p1", "Fernando Exemplo", now);
+        check("instituição sozinha não vira fatura automática",
+                amb.txs.get(0).countsFlow
+                && "Outros".equals(amb.txs.get(0).cat)
+                && PluggyImport.CAT_DEBT.equals(amb.txs.get(0).suggestedCat)
+                && amb.txs.get(0).tags.contains("confirmar-divida"));
+
+        // Renegociação/quitação sai como dívida; empréstimo entrando
+        // não é renda.
+        String loanJson = "{\"results\":["
+                + txJson("l1", "2026-12-10", "Renegociacao emprestimo Banco Exemplo",
+                        -350.00, "DEBIT", "POSTED", "RENEGOCIACAO") + ","
+                + txJson("l2", "2026-12-11", "Quitacao financiamento veiculo",
+                        -1200.00, "DEBIT", "POSTED", "QUITACAO") + ","
+                + txJson("l3", "2026-12-12", "Emprestimo liberado",
+                        2000.00, "CREDIT", "POSTED", "OPERACAO_CREDITO")
+                + "]}";
+        PluggyImport.Page loans = PluggyImport.parseTransactions(
+                loanJson, bankAccount(), "p1", "Fernando Exemplo", now);
+        check("renegociação conta em Dívidas e financiamentos",
+                loans.txs.get(0).countsFlow
+                && PluggyImport.CAT_DEBT.equals(loans.txs.get(0).cat));
+        check("quitação conta em Dívidas e financiamentos",
+                loans.txs.get(1).countsFlow
+                && PluggyImport.CAT_DEBT.equals(loans.txs.get(1).cat));
+        check("entrada de empréstimo fora da renda",
+                !loans.txs.get(2).countsFlow);
+
+        // Lançamento antigo gravado excluído como fatura (só a marca
+        // antiga guarda o sinal) volta como dívida externa na
+        // migração; correção manual fica; rodar de novo não muda.
+        List<PluggyImport.Tx> stored = new ArrayList<PluggyImport.Tx>();
+        PluggyImport.Tx oldNu = manualTx("Pix enviado Nu Pagamentos S.A.",
+                false, 20790, "2026-12-15", "acc-a",
+                "open-finance,pagamento-fatura");
+        oldNu.cat = "Cartão de crédito";
+        oldNu.cardPayment = true;
+        oldNu.countsFlow = false;
+        oldNu.profileId = "p1";
+        PluggyImport.Tx manual = manualTx("Pix enviado Nu Pagamentos S.A.",
+                false, 10000, "2026-12-16", "acc-a",
+                "open-finance,pagamento-fatura");
+        manual.cat = "Outros";
+        manual.catSource = Categorizer.SRC_MANUAL;
+        manual.cardPayment = true;
+        manual.countsFlow = false;
+        manual.profileId = "p1";
+        PluggyImport.Tx oldLoan = manualTx("Parcela emprestimo",
+                false, 3730, "2026-12-13", "acc-a",
+                "open-finance,movimentacao-interna,financiamento");
+        oldLoan.cat = "Financiamento";
+        oldLoan.countsFlow = false;
+        oldLoan.profileId = "p1";
+        stored.add(oldNu); stored.add(manual); stored.add(oldLoan);
+        Map<String, String> owners = new HashMap<String, String>();
+        owners.put("p1", "Fernando Exemplo");
+        int changed = PluggyImport.migrateStoredFlow(
+                stored, owners, new HashSet<String>(), null, null);
+        check("migração reprocessa fatura antiga excluída", changed > 0);
+        check("Pix Nu antigo volta como dívida externa",
+                oldNu.countsFlow && !oldNu.cardPayment
+                && PluggyImport.CAT_DEBT.equals(oldNu.cat)
+                && oldNu.tags.contains("divida-externa"));
+        check("parcela antiga volta como saída de dívida",
+                oldLoan.countsFlow
+                && PluggyImport.CAT_DEBT.equals(oldLoan.cat));
+        check("correção manual preservada na migração",
+                !manual.countsFlow && "Outros".equals(manual.cat));
+        int again = PluggyImport.migrateStoredFlow(
+                stored, owners, new HashSet<String>(), null, null);
+        checkEq("migração de dívida idempotente", 0, again);
+        check("idempotente mantém Nu contando", oldNu.countsFlow);
+
+        // Aprendizado por contraparte: Nu como dívida ou conta
+        // própria manda na sincronização seguinte.
+        List<Categorizer.Association> learned =
+                new ArrayList<Categorizer.Association>();
+        Categorizer.learn(learned, "p1",
+                Categorizer.extractKey("Pix enviado Nu Pagamentos S.A."),
+                "Nu", PluggyImport.CAT_DEBT, false, true, now);
+        PluggyImport.Page learnedPage = PluggyImport.parseTransactions(
+                ambJson, bankAccount(), "p1", "Fernando Exemplo", now,
+                learned, null);
+        check("aprendido Nu dívida aplica sozinho",
+                learnedPage.txs.get(0).countsFlow
+                && PluggyImport.CAT_DEBT.equals(learnedPage.txs.get(0).cat)
+                && Categorizer.SRC_LEARNED.equals(
+                        learnedPage.txs.get(0).catSource));
+        List<Categorizer.Association> learnedInternal =
+                new ArrayList<Categorizer.Association>();
+        Categorizer.learn(learnedInternal, "p1",
+                Categorizer.extractKey("Pix enviado Nu Pagamentos S.A."),
+                "Nu", "Movimentação interna", false, true, now);
+        PluggyImport.Page learnedIntPage = PluggyImport.parseTransactions(
+                ambJson, bankAccount(), "p1", "Fernando Exemplo", now,
+                learnedInternal, null);
+        check("aprendido Nu conta própria sai do fluxo",
+                !learnedIntPage.txs.get(0).countsFlow
+                && "Movimentação interna".equals(
+                        learnedIntPage.txs.get(0).cat));
+
+        // Ambiguidade com volta do mesmo valor em outra conta vira
+        // transferência própria pelo par, e a sugestão some.
+        List<PluggyImport.Tx> pair = new ArrayList<PluggyImport.Tx>();
+        PluggyImport.Tx outAmb = manualTx("Pix enviado Nu Pagamentos S.A.",
+                false, 20790, "2026-12-15", "acc-a",
+                "open-finance,instituicao-financeira,confirmar-divida");
+        outAmb.cat = "Outros";
+        outAmb.suggestedCat = PluggyImport.CAT_DEBT;
+        outAmb.profileId = "p1";
+        PluggyImport.Tx inAmb = manualTx("Pix recebido Nu Pagamentos S.A.",
+                true, 20790, "2026-12-16", "acc-b", "open-finance");
+        inAmb.profileId = "p1";
+        pair.add(outAmb); pair.add(inAmb);
+        PluggyImport.markInternalPairs(pair, "Fernando Exemplo");
+        check("ambíguo com volta vira transferência própria",
+                !outAmb.countsFlow && !inAmb.countsFlow
+                && outAmb.suggestedCat.isEmpty());
     }
 
     /** Estados curtos do swipe para sincronizar na home. */
