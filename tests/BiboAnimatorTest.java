@@ -157,6 +157,37 @@ public class BiboAnimatorTest {
         check(calmRange < (maxSway - minSway) * 0.6f,
                 "movimento reduzido balança bem menos");
 
+        // Entrada: olho cifrão e chuva de moedas sobem suaves.
+        BiboAnimator money = new BiboAnimator(0, new Random(5));
+        money.react(BiboAnimator.MONEY, 2600, 0);
+        run(money, 0, 700);
+        check(money.pose().moneyEyes > 0.5f, "entrada olho cifrao");
+        check(money.pose().moneyRain > 0.5f, "entrada chuva de moedas");
+        run(money, 716, 4200);
+        check(money.pose().moneyEyes < 0.05f
+                && money.pose().moneyRain < 0.05f,
+                "moedas somem suave no ocioso");
+
+        // Gasto: choro com lágrimas, depois volta ao ocioso vivo.
+        BiboAnimator cry = new BiboAnimator(0, new Random(6));
+        cry.react(BiboAnimator.CRY, 2200, 0);
+        run(cry, 0, 700);
+        check(cry.pose().tears > 0.5f, "gasto chora");
+        run(cry, 716, 3800);
+        check(cry.pose().tears < 0.05f, "choro passa e volta ocioso");
+
+        // Scroll rápido: tonto nas duas direções, sem salto ao
+        // interromper uma reação pela outra.
+        BiboAnimator dizzy = new BiboAnimator(0, new Random(8));
+        dizzy.react(BiboAnimator.DIZZY_DOWN, 1500, 0);
+        run(dizzy, 0, 400);
+        check(dizzy.pose().dizzy > 0.4f, "scroll baixo tonto");
+        dizzy.react(BiboAnimator.DIZZY_UP, 1500, 400);
+        float dizzyDelta = run(dizzy, 416, 900);
+        check(dizzyDelta < 0.35f, "troca de tontura sem salto");
+        run(dizzy, 916, 3600);
+        check(dizzy.pose().dizzy < 0.05f, "tontura passa");
+
         System.out.println("BiboAnimator: " + checks + " verificações, "
                 + failures + " falhas");
         if (failures > 0) System.exit(1);

@@ -50,6 +50,10 @@ public class MascotView extends View {
     public static final int WORRIED = BiboAnimator.WORRIED;
     public static final int THINKING = BiboAnimator.THINKING;
     public static final int SUNGLASSES = BiboAnimator.SUNGLASSES;
+    public static final int MONEY = BiboAnimator.MONEY;
+    public static final int CRY = BiboAnimator.CRY;
+    public static final int DIZZY_DOWN = BiboAnimator.DIZZY_DOWN;
+    public static final int DIZZY_UP = BiboAnimator.DIZZY_UP;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     // Reusados a cada quadro: alocar RectF/Path/shader por desenho só
@@ -111,6 +115,11 @@ public class MascotView extends View {
         invalidate();
     }
 
+    private Runnable tapListener;
+
+    /** Avisado a cada toque (som do Bibo, por exemplo). */
+    public void setTapListener(Runnable r) { tapListener = r; }
+
     /** Ouvindo o usuário digitar na conversa com o Bibo. */
     public void setListening(boolean on) {
         animator.setListening(on, System.currentTimeMillis());
@@ -168,6 +177,7 @@ public class MascotView extends View {
             // Cada toque, uma reação diferente, sempre misturando da
             // pose atual para a próxima, sem corte.
             animator.tap(System.currentTimeMillis());
+            if (tapListener != null) tapListener.run();
             performClick();
             return true;
         }
@@ -385,6 +395,63 @@ public class MascotView extends View {
         }
 
         // Detalhes de expressão, todos com entrada e saída suaves.
+        if (!small && pose.moneyRain > 0.02f) {
+            // Chuva de moedas: posições pseudoaleatórias estáveis por
+            // moeda, caindo em loop com giro simulado pela largura.
+            for (int i = 0; i < 14; i++) {
+                float seed = (i * 0.6180339f) % 1f;
+                float speed = 0.55f + seed * 0.7f;
+                float fall = ((now / 1000f) * speed + seed * 3f) % 1.15f;
+                float x = cx + (seed * 2f - 1f) * 0.52f * s
+                        + 0.03f * s * (float) Math.sin(now / 300.0 + i);
+                float y = cy - 0.62f * s + fall * 1.15f * s;
+                float r = (0.030f + seed * 0.022f) * s;
+                float squish = Math.abs((float) Math.cos(now / 180.0 + i * 1.7));
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(alpha(MainActivity.ACCENT,
+                        pose.moneyRain * (1f - fall * 0.55f)));
+                canvas.drawOval(rect(x - r * (0.25f + 0.75f * squish), y - r,
+                        x + r * (0.25f + 0.75f * squish), y + r), paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(0.008f * s);
+                paint.setColor(alpha(blend(MainActivity.ACCENT, Color.BLACK, 0.3f),
+                        pose.moneyRain * (1f - fall * 0.55f)));
+                canvas.drawOval(rect(x - r * 0.7f * (0.25f + 0.75f * squish),
+                        y - r * 0.7f, x + r * 0.7f * (0.25f + 0.75f * squish),
+                        y + r * 0.7f), paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
+        }
+        if (!small && pose.tears > 0.02f) {
+            // Lágrimas escorrendo dos olhos, gotas em loop.
+            for (int side = -1; side <= 1; side += 2) {
+                for (int i = 0; i < 3; i++) {
+                    float fall = ((now / 650f) + i * 0.33f
+                            + (side > 0 ? 0.17f : 0f)) % 1f;
+                    float x = cx + side * 0.155f * s;
+                    float y = cy + 0.01f * s + fall * 0.34f * s;
+                    float r = 0.026f * s * (1f - fall * 0.4f);
+                    Path drop = tmpPath; drop.reset();
+                    drop.moveTo(x, y - r * 1.7f);
+                    drop.quadTo(x + r, y + r * 0.4f, x, y + r);
+                    drop.quadTo(x - r, y + r * 0.4f, x, y - r * 1.7f);
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(alpha(Color.rgb(120, 200, 230),
+                            pose.tears * (1f - fall * 0.7f)));
+                    canvas.drawPath(drop, paint);
+                }
+            }
+        }
+        if (!small && pose.dizzy > 0.02f) {
+            // Estrelinhas girando em volta da cabeça, tonto.
+            for (int i = 0; i < 3; i++) {
+                double ang = now / 320.0 + i * (Math.PI * 2.0 / 3.0);
+                float x = cx + (float) Math.cos(ang) * 0.42f * s;
+                float y = cy - 0.42f * s + (float) Math.sin(ang) * 0.10f * s;
+                sparkle(canvas, x, y, 0.045f * s, MainActivity.ACCENT,
+                        pose.dizzy);
+            }
+        }
         if (!small) {
             float tw = 0.5f + 0.5f * (float) Math.sin(now / 240.0);
             sparkle(canvas, cx - 0.45f * s, cy - 0.36f * s,
@@ -446,7 +513,7 @@ public class MascotView extends View {
         float eyeY = cy - 0.055f * s;
         float eyeDX = 0.155f * s;
         float arcAmt = Math.max(pose.happyEyes, pose.closedEyes);
-        float ballAmt = (1f - arcAmt) * (1f - pose.sunglasses);
+        float ballAmt = (1f - arcAmt) * (1f - pose.sunglasses) * (1f - pose.moneyEyes);
         if (ballAmt > 0.02f) {
             float eyeR = 0.046f * s * (1f + 0.18f * pose.mouthOpen);
             float px = pose.lookX * 0.030f * s;
@@ -469,6 +536,21 @@ public class MascotView extends View {
                     }
                 }
             }
+        }
+        if (pose.moneyEyes > 0.02f) {
+            // Olho virando cifrão: o símbolo cresce no lugar da bolinha.
+            paint.setStyle(Paint.Style.FILL);
+            if (font != null) paint.setTypeface(font);
+            paint.setTextAlign(Paint.Align.CENTER);
+            float size = 0.115f * s * (0.5f + 0.5f * pose.moneyEyes);
+            paint.setTextSize(size);
+            paint.setColor(alpha(blend(MainActivity.ACCENT, Color.BLACK, 0.35f),
+                    pose.moneyEyes));
+            for (int side = -1; side <= 1; side += 2) {
+                float ex = cx + side * eyeDX + pose.lookX * 0.02f * s;
+                canvas.drawText("R$", ex, eyeY + size * 0.36f, paint);
+            }
+            paint.setTextAlign(Paint.Align.LEFT);
         }
         if (arcAmt > 0.02f) {
             // A curvatura interpola entre ^ ^ feliz e arco de sono.

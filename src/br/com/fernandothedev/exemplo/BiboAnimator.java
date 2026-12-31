@@ -35,6 +35,10 @@ public final class BiboAnimator {
     public static final int TAP_WAVE = 9;
     public static final int TAP_SPIN = 10;
     public static final int LISTENING = 11;
+    public static final int MONEY = 12;      // entrada: olho cifrão, chuva de moedas
+    public static final int CRY = 13;        // gasto: choro
+    public static final int DIZZY_DOWN = 14; // scroll rápido para baixo
+    public static final int DIZZY_UP = 15;   // scroll rápido para cima
 
     /** Reações de toque em rodízio: nunca a mesma duas vezes seguidas. */
     private static final int[] TAP_REACTIONS = {
@@ -79,6 +83,10 @@ public final class BiboAnimator {
         public float earWiggle;
         public float lookX;
         public float lookY;
+        public float moneyEyes;   // olhos viram cifrão
+        public float moneyRain;   // moedas caindo ao redor
+        public float tears;       // lágrimas escorrendo
+        public float dizzy;       // estrelinhas girando na cabeça
 
         void copyFrom(Pose o) {
             sway = o.sway; bob = o.bob; tiltDeg = o.tiltDeg;
@@ -93,6 +101,8 @@ public final class BiboAnimator {
             thinkDots = o.thinkDots; sunglasses = o.sunglasses;
             coinLift = o.coinLift; earWiggle = o.earWiggle;
             lookX = o.lookX; lookY = o.lookY;
+            moneyEyes = o.moneyEyes; moneyRain = o.moneyRain;
+            tears = o.tears; dizzy = o.dizzy;
         }
 
         /** Maior salto entre duas poses, para o teste de continuidade. */
@@ -112,6 +122,9 @@ public final class BiboAnimator {
             m = Math.max(m, Math.abs(sunglasses - o.sunglasses));
             m = Math.max(m, Math.abs(lookX - o.lookX));
             m = Math.max(m, Math.abs(lookY - o.lookY));
+            m = Math.max(m, Math.abs(moneyEyes - o.moneyEyes));
+            m = Math.max(m, Math.abs(tears - o.tears));
+            m = Math.max(m, Math.abs(dizzy - o.dizzy));
             return m;
         }
     }
@@ -259,6 +272,7 @@ public final class BiboAnimator {
         t.pawAmount = 0f; t.pawWave = 0f; t.pawMode = 0f;
         t.sparkle = 0f; t.sweat = 0f; t.zzz = 0f; t.thinkDots = 0f;
         t.sunglasses = 0f; t.earWiggle = 0f;
+        t.moneyEyes = 0f; t.moneyRain = 0f; t.tears = 0f; t.dizzy = 0f;
 
         // Olhar: dirigido vence; senão vagueia de leve no ocioso.
         if (now < externalLookUntil) {
@@ -405,6 +419,82 @@ public final class BiboAnimator {
                 t.bob -= 0.12f * amp * Math.abs((float) Math.sin(time * 5.2));
                 t.earWiggle = 0.4f * amp * (float) Math.sin(time * 8.0);
                 break;
+            case MONEY: {
+                float e = Math.max(env, 0.75f);
+                t.moneyEyes = e;
+                t.moneyRain = e;
+                t.mouthSmile = 0.95f * e;
+                t.browLift = 0.9f * e;
+                t.bob -= 0.65f * amp * Math.abs((float) Math.sin(time * 8.5));
+                t.tiltDeg += 3f * amp * (float) Math.sin(time * 8.5);
+                t.pawAmount = e;
+                t.pawMode = 0f;
+                t.pawWave = (float) Math.sin(time * 12.0);
+                t.sparkle = e;
+                t.earWiggle = 1f * amp * (float) Math.sin(time * 12.0);
+                break;
+            }
+            case CRY: {
+                float e = Math.max(env, 0.8f);
+                t.tears = e;
+                t.browWorry = e;
+                t.mouthWorried = e;
+                t.closedEyes = 0.55f * e;
+                t.eyeOpen = Math.min(t.eyeOpen, 0.45f);
+                t.lookY = 0.4f;
+                t.bob += 0.22f * amp * e
+                        + 0.10f * amp * (float) Math.sin(time * 9.0) * e;
+                t.tiltDeg += 2.5f * amp * (float) Math.sin(time * 4.5);
+                t.sway *= 0.3f;
+                t.pawAmount = 0.8f * e;
+                t.pawMode = 2f;
+                break;
+            }
+            case DIZZY_DOWN: {
+                // Scroll rápido para baixo: ele é jogado para baixo,
+                // pula de volta para cima tonto, estrelinhas girando.
+                float throwDown = (float) Math.sin(
+                        Math.min(1f, progress * 1.6f) * Math.PI * 0.5);
+                float jumpBack = progress > 0.35f
+                        ? (float) Math.sin((progress - 0.35f) / 0.65f * Math.PI)
+                        : 0f;
+                t.bob += 0.9f * amp * throwDown * (1f - jumpBack)
+                        - 0.85f * amp * jumpBack;
+                t.squashY -= 0.10f * amp * throwDown * (1f - jumpBack);
+                t.squashX += 0.07f * amp * throwDown * (1f - jumpBack);
+                t.dizzy = Math.max(env, 0.7f);
+                t.mouthOpen = 0.8f * Math.max(env, 0.6f);
+                t.browLift = 0.8f;
+                t.tiltDeg += 9f * amp * (float) Math.sin(time * 10.0) * env;
+                t.lookX = 0.6f * (float) Math.sin(time * 9.0);
+                t.lookY = 0.5f * (float) Math.cos(time * 9.0);
+                t.pawAmount = env;
+                t.pawMode = 0f;
+                t.pawWave = (float) Math.sin(time * 14.0);
+                break;
+            }
+            case DIZZY_UP: {
+                // Scroll rápido para cima: ele cai, quica e fica tonto.
+                float fall = (float) Math.sin(progress * Math.PI);
+                t.bob += 1.05f * amp * fall;
+                float bounce = progress > 0.45f
+                        ? (float) Math.sin((progress - 0.45f) / 0.55f
+                                * Math.PI * 2.0) * (1f - progress)
+                        : 0f;
+                t.bob -= 0.5f * amp * Math.abs(bounce);
+                t.squashY -= 0.12f * amp * fall;
+                t.squashX += 0.09f * amp * fall;
+                t.dizzy = Math.max(env, 0.7f);
+                t.mouthOpen = 0.8f * Math.max(env, 0.6f);
+                t.browLift = 0.8f;
+                t.tiltDeg -= 9f * amp * (float) Math.sin(time * 10.0) * env;
+                t.lookX = -0.6f * (float) Math.sin(time * 9.0);
+                t.lookY = -0.5f * (float) Math.cos(time * 9.0);
+                t.pawAmount = env;
+                t.pawMode = 0f;
+                t.pawWave = (float) Math.sin(time * 14.0);
+                break;
+            }
             case IDLE:
             default:
                 break;
@@ -478,6 +568,10 @@ public final class BiboAnimator {
         c.earWiggle = mix(c.earWiggle, t.earWiggle, body);
         c.lookX = mix(c.lookX, t.lookX, face);
         c.lookY = mix(c.lookY, t.lookY, face);
+        c.moneyEyes = mix(c.moneyEyes, t.moneyEyes, face);
+        c.moneyRain = mix(c.moneyRain, t.moneyRain, body);
+        c.tears = mix(c.tears, t.tears, face);
+        c.dizzy = mix(c.dizzy, t.dizzy, face);
     }
 
     /** Moedinha pendurada: mola amortecida atrás do movimento do corpo. */
