@@ -205,7 +205,7 @@ public final class CaixaImport {
             if (e.getValue() < 0 || e.getValue() > MAX_CENTS) return null;
             sum += e.getValue();
         }
-        long tolerance = Math.max(100, s.netSalesCents / 100);
+        long tolerance = 100; // 1 real de arredondamento, não 1% da receita
         if (Math.abs(sum - s.netSalesCents) > tolerance) return null;
         for (PaymentKind p : PAYMENTS) {
             Long v = breakdown.get(p);
@@ -399,7 +399,9 @@ public final class CaixaImport {
         String prefix = s.summaryId + ":";
         Map<String, Existing> byRef = new LinkedHashMap<String, Existing>();
         for (Existing e : existing) {
-            if (e.kind == KIND && e.refId != null && e.refId.startsWith(prefix)) {
+            // segmento exato: resumo "a" não apaga linhas do resumo "a:b"
+            if (e.kind == KIND && e.refId != null && e.refId.startsWith(prefix)
+                    && e.refId.indexOf(':', prefix.length()) < 0) {
                 byRef.put(e.refId, e);
             }
         }

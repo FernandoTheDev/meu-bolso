@@ -30,7 +30,7 @@ public final class PluggyImport {
     public static final String API_BASE = "https://api.pluggy.ai";
     public static final String PASSPORT_URL = "https://passport.pluggy.ai";
     public static final int MAX_ITEM_IDS = 5;
-    public static final int MAX_PAGES_PER_ACCOUNT = 20;
+    public static final int MAX_PAGES_PER_ACCOUNT = 200;
     /** Janela de sobreposição do checkpoint: pendente que virou postado e
         correção do banco dentro dela ainda são relidos. */
     public static final long CHECKPOINT_OVERLAP_MS = 7L * 24 * 3600 * 1000;
@@ -412,7 +412,12 @@ public final class PluggyImport {
         // Sem id da Pluggy: hash estável do conteúdo, para re-sincronizar
         // reconhecer o mesmo lançamento em vez de duplicar.
         String base = safe(accountId) + "|" + ts + "|" + cents + "|" + safe(desc);
-        return "pluggy:" + safe(profileId) + ":hash" + Integer.toHexString(base.hashCode());
+        long h = 1469598103934665603L;
+        for (int i = 0; i < base.length(); i++) {
+            h ^= base.charAt(i);
+            h *= 1099511628211L;
+        }
+        return "pluggy:" + safe(profileId) + ":hash" + Long.toHexString(h);
     }
 
     static String safe(String s) { return s == null ? "" : s.trim(); }
@@ -601,8 +606,9 @@ public final class PluggyImport {
             t.ts = ts;
             t.desc = desc;
             t.accountExternalId = accountExternalId(profileId, account.id);
+            // cents assinado: débito e crédito iguais sem id não colapsam
             t.externalId = txExternalId(profileId, str(m.get("id")), account.id,
-                    ts, cents, desc);
+                    ts, amount < 0 ? -cents : cents, desc);
             t.status = PluggyStatus.fromKey(status);
             t.operationType = operationType; t.opFlags = opFlags(operationType);
             t.profileId = profileId == null ? "" : profileId;
@@ -715,6 +721,9 @@ public final class PluggyImport {
             }
             String currency = str(m.get("currencyCode"));
             if (!currency.isEmpty() && !"BRL".equalsIgnoreCase(currency)) {
+                // sem cotação offline, moeda estrangeira não conta
+                // como se fosse real no fluxo do mês
+                t.countsFlow = false;
                 t.setTags(t.tags + ",moeda-" + currency.toLowerCase(Locale.US));
             }
             if (PluggyStatus.fromKey(status) == PluggyStatus.PENDING && ts > nowMs) {
@@ -1523,9 +1532,7 @@ public final class PluggyImport {
                 if (expense.income || !expense.countsFlow || expense.cardPayment) continue;
                 if (used.contains(expense)) continue;
                 if (!refund.profileId.equals(expense.profileId)) continue;
-                if (expense.catSource == CatSource.LEARNED
-                        || expense.catSource == CatSource.MANUAL) continue;
-                if (expense.cents != refund.cents) continue;
+                if (expense.cents < refund.cents) continue;
                 long gap = Math.abs(expense.ts - refund.ts);
                 if (gap > 30L * 24 * 3600 * 1000) continue;
                 String expenseKey = keyOf(expense);
@@ -1538,12 +1545,26 @@ public final class PluggyImport {
                     bestGap = gap;
                 }
             }
-            if (best != null) {
+            if (best != null && best.cents == refund.cents) {
                 used.add(best);
-                best.countsFlow = false;
-                if (!TagKind.has(best.tagMask, TagKind.ESTORNO_PAR)) {
-                    best.setTags(best.tags + ",estorno-par");
+                if (best.catSource != CatSource.MANUAL
+                        && best.catSource != CatSource.LEARNED) {
+                    best.countsFlow = false;
+                    if (!TagKind.has(best.tagMask, TagKind.ESTORNO_PAR)) {
+                        best.setTags(best.tags + ",estorno-par");
+                    }
+                } else {
+                    // gasto categorizado pela pessoa continua contando;
+                    // a devolução entra para o líquido bater
+                    refund.countsFlow = true;
+                    refund.setCat(best.cat);
                 }
+            } else if (best != null) {
+                // estorno parcial: gasto conta inteiro e a devolução
+                // entra na mesma categoria; o mês fica líquido certo
+                used.add(best);
+                refund.countsFlow = true;
+                refund.setCat(best.cat);
             }
         }
     }
@@ -2032,6 +2053,7 @@ public final class PluggyImport {
                 out.setTags(stripTag(out.tags, "movimentacao-interna"));
                 out.setTags(stripTag(out.tags, "pagamento-fatura"));
                 out.setTags(stripTag(out.tags, "divida-externa"));
+                out.setTags(stripTag(out.tags, "estorno"));
                 out.setTags(stripTag(out.tags, "resgate-cofrinho"));
                 out.setTags(stripTag(out.tags, "aplicacao-cofrinho"));
                 out.setTags(stripTag(out.tags, "conta-propria"));
@@ -2160,7 +2182,11 @@ public final class PluggyImport {
     // ---------- datas e valores ----------
 
     public static long centsOf(double amount) {
-        return Math.round(amount * 100.0);
+        if (Double.isNaN(amount) || Double.isInfinite(amount)) return 0;
+        double cents = amount * 100.0;
+        if (cents > 10000000000000.0) return 10000000000000L;
+        if (cents < -10000000000000.0) return -10000000000000L;
+        return Math.round(cents);
     }
 
     /**
@@ -2174,6 +2200,12 @@ public final class PluggyImport {
             int year = Integer.parseInt(s.substring(0, 4));
             int month = Integer.parseInt(s.substring(5, 7));
             int day = Integer.parseInt(s.substring(8, 10));
+            // data inexistente não rola para o mês seguinte
+            int[] monthDays = {31, (year % 4 == 0 && (year % 100 != 0
+                    || year % 400 == 0)) ? 29 : 28, 31, 30, 31, 30, 31,
+                    31, 30, 31, 30, 31};
+            if (month < 1 || month > 12 || day < 1
+                    || day > monthDays[month - 1]) return 0;
             if (s.length() == 10) {
                 Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("America/Sao_Paulo"));
                 cal.clear();
@@ -2182,9 +2214,12 @@ public final class PluggyImport {
             }
             int hour = Integer.parseInt(s.substring(11, 13));
             int minute = Integer.parseInt(s.substring(14, 16));
-            int second = s.length() >= 19 ? Integer.parseInt(s.substring(17, 19)) : 0;
+            if (hour > 23 || minute > 59) return 0;
+            boolean hasSeconds = s.length() >= 19 && s.charAt(16) == ':';
+            int second = hasSeconds ? Integer.parseInt(s.substring(17, 19)) : 0;
+            if (second > 60) return 0;
             int millis = 0;
-            int idx = 19;
+            int idx = hasSeconds ? 19 : 16;
             if (s.length() > idx && s.charAt(idx) == '.') {
                 int end = idx + 1;
                 while (end < s.length() && Character.isDigit(s.charAt(end))) end++;
@@ -2303,11 +2338,16 @@ public final class PluggyImport {
     }
 
     private static Object readValue(String s, int[] pos) {
+        return readValue(s, pos, 0);
+    }
+
+    private static Object readValue(String s, int[] pos, int depth) {
+        if (depth > 64) throw new IllegalArgumentException("profundidade");
         skipWs(s, pos);
         if (pos[0] >= s.length()) throw new IllegalArgumentException("fim");
         char c = s.charAt(pos[0]);
-        if (c == '{') return readObject(s, pos);
-        if (c == '[') return readArray(s, pos);
+        if (c == '{') return readObject(s, pos, depth);
+        if (c == '[') return readArray(s, pos, depth);
         if (c == '"') return readString(s, pos);
         if (s.startsWith("true", pos[0])) { pos[0] += 4; return Boolean.TRUE; }
         if (s.startsWith("false", pos[0])) { pos[0] += 5; return Boolean.FALSE; }
@@ -2315,7 +2355,7 @@ public final class PluggyImport {
         return readNumber(s, pos);
     }
 
-    private static Map<String, Object> readObject(String s, int[] pos) {
+    private static Map<String, Object> readObject(String s, int[] pos, int depth) {
         Map<String, Object> map = new LinkedHashMap<String, Object>();
         pos[0]++; // {
         skipWs(s, pos);
@@ -2328,7 +2368,7 @@ public final class PluggyImport {
                 throw new IllegalArgumentException("esperava :");
             }
             pos[0]++;
-            map.put(key, readValue(s, pos));
+            map.put(key, readValue(s, pos, depth + 1));
             skipWs(s, pos);
             if (pos[0] >= s.length()) throw new IllegalArgumentException("fim");
             char c = s.charAt(pos[0]++);
@@ -2337,13 +2377,13 @@ public final class PluggyImport {
         }
     }
 
-    private static List<Object> readArray(String s, int[] pos) {
+    private static List<Object> readArray(String s, int[] pos, int depth) {
         List<Object> list = new ArrayList<Object>();
         pos[0]++; // [
         skipWs(s, pos);
         if (pos[0] < s.length() && s.charAt(pos[0]) == ']') { pos[0]++; return list; }
         while (true) {
-            list.add(readValue(s, pos));
+            list.add(readValue(s, pos, depth + 1));
             skipWs(s, pos);
             if (pos[0] >= s.length()) throw new IllegalArgumentException("fim");
             char c = s.charAt(pos[0]++);

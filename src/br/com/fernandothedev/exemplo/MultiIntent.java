@@ -98,8 +98,10 @@ public class MultiIntent {
             if (partNorm.equals(period) || partNorm.startsWith(period + " ")) {
                 for (String old : CONTINUATIONS) {
                     if (prevNorm.contains(old)) {
-                        return previous.replaceAll("(?i)" + old.replace(" ", "\\s+"),
-                                part.trim());
+                        // reconstrói sobre a forma normalizada: o
+                        // replace no texto cru não casava "esse mês"
+                        // acentuado e repetia o período anterior
+                        return prevNorm.replace(old, partNorm);
                     }
                 }
                 return previous + " " + part.trim();
@@ -117,6 +119,12 @@ public class MultiIntent {
         if (message == null) return out;
         String msg = message.trim();
         if (msg.isEmpty()) return out;
+        if (msg.length() > 10000) {
+            // teto de segurança: segmentação é quadrática no tamanho
+            out.parts.add(msg.substring(0, 10000));
+            out.truncated = true;
+            return out;
+        }
 
         // protege valor com milhar e decimal: 1.691,64, 2.000,00 e
         // 1.234.567,89 nunca quebram no ponto nem na vírgula (bug do

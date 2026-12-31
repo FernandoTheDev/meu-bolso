@@ -32,6 +32,8 @@ public class BiboIntentEngine {
         public String answer;
         public double score;
         public double margin;
+        public double coverage;      // features da frase no vocabulário
+        public double positiveRatio; // das casadas, quantas pesam a favor
     }
 
     static class Def {
@@ -143,11 +145,14 @@ public class BiboIntentEngine {
         if (!loaded) return null;
         String norm = AssistantBrain.normalize(question);
         Map<Integer, Integer> x = new HashMap<Integer, Integer>();
-        for (String f : features(norm)) {
+        List<String> feats = features(norm);
+        for (String f : feats) {
             Integer id = vocab.get(f);
+            // contagem com teto 2: repetição é sinal ("juros sobre
+            // juros"), mas repetir 5x não infla o score sem limite
             if (id != null) {
                 Integer c = x.get(id);
-                x.put(id, c == null ? 1 : c + 1);
+                x.put(id, c == null ? 1 : Math.min(2, c + 1));
             }
         }
         if (x.isEmpty()) return null;
@@ -187,6 +192,19 @@ public class BiboIntentEngine {
         r.answer = best.answer;
         r.score = bestScore;
         r.margin = bestScore - secondScore;
+        r.coverage = feats.isEmpty() ? 0
+                : (double) x.size() / feats.size();
+        int positive = 0;
+        for (Integer id : x.keySet()) {
+            int lo = 0, hi = best.featIds.length - 1, found = -1;
+            while (lo <= hi) {
+                int mid = (lo + hi) / 2;
+                if (best.featIds[mid] == id) { found = mid; break; }
+                if (best.featIds[mid] < id) lo = mid + 1; else hi = mid - 1;
+            }
+            if (found >= 0 && best.weights[found] > 0) positive++;
+        }
+        r.positiveRatio = x.isEmpty() ? 0 : (double) positive / x.size();
         return r;
     }
 }

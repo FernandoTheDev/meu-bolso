@@ -971,7 +971,9 @@ public class OpenFinance {
                 if (PluggyImport.pageBeforeWindow(page.txs, since)) break;
                 url = page.next;
             }
-            data.succeededAccounts.add(externalId);
+            // teto de páginas com next pendente: leitura incompleta,
+            // checkpoint não avança e a próxima sync relê o histórico
+            if (url == null) data.succeededAccounts.add(externalId);
         }
     }
 

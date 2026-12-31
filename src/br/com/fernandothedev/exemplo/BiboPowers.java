@@ -89,8 +89,8 @@ public class BiboPowers {
         return c;
     }
     static int monthIndex(long ts) {
-        Calendar c = cal(ts);
-        return c.get(Calendar.YEAR) * 12 + c.get(Calendar.MONTH);
+        // aritmético, sem Calendar por lançamento
+        return PluggyImport.monthIndex(ts);
     }
     static boolean sameMonth(Entry e, long now) {
         return monthIndex(e.ts) == monthIndex(now);
