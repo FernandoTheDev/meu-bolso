@@ -19,6 +19,10 @@ java -cp "$OUT" br.com.fernandothedev.exemplo.MoneyTest
 javac -encoding UTF-8 -d "$OUT" "$SRC/PinHash.java" "$APP/tests/PinHashTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.PinHashTest
 
+# Animação do Bibo: máquina de estados pura, sem salto entre poses.
+javac -encoding UTF-8 -d "$OUT" "$SRC/BiboAnimator.java" "$APP/tests/BiboAnimatorTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.BiboAnimatorTest
+
 # Backup precisa guardar a configuração da integração e as marcas dos
 # lançamentos gerados, para restaurar não duplicar importação antiga.
 grep -q '"caixa_integration"' "$SRC/BolsoFeatures.java"
