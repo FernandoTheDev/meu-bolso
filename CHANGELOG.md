@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.4.0 (versionCode 35) — 2026-12-31
+- Bibo vivo de verdade, a pedido do Fernando: novo sistema de
+  animação com máquina de estados e mistura contínua de pose
+  (`BiboAnimator.java`, lógica pura testável na JVM). Parado, ele
+  balança suave de um lado para o outro, respira, pisca com intervalo
+  variado e o olhar vagueia, como se estivesse vivo. Toque interrompe
+  qualquer animação misturando para a próxima a partir da pose atual,
+  sem corte brusco, e toque repetido varia a reação (pulo, patinha
+  acenando, girinho, surpresa, comemoração) sem repetir a mesma em
+  sequência. O fim de qualquer reação volta ao ocioso vivo, nunca a um
+  desenho congelado. Expressões (feliz, preocupado, pensando,
+  sonolento após inatividade, óculos de sol) misturam entre si, a
+  moedinha da orelha tem molinha própria e as patinhas deslizam entre
+  comemorar, queixo e bochechas. Sem alocação por quadro, pausa fora
+  de tela e em fundo, avatar a ~30fps e Bibo grande a ~60fps,
+  movimento reduzido quando o sistema desliga animações.
+- O assistente agora é o próprio Bibo: aba, cabeçalho, memória,
+  lembretes e notificações falam como Bibo, em primeira pessoa, com o
+  avatar animado reagindo à conversa (ouvindo enquanto digita,
+  pensando enquanto processa, feliz ao responder, preocupado em
+  alerta, comemorando resultado positivo). Nenhuma capacidade muda:
+  memória, planos, comparativos, comandos e categorização intactos.
+- Bibo reage ao aplicativo inteiro, expansão pedida no mesmo dia:
+  scroll rápido para baixo joga ele para baixo e ele pula de volta
+  tonto, com estrelinhas girando; scroll rápido para cima faz ele
+  cair e quicar tonto. Entrada de dinheiro vira olho cifrão com
+  chuva de moedas, gasto é choro com lágrimas, caixinha e meta
+  comemoram, transferência acena feliz, retirada e PIN errado
+  preocupam, sincronização comemora ou surpreende.
+- Bibo flutuante: quando ele não está na tela, fica numa bolha no
+  canto inferior direito, acima da navegação, arrastável na vertical
+  com posição lembrada; toque abre a conversa. Some no chat, em
+  overlay e em sheet para não cobrir ação nem leitura.
+- Conversa única e contínua com o Bibo, sem chat temporário:
+  histórico persistente entre dias, com separadores de dia, abertura
+  nas mensagens recentes e carregamento do histórico antigo em
+  chunks de 40 ao rolar para cima, com posição de rolagem estável.
+- Sons do Bibo sintetizados no próprio app (`BiboSounds.java`, sem
+  arquivo nem licença de terceiros): cascata de moedas na entrada,
+  descida suave no gasto, pop ao tocar nele, sininho na comemoração,
+  descida triste no erro e ondinha de tontura no scroll rápido.
+  Volume discreto, quieto no modo silencioso/vibrar e com liga/desliga
+  em Perfil, seção Bibo.
+- Dezembro continua batendo com o banco: recebido R$ 2.981,75, gasto
+  R$ 2.346,15, sobrou R$ 635,60. Testes novos do animador (27) na
+  suíte.
+
 ## 1.3.9 (versionCode 34) — 2026-12-31
 - Auditoria e refatoração sem mudar comportamento nem visual, a
   pedido do Fernando. Formatação de dinheiro unificada em

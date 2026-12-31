@@ -1239,6 +1239,7 @@ public class BolsoFeatures {
     }
 
     void doTransfer(String fromId, String toId, long cents) {
+        a.reactAction("transferencia");
         String transferId = newId("trf");
         long now = System.currentTimeMillis();
         Tx out = a.addTx(false, cents,
@@ -2983,6 +2984,8 @@ public class BolsoFeatures {
                     if (onUnlock != null) onUnlock.run();
                 } else if (entered.length() >= 4) {
                     hint.setText("PIN incorreto, tenta de novo");
+                    badge.react(MascotView.WORRIED, 1600);
+                    BiboSounds.play(a, a.prefs, BiboSounds.SAD);
                     hint.setTextColor(Color.rgb(255, 190, 170));
                     entered.setLength(0);
                     refreshDots.run();
