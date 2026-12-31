@@ -117,7 +117,7 @@ public class CheckinReceiver extends BroadcastReceiver {
         String channelId = "bolso_checkin";
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = new NotificationChannel(
-                    channelId, "Lembretes do assistente", NotificationManager.IMPORTANCE_DEFAULT);
+                    channelId, "Lembretes do Bibo", NotificationManager.IMPORTANCE_DEFAULT);
             channel.setDescription("Check-ins sobre planos, caixinhas e vencimentos");
             nm.createNotificationChannel(channel);
         }
@@ -134,7 +134,7 @@ public class CheckinReceiver extends BroadcastReceiver {
                 : new Notification.Builder(context);
         Notification n = builder
                 .setSmallIcon(icon != 0 ? icon : android.R.drawable.ic_dialog_info)
-                .setContentTitle("Assistente bolso.")
+                .setContentTitle("Bibo, do bolso.")
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setContentIntent(pi)

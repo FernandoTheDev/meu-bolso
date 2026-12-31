@@ -678,7 +678,7 @@ public class MainActivity extends Activity {
                 remindersOn = true;
                 prefs.edit().putBoolean("reminders_on", true).apply();
                 scheduleReminders();
-                snack("Lembretes do assistente ligados");
+                snack("Lembretes do Bibo ligados");
             } else {
                 remindersOn = false;
                 prefs.edit().putBoolean("reminders_on", false).apply();
@@ -1796,7 +1796,7 @@ public class MainActivity extends Activity {
         nav.setPadding(dp(8), dp(8), dp(8), dp(8));
         int[] icons = {R.drawable.ic_home, R.drawable.ic_list, R.drawable.ic_chart,
                 R.drawable.ic_chat, R.drawable.ic_user};
-        String[] labels = {"Início", "Extrato", "Estatísticas", "Assistente", "Perfil"};
+        String[] labels = {"Início", "Extrato", "Estatísticas", "Bibo", "Perfil"};
         for (int i = 0; i < TABS.length; i++) {
             final String tab = TABS[i];
             LinearLayout cell = col();
@@ -6269,7 +6269,7 @@ public class MainActivity extends Activity {
             if (list.isEmpty()) {
                 return "Por enquanto não guardei nada, " + firstName() + ". Me conta um plano — tipo "
                         + "“quero viajar pra Jamaica” — que eu lembro, acompanho e até monto a caixinha com você. "
-                        + "Dá pra ver e apagar tudo na aba Perfil, em Memória do assistente.";
+                        + "Dá pra ver e apagar tudo na aba Perfil, em Memória do Bibo.";
             }
             StringBuilder sb = new StringBuilder("Claro que lembro. Guardei isto aqui:\n");
             for (MemoryItem mi : list) sb.append("• ").append(memoryLine(mi)).append("\n");
@@ -6312,7 +6312,7 @@ public class MainActivity extends Activity {
             if (fact.length() < 4) return "Guardo sim. Me conta o que é que eu salvo na memória.";
             MemoryItem mi = addMemory("fato", capitalize(fact), fact);
             return "Guardado na memória: “" + mi.title + "”. "
-                    + "Você pode ver, editar ou apagar na aba Perfil, em Memória do assistente.";
+                    + "Você pode ver, editar ou apagar na aba Perfil, em Memória do Bibo.";
         }
         if ("planejamento_retomar".equals(intent) || norm.contains("como ta o planejamento")
                 || norm.contains("como esta o planejamento") || norm.contains("e a viagem")
@@ -6508,7 +6508,7 @@ public class MainActivity extends Activity {
     }
 
     void requestRemindersConsent() {
-        confirmSheet(R.drawable.ic_bell, "Lembretes do assistente?",
+        confirmSheet(R.drawable.ic_bell, "Lembretes do Bibo?",
                 "De vez em quando, no fim da tarde, eu te mando uma notificação curta sobre seus planos, "
                         + "caixinhas e contas perto de vencer. Sem spam: você escolhe a frequência e pode desligar quando quiser. "
                         + "Tudo continua só neste aparelho.",
@@ -6522,7 +6522,7 @@ public class MainActivity extends Activity {
                             scheduleReminders();
                             dirty.add("profile");
                             refreshVisible();
-                            snack("Lembretes do assistente ligados");
+                            snack("Lembretes do Bibo ligados");
                         }
                     }
                 });
@@ -6566,7 +6566,7 @@ public class MainActivity extends Activity {
 
     void openMemoryScreen() {
         LinearLayout c = col();
-        c.addView(overlayHeader("Memória do assistente",
+        c.addView(overlayHeader("Memória do Bibo",
                 "Planos e fatos que eu guardei conversando com você. Só neste aparelho."));
         memoryListHost = col();
         c.addView(memoryListHost);
@@ -6645,7 +6645,7 @@ public class MainActivity extends Activity {
         wipe.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 confirmSheet(R.drawable.ic_trash, "Apagar toda a memória?",
-                        "Planos e fatos guardados pelo assistente serão apagados. Caixinhas e lançamentos ficam.",
+                        "Planos e fatos guardados pelo Bibo serão apagados. Caixinhas e lançamentos ficam.",
                         "Apagar memória", true, new Runnable() {
                             public void run() {
                                 memories.clear();
@@ -6755,7 +6755,7 @@ public class MainActivity extends Activity {
                         closeSheet(new Runnable() {
                             public void run() {
                                 confirmSheet(R.drawable.ic_trash, "Apagar esta memória?",
-                                        mi.title + " sai da memória do assistente. Caixinha e lançamentos ficam.",
+                                        mi.title + " sai da memória do Bibo. Caixinha e lançamentos ficam.",
                                         "Apagar", true, new Runnable() {
                                             public void run() {
                                                 memories.remove(mi);
@@ -6964,7 +6964,7 @@ public class MainActivity extends Activity {
         if ("acompanhar_ritmo".equals(offer)) {
             return "Fechado: quando você abrir o chat eu confiro o ritmo do dia contra o plano "
                     + "e te aviso se estiver gastando acima do seguro. E os lembretes em Perfil, "
-                    + "Assistente, chamam você de vez em quando sem spam.";
+                    + "Bibo, chamam você de vez em quando sem spam.";
         }
         if ("resumo_mes".equals(offer)) return monthSummaryAnswer();
         if ("detalhe_fixos".equals(offer)) {
@@ -7703,8 +7703,8 @@ public class MainActivity extends Activity {
             return remindersOn
                     ? "Os lembretes estão ligados (" + ("diario".equals(reminderFreq) ? "todo dia"
                     : "semanal".equals(reminderFreq) ? "1x por semana" : "2x por semana")
-                    + ", no fim da tarde). Dá pra mudar na aba Perfil, em Assistente."
-                    : "Os lembretes estão desligados. Se ligar na aba Perfil, em Assistente, eu te chamo de vez em quando "
+                    + ", no fim da tarde). Dá pra mudar na aba Perfil, em Bibo."
+                    : "Os lembretes estão desligados. Se ligar na aba Perfil, em Bibo, eu te chamo de vez em quando "
                     + "pra saber como tá o planejamento dos seus planos. Sem spam, prometo.";
         }
         boolean continuation = norm.startsWith("e ") || norm.split("\\s+").length <= 4;
@@ -7793,7 +7793,7 @@ public class MainActivity extends Activity {
                     "Na paz. Saldo de " + money(balance()) + " e nenhuma conta vencida me tirando o sono. E aí, o que manda?");
         }
         if ("quem_e_voce".equals(intent)) {
-            return "Sou o assistente do bolso.: um modelo local que roda só aqui no seu celular, treinado com dados públicos em português e com o domínio das suas finanças. "
+            return "Sou o Bibo, o urso do bolso.: um modelo local que roda só aqui no seu celular, treinado com dados públicos em português e com o domínio das suas finanças. "
                     + "Tenho memória dos seus planos, aprendo com suas correções aqui no aparelho e gero parte das respostas com uma rede neural pequena — mas número eu só falo se vier dos seus lançamentos. "
                     + "Não uso internet e seus dados não saem do aparelho.";
         }
@@ -8311,7 +8311,7 @@ public class MainActivity extends Activity {
         if (norm.contains("agua")) return "Conta de água";
         if (norm.contains("internet")) return "Internet";
         if (norm.contains("aluguel")) return "Aluguel";
-        return income ? "Entrada via assistente" : cat;
+        return income ? "Entrada pelo Bibo" : cat;
     }
 
     /** Sheet de confirmação da ação proposta na conversa. Só salva após confirmar. */
@@ -8330,7 +8330,7 @@ public class MainActivity extends Activity {
             if (mi == null) return;
             if ("memoria_apagar".equals(type)) {
                 confirmSheet(R.drawable.ic_trash, "Apagar da memória?",
-                        mi.title + " sai da memória do assistente. Caixinha e lançamentos ficam.",
+                        mi.title + " sai da memória do Bibo. Caixinha e lançamentos ficam.",
                         "Apagar", true, new Runnable() {
                             public void run() {
                                 memories.remove(mi);
@@ -8675,10 +8675,10 @@ public class MainActivity extends Activity {
         long in = monthIn();
         long out = monthOut();
         if (txs.isEmpty()) {
-            return "Oi, " + activeProfile().name + "! Ainda não há lançamentos. Comece definindo quanto você tem hoje na tela inicial e depois lance seus gastos. Eu analiso tudo aqui pra você.";
+            return "Oi, " + activeProfile().name + "! Sou o Bibo, seu urso das finanças. Ainda não há lançamentos por aqui: define quanto você tem hoje na tela inicial, lança seus gastos e eu fico de olho em tudo pra você.";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("Resumo do mês: entraram ").append(money(in))
+        sb.append("Oi! Sou o Bibo. Resumo do mês: entraram ").append(money(in))
                 .append(", saíram ").append(money(out))
                 .append(" e seu saldo é ").append(money(balance())).append(".");
         Map<String, Long> byCat = monthOutByCat();
@@ -8700,9 +8700,9 @@ public class MainActivity extends Activity {
             }
         }
         if (out > in && in > 0) {
-            sb.append(" Atenção: neste mês você gastou mais do que entrou.");
+            sb.append(" Atenção, e falo como seu urso de guarda: neste mês você gastou mais do que entrou.");
         } else if (in > out) {
-            sb.append(" Boa! Você está no positivo neste mês.");
+            sb.append(" Boa! Você está no positivo neste mês, e eu tô comemorando daqui.");
         }
         return sb.toString();
     }
@@ -8796,7 +8796,7 @@ public class MainActivity extends Activity {
             public void build(LinearLayout sheet) {
                 sheet.addView(tvW("Sobre o modelo", 20, INK, 800));
                 addSpace(sheet, 8);
-                TextView d = tvW("O assistente roda 100% neste aparelho: um classificador "
+                TextView d = tvW("Eu, o Bibo, rodo 100% neste aparelho: um classificador "
                         + "de intenções com tokenizer BPE e mapa semântico, mais um mini "
                         + "modelo de linguagem neural (GRU) que compõe parte das respostas. "
                         + "Números e fatos vêm sempre dos seus lançamentos, nunca do modelo "
@@ -8918,6 +8918,19 @@ public class MainActivity extends Activity {
                 }
                 typingView = null;
                 String answer = assistantAnswer(q);
+                if (assistantMascot != null) {
+                    assistantMascot.setListening(false);
+                    String low = answer.toLowerCase();
+                    if (low.contains("atenção") || low.contains("gastou mais")
+                            || low.contains("vencid") || low.contains("pendente")) {
+                        assistantMascot.react(MascotView.WORRIED, 2200);
+                    } else if (low.contains("positivo") || low.contains("parabéns")
+                            || low.contains("meta atingida") || low.contains("comemorando")) {
+                        assistantMascot.react(MascotView.CELEBRATE, 2200);
+                    } else {
+                        assistantMascot.react(MascotView.HAPPY, 1600);
+                    }
+                }
                 chatLog.add(new String[]{answer, "0", String.valueOf(System.currentTimeMillis())});
                 View botBubble = chatBubble(answer, false);
                 chatContainer.addView(botBubble);
@@ -8951,13 +8964,13 @@ public class MainActivity extends Activity {
         head.addView(assistantMascot);
         LinearLayout titles = col();
         titles.setPadding(dp(10), 0, 0, 0);
-        titles.addView(tvW("Assistente bolso.", 17.5f, INK, 800));
+        titles.addView(tvW("Bibo", 17.5f, INK, 800));
         addSpace(titles, 3);
         LinearLayout status = row();
         View dot = new View(this);
         dot.setBackground(rounded(GREEN, 999));
         status.addView(dot, lp(dp(8), dp(8)));
-        TextView st = tvW("modelo local generativo • seus dados, sem internet", 12, MUTED, 500);
+        TextView st = tvW("seu urso das finanças • modelo local, sem internet", 12, MUTED, 500);
         st.setPadding(dp(6), 0, 0, 0);
         status.addView(st);
         titles.addView(status);
@@ -9036,7 +9049,7 @@ public class MainActivity extends Activity {
         composer.setPadding(dp(16), dp(10), dp(16), dp(12));
         final EditText msg = new EditText(this);
         styleEditText(msg);
-        msg.setHint("Pergunte sobre seus gastos…");
+        msg.setHint("Fala com o Bibo…");
         msg.setTextSize(15);
         msg.setTypeface(fontMedium);
         msg.setTextColor(INK);
@@ -9069,6 +9082,8 @@ public class MainActivity extends Activity {
             public void onTextChanged(CharSequence s, int a, int b, int c) {
                 boolean has = s.toString().trim().length() > 0;
                 send.setEnabled(has);
+                // O Bibo presta atenção enquanto a pessoa digita.
+                if (assistantMascot != null) assistantMascot.setListening(has);
                 send.animate().alpha(has ? 1f : 0.45f).setDuration(150).start();
             }
             public void afterTextChanged(Editable e) { }
@@ -9385,10 +9400,10 @@ public class MainActivity extends Activity {
         profileDynamic.addView(flowCard);
 
         // seção Assistente (memória + lembretes consentidos)
-        profileDynamic.addView(sectionTitle("Assistente"));
+        profileDynamic.addView(sectionTitle("Bibo"));
         LinearLayout assistCard = sectionCard();
         int memCount = activeMemories().size();
-        LinearLayout memRow = listRow(R.drawable.ic_spark, "Memória do assistente",
+        LinearLayout memRow = listRow(R.drawable.ic_spark, "Memória do Bibo",
                 memCount == 0 ? "Planos e fatos que eu guardo conversando"
                         : memCount + (memCount == 1 ? " plano guardado" : " planos guardados")
                         + " • toque para ver, editar ou apagar",
@@ -9404,7 +9419,7 @@ public class MainActivity extends Activity {
         divALp.setMargins(dp(66), 0, dp(12), 0);
         divA.setLayoutParams(divALp);
         assistCard.addView(divA);
-        LinearLayout remRow = listRow(R.drawable.ic_bell, "Lembretes do assistente",
+        LinearLayout remRow = listRow(R.drawable.ic_bell, "Lembretes do Bibo",
                 remindersOn
                         ? "Check-ins sobre planos, caixinhas e vencimentos, no fim da tarde"
                         : "Desligado. Eu só chamo se você deixar, sem spam",
@@ -9548,7 +9563,7 @@ public class MainActivity extends Activity {
         wipeRow.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 confirmSheet(R.drawable.ic_trash, "Apagar todos os dados?",
-                        "Lançamentos, meta, custos fixos, caixinhas, contas, cartões, orçamentos, a memória do assistente e as credenciais do Open Finance serão apagados deste aparelho. Perfis, tema e PIN ficam. Não dá pra desfazer.",
+                        "Lançamentos, meta, custos fixos, caixinhas, contas, cartões, orçamentos, a memória do Bibo e as credenciais do Open Finance serão apagados deste aparelho. Perfis, tema e PIN ficam. Não dá pra desfazer.",
                         "Apagar tudo", true, new Runnable() {
                             public void run() {
                                 txs.clear();
