@@ -80,3 +80,10 @@ javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
   "$APP/tests/BiboRichTextTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.MultiIntentTest "$APP/assets/model/"
 java -cp "$OUT" br.com.fernandothedev.exemplo.BiboRichTextTest
+
+# Linguagem informal brasileira (1.8.0): ações sem conector, verbo
+# implícito, abreviações, cortesia e ambiguidade que pergunta.
+javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/InformalFinance.java" \
+  "$APP/tests/InformalFinanceTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.InformalFinanceTest
