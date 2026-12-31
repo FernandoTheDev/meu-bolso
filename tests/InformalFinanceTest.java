@@ -22,7 +22,7 @@ public class InformalFinanceTest {
             long cents, String category) {
         if (r.actions.size() <= i) return false;
         InformalFinance.Action a = r.actions.get(i);
-        return a.type.equals(type) && a.cents == cents
+        return a.type == ActionType.fromKey(type) && a.cents == cents
                 && (category == null || a.category.equals(category));
     }
 
@@ -163,15 +163,15 @@ public class InformalFinanceTest {
         // ambiguidade nunca silenciosa
         r = p("gastei 25 e 30 no mercado");
         check("ambig dois valores", r.hasAmbiguity()
-                && "valores_mesma_categoria".equals(r.ambiguityKind)
+                && r.ambiguityKind == AmbiguityKind.VALORES_MESMA_CATEGORIA
                 && r.ambiguityValues.size() == 2 && r.actions.isEmpty());
         r = p("mercado 25 30");
         check("ambig categoria antes", r.hasAmbiguity()
-                && "valores_mesma_categoria".equals(r.ambiguityKind));
-        r = InformalFinance.parse("mercado 25 30", "soma");
+                && r.ambiguityKind == AmbiguityKind.VALORES_MESMA_CATEGORIA);
+        r = InformalFinance.parse("mercado 25 30", ResolveMode.SUM);
         check("resolve soma", r.actions.size() == 1
                 && action(r, 0, "gasto", 5500, "Mercado"));
-        r = InformalFinance.parse("mercado 25 30", "separado");
+        r = InformalFinance.parse("mercado 25 30", ResolveMode.SEPARATE);
         check("resolve separado", r.actions.size() == 2
                 && action(r, 0, "gasto", 2500, "Mercado")
                 && action(r, 1, "gasto", 3000, "Mercado"));
@@ -180,7 +180,7 @@ public class InformalFinanceTest {
                 && r.ambiguityValues.get(0) == 5000);
         r = p("pix 50 da maria");
         check("ambig direcao pix", r.hasAmbiguity()
-                && "direcao".equals(r.ambiguityKind) && r.actions.isEmpty());
+                && r.ambiguityKind == AmbiguityKind.DIRECAO && r.actions.isEmpty());
         r = p("pix 50 da maria recebi");
         check("resolve direcao", action(r, 0, "entrada", 5000, null));
 
@@ -218,6 +218,240 @@ public class InformalFinanceTest {
         check("futuro fora", r.actions.isEmpty());
         r = p("não gastei 50 no mercado");
         check("negacao fora", r.actions.isEmpty());
+
+        // ---- 1) tempo individual por ação ----
+        r = p("Ontem paguei 20 no mercado e hoje gastei 40 na farmácia");
+        check("tempo ontem/hoje acoes", r.actions.size() == 2);
+        check("tempo ontem mercado", r.actions.get(0).hasDayOffset
+                && r.actions.get(0).dayOffset == -1
+                && r.actions.get(0).period == PeriodKind.ONTEM
+                && !r.actions.get(0).timeInherited);
+        check("tempo hoje farmacia", r.actions.get(1).hasDayOffset
+                && r.actions.get(1).dayOffset == 0
+                && r.actions.get(1).period == PeriodKind.HOJE);
+        r = p("paguei 20 no mercado ontem e gastei 40 na farmácia hoje");
+        check("tempo no fim da clausula", r.actions.size() == 2
+                && r.actions.get(0).dayOffset == -1
+                && r.actions.get(1).dayOffset == 0);
+        r = p("anteontem gastei 30 no mercado, ontem 20 na farmácia e hoje 10 de uber");
+        check("tempo anteontem/ontem/hoje", r.actions.size() == 3
+                && r.actions.get(0).dayOffset == -2
+                && r.actions.get(1).dayOffset == -1
+                && r.actions.get(2).dayOffset == 0);
+        r = p("ontem paguei 20 no mercado e gastei 40 na farmácia");
+        check("tempo herdado vizinha", r.actions.size() == 2
+                && r.actions.get(1).dayOffset == -1
+                && r.actions.get(1).timeInherited
+                && !r.actions.get(0).timeInherited);
+        r = p("amanha pago 800 de aluguel e hoje gastei 50 no mercado");
+        check("tempo amanha", r.actions.size() == 2
+                && r.actions.get(0).dayOffset == 1
+                && r.actions.get(1).dayOffset == 0);
+        r = p("depois de amanha pago 800 de aluguel");
+        check("tempo depois de amanha", r.actions.size() == 1
+                && r.actions.get(0).dayOffset == 2);
+        r = p("ha 3 dias gastei 50 no mercado e hoje 20 de uber");
+        check("tempo ha N dias", r.actions.size() == 2
+                && r.actions.get(0).dayOffset == -3
+                && r.actions.get(1).dayOffset == 0);
+        r = p("segunda-feira gastei 30 no mercado e sexta passada 20 na farmácia");
+        check("tempo dia da semana", r.actions.size() == 2
+                && r.actions.get(0).weekday == 2
+                && r.actions.get(0).weekdayDirection == -1
+                && r.actions.get(0).dayOffset <= -1
+                && r.actions.get(0).dayOffset >= -7
+                && r.actions.get(1).weekday == 6
+                && r.actions.get(1).dayOffset <= -1
+                && r.actions.get(1).dayOffset >= -7);
+        r = p("sexta que vem pago 800 de aluguel");
+        check("tempo dia da semana futuro", r.actions.size() == 1
+                && r.actions.get(0).weekday == 6
+                && r.actions.get(0).weekdayDirection == 1
+                && r.actions.get(0).dayOffset >= 1
+                && r.actions.get(0).dayOffset <= 7);
+        r = p("comprei a segunda via do boleto 30");
+        check("segunda via nao e dia", r.actions.size() == 1
+                && r.actions.get(0).weekday == 0
+                && !r.actions.get(0).hasDayOffset);
+        r = p("dia 5 paguei 800 de aluguel e dia 10 paguei 110 de luz");
+        check("tempo dia explicito", r.actions.size() == 2
+                && r.actions.get(0).explicitDay == 5
+                && r.actions.get(0).explicitMonth == 0
+                && r.actions.get(1).explicitDay == 10
+                && r.allValues.size() == 2);
+        r = p("05/12 paguei 800 de aluguel");
+        check("tempo data dd/mm dezembro", r.actions.size() == 1
+                && action(r, 0, "gasto", 80000, "Moradia")
+                && r.actions.get(0).explicitDay == 5
+                && r.actions.get(0).explicitMonth == 12);
+        r = p("dia 5 de dezembro paguei 800 de aluguel e dia 10 de janeiro paguei 110 de luz");
+        check("tempo data com mes nomeado", r.actions.size() == 2
+                && r.actions.get(0).explicitMonth == 12
+                && r.actions.get(1).explicitMonth == 1
+                && r.actions.get(1).explicitDay == 10);
+        r = p("em dezembro gastei 500 no mercado");
+        check("tempo mes nomeado sem dia", r.actions.size() == 1
+                && r.actions.get(0).explicitMonth == 12
+                && r.actions.get(0).explicitDay == 0
+                && r.actions.get(0).period == PeriodKind.MES_NOMEADO);
+        r = p("semana passada gastei 200 no mercado e hoje 50 na farmácia");
+        check("tempo semana passada x hoje", r.actions.size() == 2
+                && r.actions.get(0).period == PeriodKind.SEMANA_PASSADA
+                && r.actions.get(1).dayOffset == 0);
+        r = p("ontem mercado 50 farmacia 30");
+        check("tempo pares implicitos herdado", r.actions.size() == 2
+                && r.actions.get(0).dayOffset == -1
+                && r.actions.get(1).dayOffset == -1
+                && r.actions.get(1).timeInherited);
+        r = p("mercado 50 ontem farmacia 30 hoje");
+        check("tempo pares implicitos cada um", r.actions.size() == 2
+                && r.actions.get(0).dayOffset == -1
+                && r.actions.get(1).dayOffset == 0);
+        r = p("paguei a luz ontem");
+        check("tempo fixo sem valor", r.actions.size() == 1
+                && r.actions.get(0).type == ActionType.FIXED
+                && r.actions.get(0).dayOffset == -1);
+
+        // ---- 2) negação / cancelamento / já registrado ----
+        r = p("Não registra os 40 da farmácia");
+        check("nao registra sem acao", r.actions.isEmpty() && r.handled
+                && r.cancelled && r.suppressedCount == 1
+                && r.suppressedValues.get(0) == 4000
+                && r.suppressedLabels.get(0).equals("Farmácia"));
+        r = p("gastei 50 mas não lança");
+        check("cancelamento posterior", r.actions.isEmpty() && r.handled
+                && r.cancelled && r.suppressedCount == 1
+                && r.suppressedValues.get(0) == 5000);
+        r = p("já registrei os 40 da farmácia");
+        check("ja registrei valor", r.actions.isEmpty() && r.handled
+                && r.alreadyRegistered && r.suppressedCount == 1
+                && r.suppressedValues.get(0) == 4000);
+        r = p("não registra os 40 da farmácia, mas gastei 20 no mercado");
+        check("supressao nao bloqueia vizinha", r.actions.size() == 1
+                && action(r, 0, "gasto", 2000, "Mercado")
+                && r.suppressedCount == 1);
+        r = p("não gastei 50 no mercado, gastei 30 na farmácia");
+        check("negacao fato com vizinha", r.actions.size() == 1
+                && action(r, 0, "gasto", 3000, "Saúde")
+                && r.negated && r.suppressedValues.get(0) == 5000);
+        r = p("gastei 40 na farmácia, não registra os 40");
+        check("referencia suprime anterior sem duplicar",
+                r.actions.isEmpty() && r.suppressedCount == 1
+                && r.allValues.size() == 1);
+        r = p("gastei 40 no mercado e 40 na farmácia, não registra os 40 da farmácia");
+        check("referencia casa categoria certa", r.actions.size() == 1
+                && action(r, 0, "gasto", 4000, "Mercado")
+                && r.suppressedCount == 1);
+        r = p("gastei 50 no mercado e 30 na farmácia, cancela tudo");
+        check("cancela tudo", r.actions.isEmpty()
+                && r.suppressedCount == 2
+                && r.suppressedLabels.get(1).equals("Farmácia"));
+        r = p("recebi 500 do freela, já registrei");
+        check("ja registrei posterior", r.actions.isEmpty()
+                && r.alreadyRegistered && r.suppressedCount == 1);
+        r = p("já registrei a farmácia, gastei 20 no mercado");
+        check("ja registrei sem valor nao bloqueia",
+                r.actions.size() == 1 && r.alreadyRegistered
+                && r.suppressedCount == 0);
+        r = p("não precisa lançar os 40 da farmácia");
+        check("nao precisa lancar", r.actions.isEmpty()
+                && r.suppressedCount == 1 && r.cancelled);
+        r = p("não foi 50 no mercado, foi 30");
+        check("correcao nao foi", r.actions.size() == 1
+                && r.actions.get(0).cents == 3000 && r.negated
+                && r.suppressedValues.get(0) == 5000);
+        r = p("gastei 25 e 30 no mercado, não lança os 30");
+        check("supressao desfaz ambiguidade", !r.hasAmbiguity()
+                && r.actions.size() == 1
+                && action(r, 0, "gasto", 2500, "Mercado")
+                && r.suppressedCount == 1);
+        r = p("gastei 40 na farmácia, não registra, gastei 20");
+        check("categoria suprimida nao pinta vizinha",
+                r.actions.size() == 1
+                && r.actions.get(0).category.equals("Outros"));
+        r = p("já paguei 800 de aluguel");
+        check("ja paguei e gasto real", r.actions.size() == 1
+                && action(r, 0, "gasto", 80000, "Moradia")
+                && !r.alreadyRegistered);
+        r = p("não gastei nada hoje");
+        check("negacao sem valor sinaliza", r.actions.isEmpty()
+                && r.handled && r.negated && r.suppressedCount == 0);
+        r = p("não tenho 300, gastei 50 no mercado");
+        check("saldo negado nao vira gasto", r.actions.size() == 1
+                && action(r, 0, "gasto", 5000, "Mercado") && r.negated
+                && r.statedBalanceCents == -1);
+
+        // ---- 3) vocabulário cotidiano ----
+        r = p("Gastei 25,90 no almoço e 12,50 de Uber");
+        check("almoco x uber", r.actions.size() == 2
+                && action(r, 0, "gasto", 2590, "Alimentação/Delivery")
+                && r.actions.get(0).description.equals("Almoço")
+                && action(r, 1, "gasto", 1250, "Transporte"));
+        r = p("gastei 20 no café e 35 na janta");
+        check("cafe e janta", r.actions.size() == 2
+                && r.actions.get(0).description.equals("Café")
+                && r.actions.get(1).description.equals("Janta")
+                && r.actions.get(1).category.equals("Alimentação/Delivery"));
+        r = p("almociei 25, jantei 40 e lanchei 15");
+        check("verbos de refeicao", r.actions.size() == 3
+                && r.actions.get(0).description.equals("Almoço")
+                && r.actions.get(1).description.equals("Janta")
+                && r.actions.get(2).description.equals("Lanche"));
+        r = p("gastei 18 na marmita e 30 de gasolina");
+        check("marmita x gasolina", r.actions.size() == 2
+                && r.actions.get(0).description.equals("Marmita")
+                && action(r, 1, "gasto", 3000, "Transporte"));
+        r = p("pedi um ifood 45 e um uber eats 38");
+        check("delivery nao vira transporte", r.actions.size() == 2
+                && r.actions.get(0).category.equals("Alimentação/Delivery")
+                && r.actions.get(1).category.equals("Alimentação/Delivery"));
+        r = p("gastei 60 na feira, 25 na padaria e 90 no acougue");
+        check("feira padaria acougue mercado", r.actions.size() == 3
+                && r.actions.get(0).category.equals("Mercado")
+                && r.actions.get(1).description.equals("Padaria")
+                && r.actions.get(2).category.equals("Mercado"));
+        r = p("paguei 35 de taxi, 20 de metro e 80 de racao");
+        check("taxi metro racao", r.actions.size() == 3
+                && r.actions.get(0).category.equals("Transporte")
+                && r.actions.get(1).category.equals("Transporte")
+                && r.actions.get(2).description.equals("Ração"));
+
+        // ---- 4) vocativos e cortesias ----
+        r = p("Bibo, me diz, por favor, quanto tenho disponível");
+        check("vocativo saldo", r.actions.isEmpty()
+                && r.questions.size() == 1 && r.courtesy
+                && r.questions.get(0).text.contains("quanto tenho")
+                && r.questions.get(0).text.contains("disponivel"));
+        r = p("quanto tenho disponível, bibo, por favor");
+        check("vocativo no fim", r.actions.isEmpty()
+                && r.questions.size() == 1
+                && r.questions.get(0).text.equals("quanto tenho disponivel"));
+        r = p("quanto, bibo, tenho disponível");
+        check("vocativo no meio", r.questions.size() == 1
+                && r.questions.get(0).text.contains("quanto tenho"));
+        r = p("Bibo, me fala meu saldo");
+        check("me fala meu saldo", r.actions.isEmpty()
+                && r.questions.size() == 1 && r.courtesy
+                && r.questions.get(0).text.contains("quanto tenho"));
+        r = p("me mostra, por favor, qual o valor disponível");
+        check("qual valor disponivel vira saldo",
+                r.questions.size() == 1
+                && r.questions.get(0).text.contains("quanto tenho disponivel"));
+        r = p("por favor, bibo, me diz quanto gastei hoje");
+        check("cortesia nao rouba pergunta gasto",
+                r.actions.isEmpty() && r.questions.size() == 1
+                && r.questions.get(0).text.equals("quanto gastei hoje"));
+        r = p("bibo gastei 50 no mercado, por favor");
+        check("vocativo nao rouba acao", r.actions.size() == 1
+                && action(r, 0, "gasto", 5000, "Mercado") && r.courtesy);
+        r = p("me diz, bibo, gastei 25,90 no almoço e quanto sobrou");
+        check("vocativo acao mais pergunta", r.actions.size() == 1
+                && action(r, 0, "gasto", 2590, "Alimentação/Delivery")
+                && r.questions.size() == 1
+                && r.questions.get(0).text.contains("sobrou"));
+        r = p("oi bibo, quanto tenho disponível esse mês");
+        check("saudacao saldo mes", r.questions.size() == 1
+                && r.questions.get(0).text.contains("quanto tenho disponivel"));
 
         System.out.println("InformalFinanceTest: " + passed + " ok, " + failed + " falhas");
         if (failed > 0) System.exit(1);

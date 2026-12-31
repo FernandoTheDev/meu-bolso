@@ -103,14 +103,14 @@ public final class PluggyImportTest {
     private static PluggyImport.Account bankAccount() {
         PluggyImport.Account ac = new PluggyImport.Account();
         ac.id = "acc-bank";
-        ac.type = "BANK";
+        ac.type = PluggyAccountKind.BANK;
         return ac;
     }
 
     private static PluggyImport.Account creditAccount() {
         PluggyImport.Account ac = new PluggyImport.Account();
         ac.id = "acc-card";
-        ac.type = "CREDIT";
+        ac.type = PluggyAccountKind.CREDIT;
         return ac;
     }
 
@@ -377,7 +377,7 @@ public final class PluggyImportTest {
         // Par entre contas vinculadas: sai de uma, entra na outra.
         PluggyImport.Account other = new PluggyImport.Account();
         other.id = "acc-other";
-        other.type = "BANK";
+        other.type = PluggyAccountKind.BANK;
         String outJson = "{\"results\":[" + txJson("x1", "2026-12-15",
                 "Transferencia enviada", -700, "DEBIT", "POSTED", "TED") + "]}";
         String inJson = "{\"results\":[" + txJson("x2", "2026-12-15",
@@ -453,7 +453,7 @@ public final class PluggyImportTest {
         long sync1 = PluggyImport.parseDate("2026-12-30T11:40:00-03:00");
         PluggyImport.Tx old = new PluggyImport.Tx();
         old.ts = PluggyImport.parseDate("2026-12-29");
-        old.status = "POSTED";
+        old.status = PluggyStatus.POSTED;
         java.util.List<PluggyImport.Tx> fetched =
                 new ArrayList<PluggyImport.Tx>();
         fetched.add(old);
@@ -467,7 +467,7 @@ public final class PluggyImportTest {
 
         PluggyImport.Tx ancient = new PluggyImport.Tx();
         ancient.ts = PluggyImport.parseDate("2026-11-01");
-        ancient.status = "POSTED";
+        ancient.status = PluggyStatus.POSTED;
         java.util.List<PluggyImport.Tx> oldPage =
                 new ArrayList<PluggyImport.Tx>();
         oldPage.add(ancient);
@@ -477,12 +477,12 @@ public final class PluggyImportTest {
                 !PluggyImport.inFetchWindow(ancient, since));
         PluggyImport.Tx pending = new PluggyImport.Tx();
         pending.ts = ancient.ts;
-        pending.status = "PENDING";
+        pending.status = PluggyStatus.PENDING;
         check("pendente entra na janela para virar postado",
                 PluggyImport.inFetchWindow(pending, since));
         PluggyImport.Tx fresh = new PluggyImport.Tx();
         fresh.ts = PluggyImport.parseDate("2026-12-30");
-        fresh.status = "POSTED";
+        fresh.status = PluggyStatus.POSTED;
         check("lançamento novo depois do checkpoint entra",
                 PluggyImport.inFetchWindow(fresh, since));
 
@@ -557,14 +557,14 @@ public final class PluggyImportTest {
         check("gasto estornado sai do fluxo com o par",
                 !page.txs.get(7).countsFlow && !page.txs.get(8).countsFlow);
         check("empréstimo pela descrição",
-                PluggyImport.isLoanMovement("Credito pessoal liberado", ""));
+                PluggyImport.isLoanMovement("Credito pessoal liberado", 0));
         check("pix para conta própria com banco citado é interno",
                 PluggyImport.isInternalMovement(
                         "Pix enviado para Fernando Exemplo conta Mercado Pago",
-                        "PIX", "Fernando"));
+                        PluggyImport.opFlags("PIX"), "Fernando"));
         check("pix para parente sem banco citado conta",
                 !PluggyImport.isInternalMovement(
-                        "Pix enviado para Fernando Exemplo", "PIX", "Fernando"));
+                        "Pix enviado para Fernando Exemplo", PluggyImport.opFlags("PIX"), "Fernando"));
     }
 
     /** Entradas simétricas às saídas: só renda real conta. Transferência
@@ -639,9 +639,9 @@ public final class PluggyImportTest {
         t.cents = cents;
         t.ts = PluggyImport.parseDate(date);
         t.accountExternalId = account;
-        t.tags = tags;
+        t.setTags(tags);
         t.catKey = Categorizer.extractKey(desc);
-        t.catSource = Categorizer.SRC_AUTO;
+        t.catSource = CatSource.AUTO;
         return t;
     }
 
@@ -659,7 +659,7 @@ public final class PluggyImportTest {
                 17260, "2026-12-07", "acc-a", "open-finance");
         PluggyImport.Tx refund = manualTx("Devolução de Pix enviado ZAMP S.A.",
                 true, 17260, "2026-12-07", "acc-b", "open-finance,estorno");
-        refund.cat = "Estorno";
+        refund.setCat("Estorno");
         refund.countsFlow = false;
         PluggyImport.Tx vitor = manualTx("Pix enviado Vitor Silva Santos",
                 false, 17260, "2026-12-07", "acc-a", "open-finance");
@@ -700,12 +700,12 @@ public final class PluggyImportTest {
         PluggyImport.Tx oldRefund = manualTx(
                 "Devolução de Pix enviado ZAMP S.A.", true, 17260,
                 "2026-12-07", "acc-b", "open-finance,estorno");
-        oldRefund.cat = "Estorno";
+        oldRefund.setCat("Estorno");
         oldRefund.countsFlow = false;
         PluggyImport.Tx oldVitor = manualTx("Pix enviado Vitor Silva Santos",
                 false, 17260, "2026-12-07", "acc-a",
                 "open-finance,movimentacao-interna");
-        oldVitor.cat = "Movimentação interna";
+        oldVitor.setCat("Movimentação interna");
         oldVitor.countsFlow = false;
         old.add(oldZamp); old.add(oldRefund); old.add(oldVitor);
         PluggyImport.repairWrongInternal(old, "Fernando");
@@ -720,8 +720,8 @@ public final class PluggyImportTest {
         PluggyImport.Tx learned = manualTx("Pix enviado Vitor Silva Santos",
                 false, 17260, "2026-12-07", "acc-a",
                 "open-finance,movimentacao-interna");
-        learned.cat = "Movimentação interna";
-        learned.catSource = Categorizer.SRC_LEARNED;
+        learned.setCat("Movimentação interna");
+        learned.catSource = CatSource.LEARNED;
         learned.countsFlow = false;
         List<PluggyImport.Tx> keep = new ArrayList<PluggyImport.Tx>();
         keep.add(learned);
@@ -742,8 +742,8 @@ public final class PluggyImportTest {
         PluggyImport.Tx vitor = manualTx("Pix enviado Vitor Silva Santos",
                 false, 17260, "2026-12-07", "acc-a",
                 "open-finance,movimentacao-interna");
-        vitor.cat = "Movimentação interna";
-        vitor.catSource = ""; // origem ausente, formato antigo
+        vitor.setCat("Movimentação interna");
+        vitor.catSource = CatSource.NONE; // origem ausente, formato antigo
         vitor.countsFlow = false;
         vitor.profileId = "p1";
         // Perna oposta da mesma contraparte: a varredura antiga
@@ -758,21 +758,21 @@ public final class PluggyImportTest {
         PluggyImport.Tx refund = manualTx(
                 "Devolução de Pix enviado ZAMP S.A.", true, 17260,
                 "2026-12-07", "acc-b", "open-finance,estorno");
-        refund.cat = "Estorno";
+        refund.setCat("Estorno");
         refund.countsFlow = false;
         refund.profileId = "p1";
         PluggyImport.Tx manualInternal = manualTx(
                 "Pix enviado Maria Oliveira", false, 9000, "2026-12-10",
                 "acc-a", "open-finance,movimentacao-interna");
-        manualInternal.cat = "Movimentação interna";
-        manualInternal.catSource = Categorizer.SRC_MANUAL;
+        manualInternal.setCat("Movimentação interna");
+        manualInternal.catSource = CatSource.MANUAL;
         manualInternal.countsFlow = false;
         manualInternal.profileId = "p1";
         PluggyImport.Tx learnedInternal = manualTx(
                 "Pix enviado Conta Reserva Exemplo", false, 7000,
                 "2026-12-11", "acc-a", "open-finance,movimentacao-interna");
-        learnedInternal.cat = "Movimentação interna";
-        learnedInternal.catSource = "";
+        learnedInternal.setCat("Movimentação interna");
+        learnedInternal.catSource = CatSource.NONE;
         learnedInternal.countsFlow = false;
         learnedInternal.profileId = "p1";
         stored.add(vitor); stored.add(vitorIn); stored.add(zampOut);
@@ -924,22 +924,22 @@ public final class PluggyImportTest {
         PluggyImport.Tx oldNu = manualTx("Pix enviado Nu Pagamentos S.A.",
                 false, 20790, "2026-12-15", "acc-a",
                 "open-finance,pagamento-fatura");
-        oldNu.cat = "Cartão de crédito";
+        oldNu.setCat("Cartão de crédito");
         oldNu.cardPayment = true;
         oldNu.countsFlow = false;
         oldNu.profileId = "p1";
         PluggyImport.Tx manual = manualTx("Pix enviado Nu Pagamentos S.A.",
                 false, 10000, "2026-12-16", "acc-a",
                 "open-finance,pagamento-fatura");
-        manual.cat = "Outros";
-        manual.catSource = Categorizer.SRC_MANUAL;
+        manual.setCat("Outros");
+        manual.catSource = CatSource.MANUAL;
         manual.cardPayment = true;
         manual.countsFlow = false;
         manual.profileId = "p1";
         PluggyImport.Tx oldLoan = manualTx("Parcela emprestimo",
                 false, 3730, "2026-12-13", "acc-a",
                 "open-finance,movimentacao-interna,financiamento");
-        oldLoan.cat = "Financiamento";
+        oldLoan.setCat("Financiamento");
         oldLoan.countsFlow = false;
         oldLoan.profileId = "p1";
         stored.add(oldNu); stored.add(manual); stored.add(oldLoan);
@@ -975,8 +975,8 @@ public final class PluggyImportTest {
         check("aprendido Nu dívida aplica sozinho",
                 learnedPage.txs.get(0).countsFlow
                 && PluggyImport.CAT_DEBT.equals(learnedPage.txs.get(0).cat)
-                && Categorizer.SRC_LEARNED.equals(
-                        learnedPage.txs.get(0).catSource));
+                && 
+                        learnedPage.txs.get(0).catSource == CatSource.LEARNED);
         List<Categorizer.Association> learnedInternal =
                 new ArrayList<Categorizer.Association>();
         Categorizer.learn(learnedInternal, "p1",
@@ -996,7 +996,7 @@ public final class PluggyImportTest {
         PluggyImport.Tx outAmb = manualTx("Pix enviado Nu Pagamentos S.A.",
                 false, 20790, "2026-12-15", "acc-a",
                 "open-finance,instituicao-financeira,confirmar-divida");
-        outAmb.cat = "Outros";
+        outAmb.setCat("Outros");
         outAmb.suggestedCat = PluggyImport.CAT_DEBT;
         outAmb.profileId = "p1";
         PluggyImport.Tx inAmb = manualTx("Pix recebido Nu Pagamentos S.A.",
@@ -1057,7 +1057,7 @@ public final class PluggyImportTest {
         PluggyImport.FlowSettings off = new PluggyImport.FlowSettings();
         long flowIn = 0, flowOut = 0;
         for (PluggyImport.Tx t : page.txs) {
-            if (!PluggyImport.countsInFlow(t.income, t.cat, "", t.tags,
+            if (!PluggyImport.countsInFlow(t.income, t.catKind, TxKind.NORMAL, t.tagMask,
                     t.ts, now, off)) continue;
             if (t.income) flowIn += t.cents; else flowOut += t.cents;
         }
@@ -1081,17 +1081,14 @@ public final class PluggyImportTest {
         check("estorno fora das receitas", !page.txs.get(6).countsFlow);
         checkEq("motivo resgate na auditoria",
                 "Resgate de cofrinho: movimentação interna, fora das receitas",
-                PluggyImport.auditReason(true, page.txs.get(3).cat, "",
-                        page.txs.get(3).tags, page.txs.get(3).ts, now,
+                PluggyImport.auditReason(true, page.txs.get(3).catKind, TxKind.NORMAL, page.txs.get(3).tagMask, page.txs.get(3).ts, now,
                         off, page.txs.get(3).catSource));
         checkEq("motivo rendimento do cofrinho na auditoria",
                 "Rendimento do cofrinho: fora das entradas, igual ao banco",
-                PluggyImport.auditReason(true, page.txs.get(1).cat, "",
-                        page.txs.get(1).tags, page.txs.get(1).ts, now,
+                PluggyImport.auditReason(true, page.txs.get(1).catKind, TxKind.NORMAL, page.txs.get(1).tagMask, page.txs.get(1).ts, now,
                         off, page.txs.get(1).catSource));
         checkEq("motivo rendimento do saldo na auditoria", "Rendimento",
-                PluggyImport.auditReason(true, page.txs.get(2).cat, "",
-                        page.txs.get(2).tags, page.txs.get(2).ts, now,
+                PluggyImport.auditReason(true, page.txs.get(2).catKind, TxKind.NORMAL, page.txs.get(2).tagMask, page.txs.get(2).ts, now,
                         off, page.txs.get(2).catSource));
 
         // Interruptores: ligados incluem, com motivo de configuração.
@@ -1101,27 +1098,23 @@ public final class PluggyImportTest {
         PluggyImport.Tx saque = page.txs.get(7);
         PluggyImport.Tx propria = page.txs.get(8);
         check("saque fora por padrão", !PluggyImport.countsInFlow(
-                false, saque.cat, "", saque.tags, saque.ts, now, off));
+                false, saque.catKind, TxKind.NORMAL, saque.tagMask, saque.ts, now, off));
         check("saque dentro quando ligado", PluggyImport.countsInFlow(
-                false, saque.cat, "", saque.tags, saque.ts, now, on));
+                false, saque.catKind, TxKind.NORMAL, saque.tagMask, saque.ts, now, on));
         check("conta própria fora por padrão",
-                !PluggyImport.countsInFlow(false, propria.cat, "",
-                        propria.tags, propria.ts, now, off));
+                !PluggyImport.countsInFlow(false, propria.catKind, TxKind.NORMAL, propria.tagMask, propria.ts, now, off));
         check("conta própria dentro quando ligada",
-                PluggyImport.countsInFlow(false, propria.cat, "",
-                        propria.tags, propria.ts, now, on));
+                PluggyImport.countsInFlow(false, propria.catKind, TxKind.NORMAL, propria.tagMask, propria.ts, now, on));
         check("motivo saque ligado cita configuração",
-                PluggyImport.auditReason(false, saque.cat, "", saque.tags,
+                PluggyImport.auditReason(false, saque.catKind, TxKind.NORMAL, saque.tagMask,
                         saque.ts, now, on, saque.catSource)
                         .contains("sua configuração"));
         check("motivo conta própria ligada cita configuração",
-                PluggyImport.auditReason(false, propria.cat, "",
-                        propria.tags, propria.ts, now, on,
+                PluggyImport.auditReason(false, propria.catKind, TxKind.NORMAL, propria.tagMask, propria.ts, now, on,
                         propria.catSource).contains("sua configuração"));
         // Resgate não entra nem com interruptor de conta própria.
         check("resgate fora mesmo com conta própria ligada",
-                !PluggyImport.countsInFlow(true, page.txs.get(3).cat, "",
-                        page.txs.get(3).tags, page.txs.get(3).ts, now, on));
+                !PluggyImport.countsInFlow(true, page.txs.get(3).catKind, TxKind.NORMAL, page.txs.get(3).tagMask, page.txs.get(3).ts, now, on));
 
         // Migração: resgate antigo gravado como receita sai,
         // rendimento do cofrinho contado pela 1.3.7 volta para fora
@@ -1130,22 +1123,22 @@ public final class PluggyImportTest {
         PluggyImport.Tx oldRescue = manualTx(
                 "Dinheiro retirado do Cofrinho", true, 936,
                 "2026-12-08", "acc-a", "open-finance");
-        oldRescue.cat = "Rendimentos";
+        oldRescue.setCat("Rendimentos");
         oldRescue.profileId = "p1";
         PluggyImport.Tx oldYield = manualTx("Rendimento do Cofrinho",
                 true, 9, "2026-12-06", "acc-a",
                 "open-finance,rendimento");
-        oldYield.cat = "Rendimentos";
+        oldYield.setCat("Rendimentos");
         oldYield.countsFlow = true;
         oldYield.profileId = "p1";
         PluggyImport.Tx manual = manualTx("Resgate do Cofrinho", true,
                 500, "2026-12-09", "acc-a", "open-finance");
-        manual.cat = "Outros";
-        manual.catSource = Categorizer.SRC_MANUAL;
+        manual.setCat("Outros");
+        manual.catSource = CatSource.MANUAL;
         manual.profileId = "p1";
         PluggyImport.Tx oldSaque = manualTx("Saque terminal 24h", false,
                 10000, "2026-12-12", "acc-a", "open-finance");
-        oldSaque.cat = "Outros";
+        oldSaque.setCat("Outros");
         oldSaque.profileId = "p1";
         old.add(oldRescue); old.add(oldYield); old.add(manual);
         old.add(oldSaque);
@@ -1187,13 +1180,13 @@ public final class PluggyImportTest {
         terceiros.profileId = "p1";
         PluggyImport.Tx yield65 = manualTx("Rendimentos", true, 65,
                 "2026-12-07", "acc-a", "open-finance,rendimento");
-        yield65.cat = "Rendimentos";
+        yield65.setCat("Rendimentos");
         yield65.profileId = "p1";
         PluggyImport.Tx yield9 = manualTx("Rendimento do Cofrinho",
                 true, 9, "2026-12-06", "acc-a",
                 "open-finance,rendimento");
-        yield9.cat = "Rendimentos";
-        yield9.catSource = Categorizer.SRC_AUTO;
+        yield9.setCat("Rendimentos");
+        yield9.catSource = CatSource.AUTO;
         yield9.catKey = "cofrinho";
         yield9.countsFlow = true;
         yield9.profileId = "p1";
@@ -1207,7 +1200,7 @@ public final class PluggyImportTest {
         PluggyImport.Tx gasto = manualTx("Pix enviado Nu Pagamentos",
                 false, 234615, "2026-12-10", "acc-a",
                 "open-finance,divida-externa");
-        gasto.cat = PluggyImport.CAT_DEBT;
+        gasto.setCat(PluggyImport.CAT_DEBT);
         gasto.profileId = "p1";
         old.add(terceiros); old.add(yield65); old.add(yield9);
         old.add(rescue1); old.add(rescue2); old.add(gasto);
@@ -1220,7 +1213,7 @@ public final class PluggyImportTest {
         PluggyImport.FlowSettings off = new PluggyImport.FlowSettings();
         long flowIn = 0, flowOut = 0;
         for (PluggyImport.Tx t : old) {
-            if (!PluggyImport.countsInFlow(t.income, t.cat, "", t.tags,
+            if (!PluggyImport.countsInFlow(t.income, t.catKind, TxKind.NORMAL, t.tagMask,
                     t.ts, now, off)) continue;
             if (t.income) flowIn += t.cents; else flowOut += t.cents;
         }
@@ -1234,8 +1227,7 @@ public final class PluggyImportTest {
                         && yield9.suggestedCat.isEmpty());
         checkEq("auditoria do 0,09 mostra fora igual ao banco",
                 "Rendimento do cofrinho: fora das entradas, igual ao banco",
-                PluggyImport.auditReason(true, yield9.cat, "",
-                        yield9.tags, yield9.ts, now, off, yield9.catSource));
+                PluggyImport.auditReason(true, yield9.catKind, TxKind.NORMAL, yield9.tagMask, yield9.ts, now, off, yield9.catSource));
         check("resgates de 9,36 continuam fora",
                 !rescue1.countsFlow && !rescue2.countsFlow);
         int again = PluggyImport.migrateStoredFlow(old, owners,
@@ -1253,30 +1245,30 @@ public final class PluggyImportTest {
         };
         for (String d : yieldDescs) {
             check("variante de rendimento: " + d,
-                    PluggyImport.isYield(d, ""));
+                    PluggyImport.isYield(d, 0));
         }
         check("rendimento do cofrinho é de cofrinho",
-                PluggyImport.isSavingsYield("Rendimento do Cofrinho", "")
-                        && PluggyImport.isSavingsYield("Cofrinho rendeu", "")
+                PluggyImport.isSavingsYield("Rendimento do Cofrinho", 0)
+                        && PluggyImport.isSavingsYield("Cofrinho rendeu", 0)
                         && PluggyImport.isSavingsYield(
-                                "Rendimento da Reserva", ""));
+                                "Rendimento da Reserva", 0));
         check("rendimento do saldo não é de cofrinho",
-                !PluggyImport.isSavingsYield("Rendimentos", "")
+                !PluggyImport.isSavingsYield("Rendimentos", 0)
                         && !PluggyImport.isSavingsYield(
-                                "Seu dinheiro rendeu", "")
+                                "Seu dinheiro rendeu", 0)
                         && !PluggyImport.isSavingsYield(
-                                "Juros sobre saldo", ""));
+                                "Juros sobre saldo", 0));
         check("operationType INTEREST é rendimento",
-                PluggyImport.isYield("Mercado Pago", "INTEREST"));
+                PluggyImport.isYield("Mercado Pago", PluggyImport.opFlags("INTEREST")));
         check("operationType YIELD é rendimento",
-                PluggyImport.isYield("Mercado Pago", "YIELD"));
+                PluggyImport.isYield("Mercado Pago", PluggyImport.opFlags("YIELD")));
 
         // Crédito genérico pequeno de cofrinho: fora, sem sugestão.
         List<PluggyImport.Tx> amb = new ArrayList<PluggyImport.Tx>();
         PluggyImport.Tx generic = manualTx("Cofrinho", true, 9,
                 "2026-12-06", "acc-a",
                 "open-finance,movimentacao-interna");
-        generic.cat = "Movimentação interna";
+        generic.setCat("Movimentação interna");
         generic.countsFlow = false;
         generic.profileId = "p1";
         PluggyImport.Tx genericBig = manualTx("Cofrinho", true, 50000,
@@ -1285,15 +1277,15 @@ public final class PluggyImportTest {
         PluggyImport.Tx manualYield = manualTx(
                 "Rendimento do Cofrinho", true, 9, "2026-12-06",
                 "acc-a", "open-finance,rendimento");
-        manualYield.cat = "Rendimentos";
-        manualYield.catSource = Categorizer.SRC_MANUAL;
+        manualYield.setCat("Rendimentos");
+        manualYield.catSource = CatSource.MANUAL;
         manualYield.countsFlow = true;
         manualYield.profileId = "p1";
         PluggyImport.Tx learnedYield = manualTx(
                 "Rendimento da Reserva", true, 9, "2026-12-06",
                 "acc-a", "open-finance,rendimento");
-        learnedYield.cat = "Rendimentos";
-        learnedYield.catSource = Categorizer.SRC_LEARNED;
+        learnedYield.setCat("Rendimentos");
+        learnedYield.catSource = CatSource.LEARNED;
         learnedYield.countsFlow = true;
         learnedYield.profileId = "p1";
         amb.add(generic); amb.add(genericBig); amb.add(manualYield);
@@ -1305,8 +1297,7 @@ public final class PluggyImportTest {
                         && generic.suggestedCat.isEmpty()
                         && !generic.tags.contains("confirmar-rendimento"));
         check("auditoria do ambíguo mostra fora igual ao banco",
-                PluggyImport.auditReason(true, generic.cat, "",
-                        generic.tags, generic.ts, now, off,
+                PluggyImport.auditReason(true, generic.catKind, TxKind.NORMAL, generic.tagMask, generic.ts, now, off,
                         generic.catSource).contains("igual ao banco"));
         check("cofrinho genérico grande sem sugestão, interno",
                 !genericBig.countsFlow
@@ -1341,7 +1332,7 @@ public final class PluggyImportTest {
             t.profileId = "p1";
             PluggyImport.applyStrongMovement(t, c[0], "Fernando");
             boolean internal = !t.countsFlow
-                    || PluggyImport.isInternalMovement(c[0], "", "Fernando");
+                    || PluggyImport.isInternalMovement(c[0], 0, "Fernando");
             check("cofrinho x terceiro: " + c[0] + " countsFlow="
                     + t.countsFlow + " cat=" + t.cat,
                     internal == c[1].equals("interna"));

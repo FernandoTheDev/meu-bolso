@@ -9,6 +9,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 SRC="$APP/src/br/com/fernandothedev/exemplo"
 javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
   "$SRC/CaixaImport.java" \
   "$APP/tests/CaixaImportTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.CaixaImportTest
@@ -32,6 +33,7 @@ echo "backup/integração: bloco presente na escrita e na leitura"
 
 # Open Finance pessoal: lógica pura com JSON fictício.
 javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
   "$SRC/Categorizer.java" \
   "$SRC/PluggyImport.java" \
   "$APP/tests/PluggyImportTest.java" \
@@ -58,6 +60,7 @@ echo "open finance: segredo fora do backup, Keystore e permissão presentes"
 # Expansao do Bibo: modelo novo, poderes e calculadoras (dezembro exato).
 ANDROID_JAR="${ANDROID_JAR:-$HOME/workspace/tools/android-sdk/platforms/android-34/android.jar}"
 javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
+  "$SRC/Types.java" \
   "$SRC/Money.java" \
   "$SRC/AssistantBrain.java" \
   "$SRC/BiboIntentEngine.java" \
@@ -69,6 +72,7 @@ java -cp "$OUT" br.com.fernandothedev.exemplo.BiboExpansionTest \
 
 # Multi-intenção + texto rico do Bibo + fluxo genérico x Pix (1.7.0).
 javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
+  "$SRC/Types.java" \
   "$SRC/Money.java" \
   "$SRC/AssistantBrain.java" \
   "$SRC/BiboIntentEngine.java" \
@@ -84,6 +88,16 @@ java -cp "$OUT" br.com.fernandothedev.exemplo.BiboRichTextTest
 # Linguagem informal brasileira (1.8.0): ações sem conector, verbo
 # implícito, abreviações, cortesia e ambiguidade que pergunta.
 javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
   "$SRC/InformalFinance.java" \
   "$APP/tests/InformalFinanceTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.InformalFinanceTest
+
+# Refatoração string -> enum com índice numérico: dado antigo, código
+# desconhecido, mês como número (dezembro = 12), tags/operação em bits.
+javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
+  "$SRC/Categorizer.java" \
+  "$SRC/PluggyImport.java" \
+  "$APP/tests/TypesTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.TypesTest

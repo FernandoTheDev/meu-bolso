@@ -66,7 +66,7 @@ public final class CaixaImportTest {
         extras.remove("realized_net_cents");
         CaixaImport.Summary s = CaixaImport.parse(extras, now);
         check("schema1 do Caixa 0.2.4 aceito", s != null);
-        if (s != null) checkEq("tipo inferido dia", "dia", s.kind);
+        if (s != null) checkEq("tipo inferido dia", CaixaSummaryKind.DAY, s.kind);
     }
 
     private static void testSummaryMode() {
@@ -116,12 +116,12 @@ public final class CaixaImportTest {
         // Lançamento manual dele no meio: nunca é tocado.
         CaixaImport.Existing manual = new CaixaImport.Existing();
         manual.txId = 999;
-        manual.kind = "";
+        manual.kind = TxKind.NORMAL;
         manual.refId = "";
         existing.add(manual);
         CaixaImport.Plan plan = CaixaImport.plan(s, lines, existing, "p1", "principal");
         check("reenvio idêntico não muda nada", !plan.changed());
-        checkEq("reenvio idêntico status", "ja_existia", plan.status());
+        checkEq("reenvio idêntico status", SyncStatus.JA_EXISTIA, plan.status());
         checkEq("todas inalteradas", lines.size(), plan.unchanged);
     }
 
@@ -145,7 +145,7 @@ public final class CaixaImportTest {
                 "p1", "principal");
         checkEq("pix atualizado no mesmo Tx", 1, plan.update.size());
         checkEq("imposto zerado removido", 1, plan.removeTxIds.size());
-        checkEq("status atualizado", "atualizado", plan.status());
+        checkEq("status atualizado", SyncStatus.ATUALIZADO, plan.status());
         check("sem duplicar criação", plan.create.isEmpty());
     }
 
@@ -231,7 +231,7 @@ public final class CaixaImportTest {
             e.income = line.income;
             e.cents = line.cents;
             e.desc = line.desc;
-            e.cat = line.cat;
+            e.setCat(line.cat);
             e.ts = line.ts;
             e.profileId = "p1";
             e.accountId = "principal";
