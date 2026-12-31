@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.8.0 (versionCode 39) — 2026-12-31
+- Bibo entende linguagem informal brasileira, a pedido do Fernando:
+  novo parser leve e offline (`InformalFinance.java`, lógica pura
+  testável, sem modelo maior e sem internet) detecta várias ações
+  financeiras numa frase só, mesmo sem conector ("recebi 500 paguei
+  200 quanto sobrou" vira entrada, gasto e pergunta), verbo implícito
+  ("50 no mercado", "mercado 50 farmácia 30", "recebi 900 aluguel 650
+  mercado 120 qnt sobrou") e múltiplos valores associados a categorias
+  diferentes por atribuição global valor-categoria ("gastei 25 no
+  mercado e mais 30 na farmácia" não mistura Mercado com Farmácia).
+  Cada ação entra na fila de confirmação já existente, na ordem, e a
+  pergunta final é respondida com projeção condicional clara ("se
+  confirmar tudo, sobram..."), sem fingir que já lançou.
+- Abreviações expandidas antes da classificação sem destruir valor,
+  nome ou categoria: qnt, qto, hj, tbm, tb, pq, vc, dps, agr, msm,
+  pra, pro, tá, tô, obg, vlw, pfv, qnd, ond, cmg. Cortesia ("por
+  favor", "obrigado", "valeu bibo") vira parte social da resposta e
+  não rouba mais a ação nem a pergunta ("obrigado bibo qnt sobrou
+  esse mes" responde a sobra). Lista de categorias continua intenção
+  única ("quanto gastei com mercado, padaria e farmácia esse mês?"),
+  milhar/decimal preservados (1.234,56) e saldo citado não vira
+  lançamento ("tô com 300 paguei 45 na farmácia sobrou qto" projeta
+  a partir dos 300 citados).
+- Ambiguidade financeira nunca silenciosa: valor solto, Pix sem
+  direção ("pix 50 da maria") e dois valores para uma categoria só
+  ("gastei 25 e 30 no mercado", "mercado 25 30") viram pedido de
+  esclarecimento específico mostrando o que foi entendido, sem
+  lançar nada pela metade e sem descartar valor; resposta curta
+  ("soma", "separado", "foi entrada", "mercado") retoma a frase
+  original. Custo fixo com valor diferente do cadastrado e caixinha
+  sem destino claro também perguntam antes de lançar.
+- Medição na bateria de 24 frases informais naturais: antes 9/24
+  frases completas, 25/46 unidades semânticas e 18/35 valores
+  capturados (17 ignorados em silêncio); depois 24/24 completas,
+  46/46 unidades e 35/35 valores, zero ignorado.
+- Testes: regressão nova `InformalFinanceTest` (81 verificações com
+  frases naturais inéditas, ambiguidade e resolução), suítes
+  existentes verdes (CaixaImport 44, Money 12, PinHash 11,
+  BiboAnimator 27, PluggyImport 227, Categorizer 62, BiboExpansion
+  24, MultiIntent 52, BiboRichText 28) e ComparativeHarness 49/49.
+  Dezembro intacto (recebido R$ 2.981,75, gasto R$ 2.346,15,
+  sobrou R$ 635,60). MINOR porque é capacidade nova compatível.
+
 ## 1.7.0 (versionCode 38) — 2026-12-31
 - Respostas do Bibo naturais e bonitas, a pedido do Fernando com
   print da 1.6.0: renderizador de texto rico próprio nas bolhas do
