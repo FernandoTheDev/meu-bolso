@@ -45,3 +45,39 @@ app; as correções foram de documentação, build e comentários.
   como o modelo foi feito, mas retreinar do zero exige baixar as bases
   de novo (fontes em `training/data/SOURCES.md`) e leva horas. O app
   não depende disso para compilar: os pesos prontos estão no repo.
+
+## Auditoria de 31/12/2026 (1.3.9)
+
+Feita a pedido do Fernando, com as skills de revisão instaladas
+(diagnóstico, segurança, verificação antes de concluir). Achados e
+o que foi feito:
+
+- **Médio, corrigido:** PIN com SHA-256 rápido e salt. PIN de 4 a 6
+  dígitos cai em força bruta em segundos com as preferências na
+  mão. Agora PBKDF2-HmacSHA256 com 120 mil iterações, migração
+  automática do hash antigo no primeiro desbloqueio correto.
+- **Médio, registrado:** `android:allowBackup="true"` deixa o
+  backup automático do Android guardar as preferências financeiras
+  (o segredo do Open Finance fica fora, criptografado no Keystore).
+  Desligar muda a restauração em aparelho novo; decisão do dono,
+  não corrigido no escuro.
+- **Baixo, corrigido:** formatação de dinheiro duplicada em três
+  lugares, duas com `NumberFormat` novo por chamada e divisão por
+  `100.0` (double perde centavo em valor grande). Unificada em
+  `Money.java`, inteira e testada.
+- **Baixo, corrigido:** `MascotView` alocava RectF/Path novos a cada
+  quadro animado. Agora reusa os objetos.
+- **Baixo, corrigido:** imports mortos em quatro arquivos.
+- **Estrutura:** modelos de dados e componentes da marca saíram da
+  MainActivity (`Models.java`, `BolsoViews.java`); 10.877 para
+  10.636 linhas. Separar as telas (home, extrato, estatísticas,
+  assistente, perfil) continua sendo a dívida grande: cada tela
+  compartilha estado, paleta e componentes com a casca, e separar
+  sem teste em aparelho a cada passo arrisca o comportamento que
+  hoje bate com o banco. Fica para uma refatoração por tela, com
+  print de conferência a cada uma.
+- `catch (Exception ignored)` seguem existindo (68 no total):
+  a maioria protege leitura de dado salvo antigo e conversão de
+  entrada. Revisar um a um com registro de erro é trabalho futuro;
+  trocar todos de uma vez sem reproduzir cada caminho esconderia
+  regressão.

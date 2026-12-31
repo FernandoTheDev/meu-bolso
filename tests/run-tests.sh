@@ -13,6 +13,12 @@ javac -encoding UTF-8 -d "$OUT" \
   "$APP/tests/CaixaImportTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.CaixaImportTest
 
+# Formatação de dinheiro pura, sem double.
+javac -encoding UTF-8 -d "$OUT" "$SRC/Money.java" "$APP/tests/MoneyTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.MoneyTest
+javac -encoding UTF-8 -d "$OUT" "$SRC/PinHash.java" "$APP/tests/PinHashTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.PinHashTest
+
 # Backup precisa guardar a configuração da integração e as marcas dos
 # lançamentos gerados, para restaurar não duplicar importação antiga.
 grep -q '"caixa_integration"' "$SRC/BolsoFeatures.java"
@@ -22,9 +28,17 @@ echo "backup/integração: bloco presente na escrita e na leitura"
 
 # Open Finance pessoal: lógica pura com JSON fictício.
 javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Categorizer.java" \
   "$SRC/PluggyImport.java" \
-  "$APP/tests/PluggyImportTest.java"
+  "$APP/tests/PluggyImportTest.java" \
+  "$APP/tests/CategorizerTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.PluggyImportTest
+java -cp "$OUT" br.com.fernandothedev.exemplo.CategorizerTest
+
+# Aprendizado de categorização entra no backup; segredo continua fora.
+grep -q '"cat_learning"' "$SRC/BolsoFeatures.java"
+grep -q 'optJSONArray("cat_learning")' "$SRC/BolsoFeatures.java"
+echo "categorização: aprendizado presente na escrita e na leitura do backup"
 
 # Segredo fora de backup/CSV e criptografado no aparelho.
 if grep -n "clientSecret\|SECRET_PREFIX\|openfinance_secret" "$SRC/BolsoFeatures.java" | grep -v "OpenFinance.clearAll"; then

@@ -4,8 +4,6 @@ import android.animation.ValueAnimator;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlarmManager;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -24,9 +22,7 @@ import android.net.Uri;
 import android.util.Base64;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.LinearGradient;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -39,8 +35,9 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
-import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.ViewConfiguration;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -65,7 +62,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.text.NumberFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -199,8 +195,10 @@ public class MainActivity extends Activity {
     }
 
     static final String[] CATEGORIES = {
-            "Salário/Freela", "Mercado", "Transporte", "Moradia",
-            "Contas", "Lazer", "Saúde", "Outros"
+            "Salário/Freela", "Mercado", "Alimentação/Delivery", "Transporte",
+            "Moradia", "Contas", "Streaming/Assinaturas", "Compras online",
+            "Lazer", "Saúde", "Beleza", "Educação", "Taxas", "Jogos de azar",
+            "Dívidas e financiamentos", "Rendimentos", "Outros"
     };
     static final String[] TABS = {"home", "history", "stats", "assistant", "profile"};
 
@@ -231,12 +229,23 @@ public class MainActivity extends Activity {
     List<String[]> chatLog = new ArrayList<String[]>(); // [texto, "1"=usuário, ts]
     TextView homeGreetName;
     FrameLayout homeAvatar;
+    // Swipe na home para sincronizar o Open Finance.
+    LinearLayout pullIndicator;
+    TextView pullLabel;
+    MascotView pullMascot;
+    boolean pullSyncing = false;
+    OpenFinance openFinanceSync;
     MascotView homeMascot;       // v16: Bibo no cabeçalho da home
     MascotView assistantMascot;  // v16: Bibo como avatar do assistente
     int pendingMascotExpr = -1;  // reação aguardando a home existir (ex.: troca de tema)
     long pendingMascotUntil = 0;
     String filter = "all";
     boolean hideBalance = false;
+    // Movimentações de dinheiro nos indicadores (global, desligado por
+    // padrão, igual à folha do Mercado Pago): incluir transferência
+    // para conta própria e/ou saque nas entradas/gastos do mês.
+    boolean includeOwnTransfers = false;
+    boolean includeWithdrawals = false;
     boolean pendingIncome = false;
     String selectedCat = "Mercado";
     Handler handler = new Handler(Looper.getMainLooper());
@@ -279,67 +288,6 @@ public class MainActivity extends Activity {
     boolean statsChartAnimated = false;
     String statsPeriod = "mes"; // mes | mes_passado | 3meses | ano
 
-    interface CatTap { void onTap(String cat); }
-    interface MonthTap { void onTap(int year, int month); }
-    interface WeekdayTap { void onTap(int weekdayIdx); }
-
-    static class Tx {
-        long id;
-        boolean income;
-        long cents;
-        String desc;
-        String cat;
-        long ts;
-        String profileId = "p1";   // quem lançou
-        String profileName = "Fernando";
-        String kind = "";          // "" normal, "fixed" custo fixo, "box" caixinha, "transfer", "fatura"
-        String refId = "";         // id da caixinha ou chave do custo fixo pago
-        String accountId = "principal"; // v14: conta/carteira do lançamento
-        String tags = "";          // v14: tags separadas por vírgula
-    }
-
-    static class Profile {
-        String id;
-        String name;
-        int colorIdx;
-        String photo = ""; // v18: arquivo interno da foto ("" = inicial colorida)
-    }
-
-    static class FixedCost {
-        String id;
-        String name;
-        long cents;
-        String cat;
-        int day;
-        String profileId; // "casa" = compartilhado
-        Map<String, Long> paidTxByMonth = new HashMap<String, Long>(); // "2026-12" -> txId
-    }
-
-    /** Memória de longo prazo do assistente: plano, fato ou compromisso. */
-    static class MemoryItem {
-        String id;
-        String type;       // viagem|compra|evento|sonho|fato|compromisso
-        String title;
-        String detail = "";   // destino/objeto
-        long dateTs = 0;      // 0 = sem data
-        long budgetCents = 0; // 0 = sem orçamento
-        String state = "planejando"; // planejando|guardando|concluido|arquivado
-        String profileId = "p1";
-        String profileName = "Fernando";
-        long createdTs;
-        long lastTs;
-        String boxId = "";
-        String lastCheckinDay = "";
-    }
-
-    static class Box {
-        String id;
-        String name;
-        long target;
-        int colorIdx;
-        String icon;      // chave do ícone vetorial
-        long deadlineTs;  // 0 = sem prazo
-    }
 
     static final int[] PROFILE_COLORS = {
             Color.rgb(11, 61, 58), Color.rgb(183, 240, 74), Color.rgb(200, 80, 60),
@@ -360,6 +308,8 @@ public class MainActivity extends Activity {
         fontExtra = Typeface.createFromAsset(getAssets(), "fonts/sora_extrabold.ttf");
         prefs = getSharedPreferences("meu_bolso", MODE_PRIVATE);
         hideBalance = prefs.getBoolean("hide_on_open", false);
+        includeOwnTransfers = prefs.getBoolean("flow_include_own", false);
+        includeWithdrawals = prefs.getBoolean("flow_include_withdrawals", false);
         themeMode = prefs.getString("theme_mode", "system");
         applyThemeMode();
         load();
@@ -825,6 +775,10 @@ public class MainActivity extends Activity {
                 t.refId = o.optString("ref", "");
                 t.accountId = o.optString("acc", "principal");
                 t.tags = o.optString("tags", "");
+                t.catSource = o.optString("catSrc", "");
+                t.catKey = o.optString("catKey", "");
+                t.suggestedCat = o.optString("sugCat", "");
+                t.suggestionDismissed = o.optBoolean("sugOff", false);
                 txs.add(t);
             }
         } catch (Exception ignored) {
@@ -905,6 +859,192 @@ public class MainActivity extends Activity {
         remindersOn = prefs.getBoolean("reminders_on", false);
         reminderFreq = prefs.getString("reminder_freq", "2x");
         features().load();
+        migrateExistingCategories();
+    }
+
+    /**
+     * Lançamento importado antigo em Outros ganha a categorização nova
+     * sem precisar sincronizar: confiança alta aplica, média vira
+     * sugestão. Categoria manual ou já classificada nunca é tocada, e
+     * movimentação interna continua fora do fluxo, sem categoria de gasto.
+     */
+    /**
+     * Prova de compras já contabilizadas por cartão: conta vinculada
+     * de cartão com compras importadas e cartão local com parcelas
+     * lançadas. É o que separa fatura vinculada (fora do fluxo, sem
+     * duplicar) de fatura externa (saída em Dívidas e financiamentos).
+     */
+    PluggyImport.DebtContext buildDebtContext() {
+        PluggyImport.DebtContext ctx = new PluggyImport.DebtContext();
+        for (BolsoFeatures.Account ac : features().accounts) {
+            if (!"cartao".equals(ac.type)) continue;
+            PluggyImport.CardEvidence ev = new PluggyImport.CardEvidence();
+            ev.name = ac.name == null ? "" : ac.name;
+            ev.accountExternalId = ac.id;
+            if (ac.id != null && ac.id.startsWith("pluggy:")) {
+                String[] parts = ac.id.split(":", 3);
+                if (parts.length == 3) ev.profileId = parts[1];
+            }
+            long purchases = 0;
+            for (Tx t : txs) {
+                if (!ac.id.equals(t.accountId) || t.income) continue;
+                if ("Ajuste".equals(t.cat)) continue;
+                if (t.tags != null && (t.tags.contains("pagamento-fatura")
+                        || t.tags.contains("estorno")
+                        || t.tags.contains("duplicado-pendente"))) continue;
+                purchases += t.cents;
+            }
+            ev.purchaseCents = purchases;
+            ev.hasPurchases = purchases > 0;
+            ctx.cards.add(ev);
+        }
+        for (BolsoFeatures.CreditCard card : features().cards) {
+            PluggyImport.CardEvidence ev = new PluggyImport.CardEvidence();
+            ev.name = card.name == null ? "" : card.name;
+            long purchases = 0;
+            boolean any = false;
+            for (BolsoFeatures.Installment in : features().installments) {
+                if (!card.id.equals(in.cardId)) continue;
+                any = true;
+                purchases += in.cents;
+            }
+            ev.purchaseCents = purchases;
+            ev.invoiceCents = features().currentInvoiceTotal(card);
+            ev.hasPurchases = any && purchases > 0;
+            ctx.cards.add(ev);
+        }
+        return ctx;
+    }
+
+    void migrateExistingCategories() {
+        boolean changed = false;
+        // Migração de reparo versionada (1.3.4), antes de qualquer soma
+        // ou tela: recalcula do zero as marcas automáticas de
+        // movimentação interna e par de estorno dos lançamentos já
+        // gravados, preservando só manual/aprendido de verdade. A
+        // varredura da 1.3.3 desistia diante de perna oposta, chave
+        // vazia ou origem ambígua e o Pix para terceiro continuou fora
+        // dos gastos no aparelho real. Idempotente: roda a cada
+        // abertura sem mudar nada na segunda vez, e carimba a versão.
+        {
+            java.util.List<PluggyImport.Tx> stored =
+                    new java.util.ArrayList<PluggyImport.Tx>();
+            java.util.Map<PluggyImport.Tx, Tx> back =
+                    new java.util.HashMap<PluggyImport.Tx, Tx>();
+            java.util.Map<String, String> owners =
+                    new HashMap<String, String>();
+            java.util.Set<String> learnedInternal =
+                    new java.util.HashSet<String>();
+            for (Profile pr : profiles) {
+                owners.put(pr.id, pr.name);
+                for (Categorizer.Association a
+                        : features().catLearningOf(pr.id)) {
+                    if ("Movimentação interna".equals(a.cat) && a.auto) {
+                        learnedInternal.add(pr.id + "|"
+                                + (a.income ? "in" : "out") + "|" + a.key);
+                    }
+                }
+            }
+            for (Tx t : txs) {
+                if (!"openfinance".equals(t.kind)) continue;
+                PluggyImport.Tx pt = new PluggyImport.Tx();
+                pt.income = t.income;
+                pt.cents = t.cents;
+                pt.desc = t.desc == null ? "" : t.desc;
+                pt.cat = t.cat == null ? "Outros" : t.cat;
+                pt.ts = t.ts;
+                pt.tags = t.tags == null || t.tags.isEmpty()
+                        ? "open-finance" : t.tags;
+                pt.catSource = t.catSource == null ? "" : t.catSource;
+                pt.catKey = t.catKey == null ? "" : t.catKey;
+                pt.suggestedCat = t.suggestedCat == null ? "" : t.suggestedCat;
+                pt.suggestionDismissed = t.suggestionDismissed;
+                pt.profileId = t.profileId == null ? "" : t.profileId;
+                pt.accountExternalId = t.accountId == null ? "" : t.accountId;
+                pt.cardPayment = pt.tags.contains("pagamento-fatura");
+                pt.countsFlow = countable(t);
+                stored.add(pt);
+                back.put(pt, t);
+            }
+            int repaired = PluggyImport.migrateStoredFlow(
+                    stored, owners, learnedInternal, buildDebtContext(),
+                    features().catLearning);
+            if (repaired > 0) {
+                for (PluggyImport.Tx pt : stored) {
+                    Tx t = back.get(pt);
+                    t.cat = pt.cat;
+                    t.tags = pt.tags;
+                    t.catSource = pt.catSource;
+                    t.catKey = pt.catKey;
+                    t.suggestedCat = pt.suggestedCat;
+                }
+                changed = true;
+            }
+            if (prefs.getInt("flow_repair_version", 0)
+                    < PluggyImport.FLOW_REPAIR_VERSION) {
+                if (changed) save();
+                prefs.edit().putInt("flow_repair_version",
+                        PluggyImport.FLOW_REPAIR_VERSION).apply();
+                changed = false;
+            }
+        }
+        for (Tx t : txs) {
+            if (!"openfinance".equals(t.kind)) continue;
+            // Categoria manual/aprendida de dívida ou interna manda nas
+            // tags: sem isso, tag automática antiga manteria fora do
+            // fluxo um pagamento que a pessoa mandou contar.
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource)) {
+                String tags = t.tags == null || t.tags.isEmpty()
+                        ? "open-finance" : t.tags;
+                if (PluggyImport.CAT_DEBT.equals(t.cat)) {
+                    tags = PluggyImport.stripTag(tags, "pagamento-fatura");
+                    tags = PluggyImport.stripTag(tags, "movimentacao-interna");
+                    tags = PluggyImport.stripTag(tags, "confirmar-divida");
+                    if (!tags.contains("divida-externa")) {
+                        tags += ",divida-externa";
+                    }
+                } else if ("Movimentação interna".equals(t.cat)) {
+                    tags = PluggyImport.stripTag(tags, "divida-externa");
+                    tags = PluggyImport.stripTag(tags, "confirmar-divida");
+                    if (!tags.contains("movimentacao-interna")) {
+                        tags += ",movimentacao-interna";
+                    }
+                }
+                if (!tags.equals(t.tags)) { t.tags = tags; changed = true; }
+            }
+            if (t.catKey == null || t.catKey.isEmpty()) {
+                t.catKey = Categorizer.extractKey(t.desc);
+                changed = true;
+            }
+            if (!"Outros".equals(t.cat)) continue;
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)) continue;
+            if (t.tags != null && (t.tags.contains("movimentacao-interna")
+                    || t.tags.contains("pagamento-fatura")
+                    || t.tags.contains("divida-externa")
+                    || t.tags.contains("confirmar-divida")
+                    || t.tags.contains("duplicado-pendente"))) continue;
+            Categorizer.Result r = Categorizer.classify(t.desc, "", "", "",
+                    t.income, t.profileId, features().catLearningOf(t.profileId));
+            if (r.confidence == Categorizer.HIGH) {
+                t.cat = r.cat;
+                t.catSource = r.source;
+                t.suggestedCat = "";
+                if ("Movimentação interna".equals(r.cat)
+                        && (t.tags == null
+                                || !t.tags.contains("movimentacao-interna"))) {
+                    t.tags = (t.tags == null || t.tags.isEmpty()
+                            ? "open-finance" : t.tags) + ",movimentacao-interna";
+                }
+                changed = true;
+            } else if (r.confidence == Categorizer.MEDIUM
+                    && !t.suggestionDismissed) {
+                t.suggestedCat = r.cat;
+                t.catSource = Categorizer.SRC_SUGGESTED;
+                changed = true;
+            }
+        }
+        if (changed) save();
     }
 
     void save() {
@@ -924,6 +1064,10 @@ public class MainActivity extends Activity {
                 o.put("ref", t.refId);
                 o.put("acc", t.accountId);
                 o.put("tags", t.tags);
+                o.put("catSrc", t.catSource == null ? "" : t.catSource);
+                o.put("catKey", t.catKey == null ? "" : t.catKey);
+                o.put("sugCat", t.suggestedCat == null ? "" : t.suggestedCat);
+                o.put("sugOff", t.suggestionDismissed);
                 arr.put(o);
             }
             JSONArray parr = new JSONArray();
@@ -1011,19 +1155,35 @@ public class MainActivity extends Activity {
         return s;
     }
 
-    boolean countable(Tx t) {
-        // Pagamento de fatura (Open Finance) só abate a fatura: a compra
-        // já contou como gasto, então ele não é renda nem gasto de novo.
-        if (t.tags != null && t.tags.contains("pagamento-fatura")) return false;
-        return !"Ajuste".equals(t.cat) && !"box".equals(t.kind);
+    PluggyImport.FlowSettings flowSettings() {
+        PluggyImport.FlowSettings fs = new PluggyImport.FlowSettings();
+        fs.includeOwnTransfers = includeOwnTransfers;
+        fs.includeWithdrawals = includeWithdrawals;
+        return fs;
     }
 
+    boolean countable(Tx t) {
+        // Regra única de fluxo do mês em PluggyImport.countsInFlow:
+        // home, Estatísticas, assistente, orçamento e auditoria leem
+        // da mesma decisão, sem caminho paralelo. Fora do fluxo, mas
+        // dentro do extrato e do saldo: fatura vinculada, movimentação
+        // interna, estorno, saque e duplicado PENDING. Dívida externa
+        // conta como saída; conta própria e saque só entram se a
+        // pessoa ligar em Perfil, Movimentações de dinheiro.
+        return PluggyImport.countsInFlow(t.income, t.cat, t.kind, t.tags,
+                t.ts, System.currentTimeMillis(), flowSettings());
+    }
+
+    String auditReason(Tx t) {
+        return PluggyImport.auditReason(t.income, t.cat, t.kind, t.tags,
+                t.ts, System.currentTimeMillis(), flowSettings(),
+                t.catSource);
+    }
+
+    /** Mês do lançamento pela data dele, em America/Sao_Paulo: split
+        ano/mês da data, nunca a data de sincronização ou atualização. */
     boolean sameMonth(long ts) {
-        Calendar a = Calendar.getInstance();
-        Calendar b = Calendar.getInstance();
-        b.setTimeInMillis(ts);
-        return a.get(Calendar.YEAR) == b.get(Calendar.YEAR)
-                && a.get(Calendar.MONTH) == b.get(Calendar.MONTH);
+        return PluggyImport.sameMonth(ts, System.currentTimeMillis());
     }
 
     long monthIn() {
@@ -1070,9 +1230,8 @@ public class MainActivity extends Activity {
     }
 
     String monthKey(long ts) {
-        Calendar c = Calendar.getInstance();
-        c.setTimeInMillis(ts);
-        return c.get(Calendar.YEAR) + "-" + (c.get(Calendar.MONTH) + 1);
+        int idx = PluggyImport.monthIndex(ts);
+        return (idx / 12) + "-" + (idx % 12 + 1);
     }
 
     Tx addTx(boolean income, long cents, String desc, String cat, long ts) {
@@ -1092,6 +1251,8 @@ public class MainActivity extends Activity {
         t.profileName = author.name;
         t.kind = kind;
         t.refId = refId;
+        t.catSource = Categorizer.SRC_MANUAL;
+        t.catKey = Categorizer.extractKey(desc);
         t.accountId = features().activeAccountId();
         txs.add(t);
         sortTxs();
@@ -1127,16 +1288,12 @@ public class MainActivity extends Activity {
     }
 
     String money(long cents) {
-        NumberFormat nf = NumberFormat.getCurrencyInstance(new Locale("pt", "BR"));
-        return nf.format(cents / 100.0);
+        return Money.format(cents);
     }
 
     /** Valor curto p/ linhas apertadas: sem centavos quando é real inteiro. */
     String moneyCompact(long cents) {
-        if (cents % 100 == 0) {
-            return "R$ " + String.format(new Locale("pt", "BR"), "%,d", cents / 100);
-        }
-        return money(cents);
+        return Money.compact(cents);
     }
 
     /** v18: zero é neutro — sem sinal e sem cor de entrada/gasto. */
@@ -1239,6 +1396,15 @@ public class MainActivity extends Activity {
         if ("Contas".equals(cat)) return R.drawable.ic_receipt;
         if ("Lazer".equals(cat)) return R.drawable.ic_play;
         if ("Saúde".equals(cat)) return R.drawable.ic_health;
+        if ("Alimentação/Delivery".equals(cat)) return R.drawable.ic_cart;
+        if ("Streaming/Assinaturas".equals(cat)) return R.drawable.ic_play;
+        if ("Compras online".equals(cat)) return R.drawable.ic_cart;
+        if ("Beleza".equals(cat)) return R.drawable.ic_spark;
+        if ("Educação".equals(cat)) return R.drawable.ic_list;
+        if ("Taxas".equals(cat)) return R.drawable.ic_receipt;
+        if ("Jogos de azar".equals(cat)) return R.drawable.ic_target;
+        if ("Dívidas e financiamentos".equals(cat)) return R.drawable.ic_receipt;
+        if ("Rendimentos".equals(cat)) return R.drawable.ic_arrow_up;
         if ("Ajuste".equals(cat)) return R.drawable.ic_sliders;
         return R.drawable.ic_grid;
     }
@@ -1285,145 +1451,11 @@ public class MainActivity extends Activity {
         return g;
     }
 
-    /**
-     * Vidro fosco da marca (glass): gradiente branco translúcido mais claro
-     * no topo, reflexo suave na metade superior e borda fina clara. É o
-     * tratamento dos controles sobre o petróleo (ocultar saldo, avatar do
-     * perfil). Sem blur de fundo: atrás é o gradiente sólido do painel,
-     * então o fosco é simulado com translucidez + reflexo — funciona igual
-     * do Android 7 ao atual, sem depender de RenderEffect (API 31+).
-     */
-    class GlassDrawable extends Drawable {
-        final float radius;
-        GlassDrawable(float radiusPx) { this.radius = radiusPx; }
-        @Override public void draw(Canvas canvas) {
-            RectF r = new RectF(getBounds());
-            float rad = Math.min(radius, Math.min(r.width(), r.height()) / 2f);
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setShader(new LinearGradient(r.left, r.top, r.left, r.bottom,
-                    new int[]{Color.argb(72, 255, 255, 255),
-                            Color.argb(34, 255, 255, 255),
-                            Color.argb(22, 255, 255, 255)},
-                    new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(r, rad, rad, p);
-            // reflexo: faixa clara e suave na parte de cima do vidro
-            canvas.save();
-            android.graphics.Path clip = new android.graphics.Path();
-            clip.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW);
-            canvas.clipPath(clip);
-            Paint shine = new Paint(Paint.ANTI_ALIAS_FLAG);
-            shine.setShader(new LinearGradient(r.left, r.top, r.left, r.top + r.height() * 0.62f,
-                    Color.argb(52, 255, 255, 255), Color.argb(0, 255, 255, 255),
-                    Shader.TileMode.CLAMP));
-            canvas.drawRect(r.left, r.top, r.right, r.top + r.height() * 0.62f, shine);
-            canvas.restore();
-            // borda fina clara, como a quina do vidro
-            Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
-            edge.setStyle(Paint.Style.STROKE);
-            edge.setStrokeWidth(Math.max(1f, dp(1) * 0.75f));
-            edge.setColor(Color.argb(96, 255, 255, 255));
-            float inset = edge.getStrokeWidth() / 2f;
-            canvas.drawRoundRect(new RectF(r.left + inset, r.top + inset,
-                    r.right - inset, r.bottom - inset), rad, rad, edge);
-        }
-        @Override public void setAlpha(int alpha) { }
-        @Override public void setColorFilter(android.graphics.ColorFilter cf) { }
-        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+
+    GlassDrawable glass(float radiusDp) {
+        return new GlassDrawable(dp(radiusDp), getResources().getDisplayMetrics().density);
     }
 
-    GlassDrawable glass(float radiusDp) { return new GlassDrawable(dp(radiusDp)); }
-
-    /**
-     * Toggle próprio da marca (nada de interruptor padrão do Android): trilho tonal que
-     * vira petróleo, botão branco deslizante com a moedinha lima da logo.
-     * Área de toque de 64x48dp; desenho de 54x32dp centrado.
-     */
-    interface OnToggleListener { void onToggle(boolean checked); }
-
-    class BolsoToggle extends View {
-        boolean checked;
-        float frac; // 0 desligado .. 1 ligado (anima com leve overshoot)
-        OnToggleListener listener;
-        ValueAnimator anim;
-        BolsoToggle(Context ctx, boolean initial) {
-            super(ctx);
-            checked = initial;
-            frac = initial ? 1f : 0f;
-            setClickable(true);
-            setFocusable(true);
-            setContentDescription("Saldo oculto ao abrir");
-            setOnClickListener(new OnClickListener() {
-                public void onClick(View v) { setChecked(!checked, true); }
-            });
-        }
-        void setChecked(boolean value, boolean animate) {
-            if (value == checked && animate) return;
-            checked = value;
-            if (anim != null) anim.cancel();
-            if (animate) {
-                anim = ValueAnimator.ofFloat(frac, value ? 1f : 0f);
-                anim.setDuration(300);
-                anim.setInterpolator(new OvershootInterpolator(1.4f));
-                anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-                    public void onAnimationUpdate(ValueAnimator a) {
-                        frac = (Float) a.getAnimatedValue();
-                        invalidate();
-                    }
-                });
-                running.add(anim);
-                anim.start();
-            } else {
-                frac = value ? 1f : 0f;
-                invalidate();
-            }
-            if (listener != null) listener.onToggle(value);
-        }
-        @Override protected void onMeasure(int wSpec, int hSpec) {
-            setMeasuredDimension(dp(64), dp(48)); // toque >= 48dp
-        }
-        int blend(int a, int b, float f) {
-            f = Math.max(0f, Math.min(1f, f));
-            return Color.rgb(
-                    Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * f),
-                    Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * f),
-                    Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * f));
-        }
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float tw = dp(54), th = dp(32);
-            float left = (getWidth() - tw) / 2f, top = (getHeight() - th) / 2f;
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            // trilho: tonal quente desligado -> petróleo ligado
-            p.setColor(blend(TRACK_OFF, PRIMARY, frac));
-            canvas.drawRoundRect(new RectF(left, top, left + tw, top + th), th / 2f, th / 2f, p);
-            // botão branco deslizante (overshoot contido dentro do trilho)
-            float thumbR = dp(13);
-            float cx = left + dp(16) + (tw - dp(32)) * Math.max(0f, Math.min(1f, frac));
-            float cy = top + th / 2f;
-            p.setColor(Color.WHITE);
-            canvas.drawCircle(cx, cy, thumbR, p);
-            // a moedinha lima da logo dentro do botão
-            p.setColor(ACCENT);
-            float coinR = dp(4.5f) * (0.75f + 0.25f * Math.max(0f, Math.min(1f, frac)));
-            canvas.drawCircle(cx + dp(3), cy - dp(3), coinR, p);
-            // corpo do "b" em miniatura, pra assinar o componente
-            p.setColor(PRIMARY);
-            canvas.drawRoundRect(new RectF(cx - dp(5.5f), cy - dp(6), cx - dp(2.5f), cy + dp(6)),
-                    dp(1.5f), dp(1.5f), p);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(dp(2.2f));
-            canvas.drawCircle(cx + dp(1.5f), cy + dp(2.5f), dp(3.6f), p);
-            p.setStyle(Paint.Style.FILL);
-        }
-        @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
-            super.onInitializeAccessibilityNodeInfo(info);
-            info.setCheckable(true);
-            info.setChecked(checked);
-            if (Build.VERSION.SDK_INT >= 30) {
-                info.setStateDescription(checked ? "Ligado" : "Desligado");
-            }
-        }
-    }
 
     /** EditText da marca: cursor petróleo, seleção menta, sem underline padrão. */
     void styleEditText(EditText e) {
@@ -1502,6 +1534,14 @@ public class MainActivity extends Activity {
     TextView oneLine(TextView t) {
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    /** Texto que cabe inteiro: quebra em até 2 linhas, nunca reticências. */
+    TextView wrapLabel(TextView t) {
+        t.setSingleLine(false);
+        t.setMaxLines(2);
+        t.setEllipsize(null);
         return t;
     }
 
@@ -1606,36 +1646,6 @@ public class MainActivity extends Activity {
                 }).start();
     }
 
-    // ---------- logo bolso. ----------
-    class LogoView extends View {
-        boolean withBg;
-        LogoView(Context ctx, boolean withBg) {
-            super(ctx);
-            this.withBg = withBg;
-        }
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float w = getWidth(), h = getHeight();
-            float s = Math.min(w, h);
-            float ox = (w - s) / 2f, oy = (h - s) / 2f;
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            if (withBg) {
-                p.setColor(PRIMARY);
-                canvas.drawRoundRect(new RectF(ox, oy, ox + s, oy + s), s * 0.30f, s * 0.30f, p);
-            }
-            int fg = withBg ? Color.WHITE : PRIMARY;
-            p.setColor(fg);
-            canvas.drawRoundRect(new RectF(ox + s * 0.30f, oy + s * 0.20f,
-                    ox + s * 0.41f, oy + s * 0.80f), s * 0.055f, s * 0.055f, p);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(s * 0.105f);
-            canvas.drawCircle(ox + s * 0.565f, oy + s * 0.615f, s * 0.155f, p);
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(ACCENT);
-            canvas.drawCircle(ox + s * 0.715f, oy + s * 0.285f, s * 0.075f, p);
-        }
-    }
 
     /** v16: Bibo, o urso mascote, no tamanho pedido. */
     MascotView mascot(int sizeDp, int expr) {
@@ -1888,7 +1898,8 @@ public class MainActivity extends Activity {
 
     View buildPage(String tab) {
         if ("assistant".equals(tab)) return buildAssistantPage(); // chat de verdade
-        ScrollView scroll = new ScrollView(this);
+        ScrollView scroll = "home".equals(tab)
+                ? new PullScrollView(this) : new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
         if ("home".equals(tab)) {
@@ -1909,7 +1920,199 @@ public class MainActivity extends Activity {
         else if ("stats".equals(tab)) buildStats(content);
         else if ("profile".equals(tab)) buildProfile(content);
         staggerOnce(content); // entrada escalonada só na primeira construção
-        return scroll;
+        if (!"home".equals(tab)) return scroll;
+        FrameLayout root = new FrameLayout(this);
+        root.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(buildPullIndicator());
+        return root;
+    }
+
+    /** Pílula do swipe: Bibo pequeno + estado curto, escondida no topo. */
+    LinearLayout buildPullIndicator() {
+        pullIndicator = row();
+        pullIndicator.setBackground(rounded(TONAL, 999));
+        pullIndicator.setPadding(dp(12), dp(6), dp(16), dp(6));
+        pullIndicator.setGravity(Gravity.CENTER_VERTICAL);
+        pullMascot = mascot(34, MascotView.NEUTRAL);
+        pullIndicator.addView(pullMascot);
+        pullLabel = tvW("Puxe para sincronizar", 13, INK, 700);
+        pullLabel.setPadding(dp(8), 0, 0, 0);
+        pullLabel.setSingleLine(true);
+        pullIndicator.addView(pullLabel);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = dp(10);
+        pullIndicator.setLayoutParams(lp);
+        pullIndicator.setAlpha(0f);
+        pullIndicator.setTranslationY(-dp(56));
+        pullIndicator.setVisibility(View.INVISIBLE);
+        return pullIndicator;
+    }
+
+    OpenFinance openFinance() {
+        if (openFinanceSync == null) {
+            openFinanceSync = new OpenFinance(this, features());
+        }
+        return openFinanceSync;
+    }
+
+    void setPullState(float pullPx, float thresholdPx) {
+        if (pullIndicator == null) return;
+        boolean configured = openFinance().hasConfiguredProfile();
+        pullLabel.setText(PluggyImport.pullLabel(pullPx, thresholdPx,
+                pullSyncing, configured));
+        float progress = Math.max(0f, Math.min(1f, pullPx / thresholdPx));
+        pullIndicator.setVisibility(View.VISIBLE);
+        pullIndicator.setAlpha(Math.max(0.25f, progress));
+        pullIndicator.setTranslationY(-dp(56) + pullPx * 0.55f);
+        pullMascot.setRotation(progress * 18f);
+        if (homeMascot != null) homeMascot.lookAt(0f, -0.6f);
+    }
+
+    void hidePullIndicator() {
+        if (pullIndicator == null) return;
+        pullIndicator.animate().alpha(0f).translationY(-dp(56))
+                .setDuration(240).setInterpolator(new DecelerateInterpolator())
+                .withEndAction(new Runnable() {
+                    public void run() {
+                        if (!pullSyncing) {
+                            pullIndicator.setVisibility(View.INVISIBLE);
+                        }
+                    }
+                }).start();
+        pullMascot.setRotation(0f);
+    }
+
+    /** Soltou depois do limiar: sincroniza só quem está configurado. */
+    void triggerPullSync() {
+        if (pullSyncing || !pinGatePassed || overlayOpen || sheetOpen) {
+            hidePullIndicator();
+            return;
+        }
+        if (!openFinance().hasConfiguredProfile()) {
+            pullLabel.setText(PluggyImport.pullLabel(1f, 1f, false, false));
+            pullIndicator.setVisibility(View.VISIBLE);
+            pullIndicator.setAlpha(1f);
+            pullIndicator.animate().translationY(dp(6)).setDuration(180)
+                    .start();
+            handler.postDelayed(new Runnable() {
+                public void run() { hidePullIndicator(); }
+            }, 1600);
+            return;
+        }
+        pullSyncing = true;
+        pullIndicator.performHapticFeedback(
+                HapticFeedbackConstants.VIRTUAL_KEY);
+        pullLabel.setText(PluggyImport.pullLabel(1f, 1f, true, true));
+        pullIndicator.setVisibility(View.VISIBLE);
+        pullIndicator.setAlpha(1f);
+        pullIndicator.animate().translationY(dp(6)).setDuration(180).start();
+        pullMascot.react(MascotView.THINKING, 4000);
+        reactMascots(MascotView.THINKING, 2500);
+        openFinance().syncConfiguredProfiles(new OpenFinance.SyncDone() {
+            public void onDone(boolean ok, int newCount, int updatedCount) {
+                pullSyncing = false;
+                pullLabel.setText(PluggyImport.syncDoneLabel(
+                        newCount, updatedCount, ok, true));
+                pullMascot.react(ok ? MascotView.CELEBRATE
+                        : MascotView.SURPRISED, 1600);
+                reactMascots(ok ? MascotView.HAPPY
+                        : MascotView.SURPRISED, 1800);
+                pullIndicator.performHapticFeedback(
+                        HapticFeedbackConstants.VIRTUAL_KEY);
+                handler.postDelayed(new Runnable() {
+                    public void run() { hidePullIndicator(); }
+                }, 1400);
+            }
+        });
+    }
+
+    /**
+     * Pull-to-refresh próprio da home, na identidade bolso.: puxar do
+     * topo com resistência, soltar depois do limiar sincroniza. Rolagem
+     * normal não é tocada; toque em botão continua clique.
+     */
+    class PullScrollView extends ScrollView {
+        private float downY;
+        private float downX;
+        private boolean pulling;
+        private final int touchSlop;
+
+        PullScrollView(Context context) {
+            super(context);
+            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        private boolean canPull() {
+            return getScrollY() <= 0 && pinGatePassed
+                    && !overlayOpen && !sheetOpen;
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (pullSyncing) return super.onInterceptTouchEvent(ev);
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downY = ev.getY();
+                    downX = ev.getX();
+                    pulling = false;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (canPull()) {
+                        float dy = ev.getY() - downY;
+                        float dx = Math.abs(ev.getX() - downX);
+                        if (dy > touchSlop && dy > dx) {
+                            pulling = true;
+                            return true;
+                        }
+                    }
+                    break;
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (pulling) {
+                float threshold = dp(48);
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE: {
+                        float dy = Math.max(0f, ev.getY() - downY);
+                        float pull = Math.min(dp(110), dy * 0.7f);
+                        setPullState(pull, threshold);
+                        View child = getChildAt(0);
+                        if (child != null) child.setTranslationY(pull);
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        float dy = Math.max(0f, ev.getY() - downY);
+                        float pull = Math.min(dp(110), dy * 0.7f);
+                        pulling = false;
+                        View child = getChildAt(0);
+                        if (child != null) {
+                            child.animate().translationY(0f).setDuration(260)
+                                    .setInterpolator(
+                                            new DecelerateInterpolator())
+                                    .start();
+                        }
+                        if (ev.getActionMasked() == MotionEvent.ACTION_UP
+                                && pull >= threshold) {
+                            triggerPullSync();
+                        } else {
+                            hidePullIndicator();
+                        }
+                        return true;
+                    }
+                }
+                return true;
+            }
+            return super.onTouchEvent(ev);
+        }
     }
 
     // ---------- componentes (linguagem v8: plano, tonal, tipográfico) ----------
@@ -2351,24 +2554,49 @@ public class MainActivity extends Activity {
         r.addView(iconBadge(iconFor(t.cat), MINT_SOFT, PRIMARY, 44, 21));
         LinearLayout mid = col();
         mid.setPadding(dp(13), 0, dp(10), 0);
-        TextView d = oneLine(tvW(t.desc, 15.5f, INK, 600));
+        TextView d = wrapLabel(tvW(t.desc, 15.5f, INK, 600));
         mid.addView(d);
         addSpace(mid, 3);
         LinearLayout subRow = row();
         subRow.addView(avatarForTx(t, 17));
-        TextView sub = oneLine(tvW(authorName(t) + " • " + t.cat + " • " + shortDate(t.ts), 12.5f, MUTED, 500));
+        TextView sub = wrapLabel(tvW(authorName(t) + " • " + t.cat + " • " + shortDate(t.ts), 12.5f, MUTED, 500));
         sub.setPadding(dp(6), 0, 0, 0);
         subRow.addView(sub, weightLp());
         mid.addView(subRow);
+        // Sugestão discreta de categoria (confiança média): aplicar ou
+        // dispensar sem sair do extrato; dispensar não martela de novo.
+        if (clickable && hasSuggestion(t)) {
+            addSpace(mid, 6);
+            LinearLayout sug = row();
+            sug.setBackground(rounded(MINT_SOFT, 12));
+            sug.setPadding(dp(10), dp(7), dp(10), dp(7));
+            TextView sugText = wrapLabel(tvW(suggestionLabel(t), 12.5f, PRIMARY, 700));
+            sug.addView(sugText, weightLp());
+            TextView apply = tvW("Aplicar", 12.5f, PRIMARY, 800);
+            apply.setPadding(dp(8), dp(2), dp(4), dp(2));
+            pressEffect(apply);
+            apply.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { applySuggestion(t); }
+            });
+            sug.addView(apply);
+            TextView dismiss = tvW("Agora não", 12.5f, MUTED, 600);
+            dismiss.setPadding(dp(8), dp(2), dp(2), dp(2));
+            pressEffect(dismiss);
+            dismiss.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { dismissSuggestion(t); }
+            });
+            sug.addView(dismiss);
+            mid.addView(sug);
+        }
         r.addView(mid, weightLp());
         TextView val = fitMoney(num(tvW(signedMoney(t.cents, t.income), 15.5f,
                 signedColor(t.cents, t.income), 700)), 15.5f);
         val.setGravity(Gravity.END);
-        r.addView(val, lp(dp(136), ViewGroup.LayoutParams.WRAP_CONTENT));
+        r.addView(val, lp(dp(118), ViewGroup.LayoutParams.WRAP_CONTENT));
         if (clickable) {
             pressEffect(r);
             r.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { confirmDeleteTx(t, v); }
+                public void onClick(View v) { openTxDetail(t, v); }
             });
         }
         return r;
@@ -2538,6 +2766,380 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT));
             }
         });
+    }
+
+    boolean hasSuggestion(Tx t) {
+        if (t.suggestedCat == null || t.suggestedCat.isEmpty()
+                || t.suggestionDismissed) return false;
+        // Rendimento do cofrinho fica fora das entradas, igual ao
+        // banco, sem sugestão empurrando para contar. Recategorizar
+        // manualmente continua possível e a escolha vence.
+        return countable(t)
+                && ("Outros".equals(t.cat)
+                        || (t.tags != null
+                                && t.tags.contains("confirmar-divida")));
+    }
+
+    /** Texto curto da confirmação, sem modal e sem ruído na home. */
+    String suggestionLabel(Tx t) {
+        boolean confirmDebt = t.tags != null
+                && t.tags.contains("confirmar-divida");
+        if (confirmDebt && PluggyImport.CAT_DEBT.equals(t.suggestedCat)) {
+            return "Parece pagamento de fatura externa. Contar como dívida?";
+        }
+        if (confirmDebt
+                && "Movimentação interna".equals(t.suggestedCat)) {
+            return "É transferência para sua conta?";
+        }
+        return "Parece " + t.suggestedCat + ". Aplicar?";
+    }
+
+    /** Tags acompanham a categoria escolhida pela pessoa. */
+    void syncCatTags(Tx t) {
+        String tags = t.tags == null || t.tags.isEmpty()
+                ? "open-finance" : t.tags;
+        tags = PluggyImport.stripTag(tags, "confirmar-divida");
+        tags = PluggyImport.stripTag(tags, "confirmar-rendimento");
+        tags = PluggyImport.stripTag(tags, "rendimento-cofrinho");
+        tags = PluggyImport.stripTag(tags, "cofrinho-fora-entradas");
+        tags = PluggyImport.stripTag(tags, "instituicao-financeira");
+        if ("Movimentação interna".equals(t.cat)) {
+            tags = PluggyImport.stripTag(tags, "divida-externa");
+            if (!tags.contains("movimentacao-interna")) {
+                tags += ",movimentacao-interna";
+            }
+        } else if (PluggyImport.CAT_DEBT.equals(t.cat)) {
+            tags = PluggyImport.stripTag(tags, "movimentacao-interna");
+            tags = PluggyImport.stripTag(tags, "pagamento-fatura");
+            if (!tags.contains("divida-externa")) {
+                tags += ",divida-externa";
+            }
+        } else {
+            tags = PluggyImport.stripTag(tags, "movimentacao-interna");
+            tags = PluggyImport.stripTag(tags, "divida-externa");
+            tags = PluggyImport.stripTag(tags, "resgate-cofrinho");
+            tags = PluggyImport.stripTag(tags, "aplicacao-cofrinho");
+            tags = PluggyImport.stripTag(tags, "conta-propria");
+            if ("Rendimentos".equals(t.cat)
+                    && !tags.contains("rendimento")) {
+                tags += ",rendimento";
+            }
+        }
+        t.tags = tags;
+    }
+
+    void applySuggestion(Tx t) {
+        boolean confirmDebt = t.tags != null
+                && t.tags.contains("confirmar-divida");
+        boolean confirmYield = t.tags != null
+                && t.tags.contains("confirmar-rendimento");
+        t.cat = t.suggestedCat;
+        t.suggestedCat = "";
+        t.catSource = Categorizer.SRC_MANUAL;
+        t.suggestionDismissed = false;
+        if (t.catKey == null || t.catKey.isEmpty()) {
+            t.catKey = Categorizer.extractKey(t.desc);
+        }
+        syncCatTags(t);
+        // Confirmar dívida externa ou conta própria ensina a
+        // contraparte: na próxima sincronização ela já vem decidida.
+        if (confirmDebt && !t.catKey.isEmpty()) {
+            Categorizer.learn(features().catLearning, t.profileId, t.catKey,
+                    Categorizer.labelOf(t.catKey), t.cat, t.income, true,
+                    System.currentTimeMillis());
+        }
+        // Confirmar rendimento só ensina chave específica de
+        // rendimento. Chave genérica ("cofrinho") não vira
+        // associação: ela também é a chave do resgate, e resgate
+        // não pode virar receita por aprendizado.
+        if (confirmYield && !t.catKey.isEmpty()
+                && (t.catKey.contains("rendimento")
+                        || t.catKey.contains("rendeu")
+                        || t.catKey.contains("juros")
+                        || t.catKey.contains("remuneracao"))) {
+            Categorizer.learn(features().catLearning, t.profileId, t.catKey,
+                    Categorizer.labelOf(t.catKey), t.cat, t.income, true,
+                    System.currentTimeMillis());
+        }
+        features().ensureCategoryExists(t.cat);
+        features().save();
+        save();
+        onDataChanged();
+        snack("Categoria aplicada: " + t.cat);
+    }
+
+    void dismissSuggestion(Tx t) {
+        t.suggestionDismissed = true;
+        save();
+        onDataChanged();
+    }
+
+    /** Fora do aprendizado: movimentação interna, fatura, ajuste e caixinha. */
+    boolean learnable(Tx t) {
+        if ("box".equals(t.kind) || "transfer".equals(t.kind)
+                || "fatura".equals(t.kind)) return false;
+        if ("Ajuste".equals(t.cat) || "Cartão de crédito".equals(t.cat)) return false;
+        // Interna marcada na mão pode ser desfeita recategorizando;
+        // interna detectada pelo import não vira categoria de gasto.
+        if ("Movimentação interna".equals(t.cat)) {
+            return Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource);
+        }
+        if (t.tags != null && (t.tags.contains("pagamento-fatura")
+                || t.tags.contains("ajuste-saldo"))) return false;
+        if (t.tags != null && t.tags.contains("movimentacao-interna")) {
+            return Categorizer.SRC_MANUAL.equals(t.catSource)
+                    || Categorizer.SRC_LEARNED.equals(t.catSource);
+        }
+        return true;
+    }
+
+    String catSourceLabel(Tx t) {
+        if (Categorizer.SRC_MANUAL.equals(t.catSource)) return "categoria sua";
+        if (Categorizer.SRC_LEARNED.equals(t.catSource)) {
+            return "categoria aprendida com você";
+        }
+        if (Categorizer.SRC_AUTO.equals(t.catSource)) {
+            return "categoria automática";
+        }
+        if (Categorizer.SRC_SUGGESTED.equals(t.catSource)) {
+            return "categoria a confirmar";
+        }
+        return null;
+    }
+
+    /**
+     * Detalhe do lançamento: categoria atual, trocar categoria com
+     * aprendizado opcional (só este, próximas, próximas e anteriores;
+     * aplicar sozinho ou só sugerir) e excluir, que continua claro.
+     */
+    void openTxDetail(final Tx t, final View rowView) {
+        openSheet(new SheetBuilder() {
+            public void build(LinearLayout sheet) {
+                sheet.addView(iconBadge(iconFor(t.cat), MINT_SOFT, PRIMARY, 52, 25));
+                addSpace(sheet, 12);
+                TextView title = wrapLabel(tvW(t.desc, 19, INK, 800));
+                sheet.addView(title);
+                addSpace(sheet, 4);
+                StringBuilder sub = new StringBuilder();
+                sub.append(t.income ? "+ " : "− ").append(money(t.cents));
+                sub.append(" • ").append(dateStr(t.ts));
+                sub.append(" • ").append(authorName(t));
+                String accName = features().accountName(
+                        t.accountId == null || t.accountId.isEmpty()
+                                ? "principal" : t.accountId);
+                if (accName != null && !accName.isEmpty()) {
+                    sub.append(" • ").append(accName);
+                }
+                TextView subView = wrapLabel(tvW(sub.toString(), 13.5f, MUTED, 500));
+                sheet.addView(subView);
+                addSpace(sheet, 4);
+                String origin = catSourceLabel(t);
+                sheet.addView(tvW("Categoria: " + t.cat
+                        + (origin == null ? "" : " (" + origin + ")"),
+                        13.5f, MUTED, 600));
+
+                if (hasSuggestion(t)) {
+                    addSpace(sheet, 14);
+                    LinearLayout sug = row();
+                    sug.setBackground(rounded(MINT_SOFT, 14));
+                    sug.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    TextView sugText = wrapLabel(tvW(
+                            suggestionLabel(t), 14, PRIMARY, 700));
+                    sug.addView(sugText, weightLp());
+                    TextView apply = tvW("Aplicar", 14, PRIMARY, 800);
+                    apply.setPadding(dp(10), dp(4), dp(4), dp(4));
+                    pressEffect(apply);
+                    apply.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) {
+                            closeSheet(new Runnable() {
+                                public void run() { applySuggestion(t); }
+                            });
+                        }
+                    });
+                    sug.addView(apply);
+                    TextView dismiss = tvW("Agora não", 14, MUTED, 600);
+                    dismiss.setPadding(dp(10), dp(4), dp(4), dp(4));
+                    pressEffect(dismiss);
+                    dismiss.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) {
+                            closeSheet(new Runnable() {
+                                public void run() { dismissSuggestion(t); }
+                            });
+                        }
+                    });
+                    sug.addView(dismiss);
+                    sheet.addView(sug);
+                }
+
+                if (learnable(t)) {
+                    final String key = t.catKey == null || t.catKey.isEmpty()
+                            ? Categorizer.extractKey(t.desc) : t.catKey;
+                    final String label = Categorizer.labelOf(key);
+                    addSpace(sheet, 18);
+                    sheet.addView(eyebrow("Trocar categoria", MUTED));
+                    addSpace(sheet, 8);
+                    final String[] selCat = {t.cat};
+                    List<String> detailCats = features().allCategories();
+                    if (!detailCats.contains("Movimentação interna")) {
+                        detailCats.add("Movimentação interna");
+                    }
+                    sheet.addView(features().categoryChipRow(
+                            detailCats, selCat, null));
+                    addSpace(sheet, 6);
+                    TextView internalHint = tvW("Movimentação interna é "
+                            + "dinheiro entre suas contas: sai do fluxo "
+                            + "do mês, continua no extrato e no saldo.",
+                            12.5f, MUTED, 500);
+                    internalHint.setLineSpacing(dp(2), 1f);
+                    sheet.addView(internalHint);
+                    final String[] scope = {"next"};
+                    final String[] mode = {"auto"};
+                    if (!key.isEmpty()) {
+                        addSpace(sheet, 16);
+                        sheet.addView(eyebrow("Aplicar a", MUTED));
+                        addSpace(sheet, 8);
+                        List<String[]> scopeOpts = new ArrayList<String[]>();
+                        scopeOpts.add(new String[]{"only", "Só este"});
+                        scopeOpts.add(new String[]{"next",
+                                "Próximas de " + label});
+                        scopeOpts.add(new String[]{"both",
+                                "Próximas e anteriores"});
+                        sheet.addView(features().chipRow(scopeOpts, scope, null));
+                        addSpace(sheet, 14);
+                        sheet.addView(eyebrow("Nas próximas vezes", MUTED));
+                        addSpace(sheet, 8);
+                        List<String[]> modeOpts = new ArrayList<String[]>();
+                        modeOpts.add(new String[]{"auto", "Aplicar sozinho"});
+                        modeOpts.add(new String[]{"suggest", "Só sugerir"});
+                        sheet.addView(features().chipRow(modeOpts, mode, null));
+                    }
+                    addSpace(sheet, 20);
+                    Button saveBtn = bigButton("Salvar categoria", 0);
+                    saveBtn.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) {
+                            final String newCat = selCat[0];
+                            final String chosenScope = key.isEmpty()
+                                    ? "only" : scope[0];
+                            final boolean auto = "auto".equals(mode[0]);
+                            closeSheet(new Runnable() {
+                                public void run() {
+                                    recategorize(t, newCat, chosenScope, auto);
+                                }
+                            });
+                        }
+                    });
+                    sheet.addView(saveBtn, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+                    addSpace(sheet, 4);
+                } else {
+                    addSpace(sheet, 14);
+                    TextView note = tvW("Este lançamento fica fora do fluxo "
+                            + "do mês, então não ganha categoria de gasto "
+                            + "nem entra no aprendizado.", 13.5f, MUTED, 500);
+                    note.setLineSpacing(dp(3), 1f);
+                    sheet.addView(note);
+                    addSpace(sheet, 16);
+                }
+                Button delete = bigButton("Excluir lançamento", 3);
+                delete.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        closeSheet(new Runnable() {
+                            public void run() { confirmDeleteTx(t, rowView); }
+                        });
+                    }
+                });
+                sheet.addView(delete, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                addSpace(sheet, 4);
+                Button cancel = bigButton("Fechar", 2);
+                cancel.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) { closeSheet(null); }
+                });
+                sheet.addView(cancel, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+        });
+    }
+
+    /**
+     * Recategoriza na mão e, se a pessoa mandar, aprende a associação
+     * destinatário -> categoria neste perfil. "both" também reclassifica
+     * os anteriores com a mesma chave, sem tocar em correção manual de
+     * outro lançamento, valor, data ou conta.
+     */
+    void recategorize(Tx t, String newCat, String scope, boolean auto) {
+        String key = t.catKey == null || t.catKey.isEmpty()
+                ? Categorizer.extractKey(t.desc) : t.catKey;
+        t.cat = newCat;
+        t.catSource = Categorizer.SRC_MANUAL;
+        t.suggestedCat = "";
+        t.suggestionDismissed = false;
+        t.catKey = key;
+        if ("Movimentação interna".equals(newCat)) auto = true;
+        syncCatTags(t);
+        features().ensureCategoryExists(newCat);
+        int changed = 0;
+        String label = Categorizer.labelOf(key);
+        if (!"only".equals(scope) && !key.isEmpty() && learnable(t)) {
+            Categorizer.Association assoc = Categorizer.learn(
+                    features().catLearning, t.profileId, key, label, newCat,
+                    t.income, auto, System.currentTimeMillis());
+            if ("both".equals(scope)) {
+                changed = applyAssociationToExisting(assoc, false);
+            }
+        }
+        features().save();
+        save();
+        onDataChanged();
+        if ("only".equals(scope) || key.isEmpty()) {
+            snack("Categoria salva: " + newCat);
+        } else if ("both".equals(scope)) {
+            snack("Aprendi: " + label + " é " + newCat
+                    + (changed > 0
+                            ? " • " + changed + " anteriores atualizados" : ""));
+        } else {
+            snack("Aprendi: " + label + " é " + newCat
+                    + (auto ? " • aplico sozinho" : " • só sugiro"));
+        }
+    }
+
+    /**
+     * Aplica uma associação aos lançamentos existentes do mesmo perfil,
+     * direção e chave. Correção manual de outro lançamento é respeitada.
+     * Retorna quantos mudaram.
+     */
+    int applyAssociationToExisting(Categorizer.Association assoc,
+                                   boolean includeAll) {
+        int changed = 0;
+        for (Tx t : txs) {
+            if (!assoc.profileId.equals(t.profileId)) continue;
+            if (t.income != assoc.income) continue;
+            if (!learnable(t)) continue;
+            if (Categorizer.SRC_MANUAL.equals(t.catSource)) continue;
+            String key = t.catKey == null || t.catKey.isEmpty()
+                    ? Categorizer.extractKey(t.desc) : t.catKey;
+            if (!assoc.key.equals(key)) continue;
+            if (assoc.auto || "Movimentação interna".equals(assoc.cat)) {
+                if (!assoc.cat.equals(t.cat)
+                        || !Categorizer.SRC_LEARNED.equals(t.catSource)) {
+                    t.cat = assoc.cat;
+                    t.catSource = Categorizer.SRC_LEARNED;
+                    t.suggestedCat = "";
+                    t.catKey = key;
+                    syncCatTags(t);
+                    changed++;
+                }
+            } else if ("Outros".equals(t.cat)
+                    && !assoc.cat.equals(t.suggestedCat)) {
+                t.suggestedCat = assoc.cat;
+                t.catSource = Categorizer.SRC_SUGGESTED;
+                t.suggestionDismissed = false;
+                t.catKey = key;
+                changed++;
+            }
+        }
+        return changed;
     }
 
     void confirmDeleteTx(final Tx t, final View rowView) {
@@ -2946,7 +3548,7 @@ public class MainActivity extends Activity {
     }
 
     void buildHistory(LinearLayout c) {
-        header(c, "Extrato", "Toque num lançamento para excluir.",
+        header(c, "Extrato", "Toque num lançamento para ver, recategorizar ou excluir.",
                 R.drawable.ic_plus, new View.OnClickListener() {
                     public void onClick(View v) {
                         pendingIncome = false;
@@ -3809,7 +4411,7 @@ public class MainActivity extends Activity {
 
     Map<String, Long> outByCatForMonth(int year, int month) {
         Map<String, Long> m = new HashMap<String, Long>();
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (t.income || !countable(t)) continue;
             c.setTimeInMillis(t.ts);
@@ -3823,7 +4425,7 @@ public class MainActivity extends Activity {
 
     long totalForMonth(int year, int month, boolean income) {
         long s = 0;
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (t.income != income || !countable(t)) continue;
             c.setTimeInMillis(t.ts);
@@ -3835,12 +4437,12 @@ public class MainActivity extends Activity {
 
     /** [from, to, rótulo] do período selecionado nas Estatísticas. */
     Object[] statsRange() {
-        Calendar start = Calendar.getInstance();
+        Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
         start.set(Calendar.HOUR_OF_DAY, 0);
         start.set(Calendar.MINUTE, 0);
         start.set(Calendar.SECOND, 0);
         start.set(Calendar.MILLISECOND, 0);
-        Calendar end = Calendar.getInstance();
+        Calendar end = Calendar.getInstance(PluggyImport.TZ_BR);
         end.setTimeInMillis(start.getTimeInMillis());
         String label;
         if ("mes_passado".equals(statsPeriod)) {
@@ -3918,9 +4520,8 @@ public class MainActivity extends Activity {
                 tab.setGravity(Gravity.CENTER);
                 tab.setMinimumHeight(dp(44));
                 tab.setPadding(0, dp(6), 0, dp(2));
-                TextView lab = tvW(pr[1], 14, sel ? PRIMARY : MUTED, sel ? 700 : 500);
+                TextView lab = fitMoney(tvW(pr[1], 14, sel ? PRIMARY : MUTED, sel ? 700 : 500), 14);
                 lab.setGravity(Gravity.CENTER);
-                lab.setSingleLine(true);
                 tab.addView(lab);
                 addSpace(tab, 7);
                 View mark = new View(this);
@@ -3938,7 +4539,10 @@ public class MainActivity extends Activity {
                         fillStats(false);
                     }
                 });
-                tabs.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                // Peso proporcional ao rótulo: "Mês passado" ganha mais
+                // largura que "3 meses" e nenhum corta no meio.
+                tabs.addView(tab, new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, pr[1].length()));
             }
             statsDynamic.addView(tabs);
             addSpace(statsDynamic, 26);
@@ -4096,7 +4700,7 @@ public class MainActivity extends Activity {
             int[] mYears = new int[6];
             int[] mMonths = new int[6];
             String[] monthNames = {"jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"};
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             cal.set(Calendar.DAY_OF_MONTH, 1);
             cal.add(Calendar.MONTH, -5);
             for (int i = 0; i < 6; i++) {
@@ -4402,7 +5006,7 @@ public class MainActivity extends Activity {
         int[] ys = new int[6];
         int[] ms = new int[6];
         String[] monthNames = {"jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"};
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.set(Calendar.DAY_OF_MONTH, 1);
         cal.add(Calendar.MONTH, -5);
         for (int i = 0; i < 6; i++) {
@@ -4453,7 +5057,7 @@ public class MainActivity extends Activity {
     }
 
     void openMonthDetail(int year, int month) {
-        Calendar start = Calendar.getInstance();
+        Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
         start.set(Calendar.YEAR, year);
         start.set(Calendar.MONTH, month);
         start.set(Calendar.DAY_OF_MONTH, 1);
@@ -4618,7 +5222,7 @@ public class MainActivity extends Activity {
     }
 
     void openDayDetail(long dayTs) {
-        Calendar start = Calendar.getInstance();
+        Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
         start.setTimeInMillis(dayTs);
         start.set(Calendar.HOUR_OF_DAY, 0);
         start.set(Calendar.MINUTE, 0);
@@ -4648,7 +5252,7 @@ public class MainActivity extends Activity {
         long since = System.currentTimeMillis() - 90L * 24 * 3600 * 1000;
         long[][] st = weekdayStats(null, since);
         List<Tx> list = new ArrayList<Tx>();
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (t.income || !countable(t) || t.ts < since) continue;
             cal.setTimeInMillis(t.ts);
@@ -4721,7 +5325,7 @@ public class MainActivity extends Activity {
         addSpace(statsDynamic, 14);
         {
             long[] weeks = new long[5];
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             int curM = cal.get(Calendar.MONTH), curY = cal.get(Calendar.YEAR);
             for (Tx t : txs) {
                 if (t.income || !countable(t)) continue;
@@ -4858,13 +5462,13 @@ public class MainActivity extends Activity {
         }
         wrap.addView(head);
         addSpace(wrap, 8);
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         int year = cal.get(Calendar.YEAR), month = cal.get(Calendar.MONTH);
         int today = cal.get(Calendar.DAY_OF_MONTH);
         int daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
         long[] dayTotals = new long[daysInMonth + 1];
         long maxDay = 1;
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (t.income || !countable(t)) continue;
             c.setTimeInMillis(t.ts);
@@ -4873,7 +5477,7 @@ public class MainActivity extends Activity {
                 maxDay = Math.max(maxDay, dayTotals[c.get(Calendar.DAY_OF_MONTH)]);
             }
         }
-        Calendar first = Calendar.getInstance();
+        Calendar first = Calendar.getInstance(PluggyImport.TZ_BR);
         first.set(Calendar.DAY_OF_MONTH, 1);
         int offset = (first.get(Calendar.DAY_OF_WEEK) + 5) % 7; // seg=0
         int cells = offset + daysInMonth;
@@ -4902,7 +5506,7 @@ public class MainActivity extends Activity {
                     FrameLayout.LayoutParams np = new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
                     cell.addView(num, np);
-                    final Calendar dayCal = Calendar.getInstance();
+                    final Calendar dayCal = Calendar.getInstance(PluggyImport.TZ_BR);
                     dayCal.set(Calendar.YEAR, year);
                     dayCal.set(Calendar.MONTH, month);
                     dayCal.set(Calendar.DAY_OF_MONTH, dayNum);
@@ -4930,7 +5534,7 @@ public class MainActivity extends Activity {
                 list.add("Se reduzir " + top.getKey() + " em 20%, sobram " + money(cut) + " a mais no mês.");
             }
         }
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.add(Calendar.MONTH, -1);
         long prevOut = totalForMonth(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), false);
         if (prevOut > 0 && out > 0) {
@@ -5046,9 +5650,9 @@ public class MainActivity extends Activity {
 
     /** [início, fimExclusivo] + rótulo do período pedido. */
     Object[] periodRange(String period) {
-        Calendar now = Calendar.getInstance();
-        Calendar start = Calendar.getInstance();
-        Calendar end = Calendar.getInstance();
+        Calendar now = Calendar.getInstance(PluggyImport.TZ_BR);
+        Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
+        Calendar end = Calendar.getInstance(PluggyImport.TZ_BR);
         String label = "neste mês";
         if (period == null) period = "mes";
         if ("hoje".equals(period)) {
@@ -5273,7 +5877,7 @@ public class MainActivity extends Activity {
     long parseDateNatural(String q) {
         String norm = " " + AssistantBrain.normalize(q) + " ";
         if (isSkip(norm)) return -1;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.set(Calendar.HOUR_OF_DAY, 12);
         cal.set(Calendar.MINUTE, 0);
         cal.set(Calendar.SECOND, 0);
@@ -5770,7 +6374,7 @@ public class MainActivity extends Activity {
     String checkinText(boolean mark) {
         String today = todayKey();
         // custo fixo vencendo em até 3 dias e pendente
-        Calendar now = Calendar.getInstance();
+        Calendar now = Calendar.getInstance(PluggyImport.TZ_BR);
         for (FixedCost fc : pendingFixedThisMonth()) {
             int diff = fc.day - now.get(Calendar.DAY_OF_MONTH);
             String key = "fixed:" + fc.id + ":" + today;
@@ -5824,7 +6428,7 @@ public class MainActivity extends Activity {
         }
         // v13: categoria subindo forte vs. mês passado, com sugestão concreta
         if (!today.equals(prefs.getString("checkin_insight_day", ""))) {
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             Map<String, Long> cur = monthOutByCat();
             cal.add(Calendar.MONTH, -1);
             Map<String, Long> prev = outByCatForMonth(
@@ -5935,7 +6539,7 @@ public class MainActivity extends Activity {
                 am.cancel(pi);
                 return;
             }
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             cal.set(Calendar.HOUR_OF_DAY, 18);
             cal.set(Calendar.MINUTE, 30);
             cal.set(Calendar.SECOND, 0);
@@ -6247,7 +6851,7 @@ public class MainActivity extends Activity {
         if (target <= 0) return null;
         long missing = Math.max(0, target - saved);
         long months = missing == 0 ? 0 : (missing + e.moneyCents - 1) / e.moneyCents;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.add(Calendar.MONTH, (int) months);
         String when = new SimpleDateFormat("MMMM 'de' yyyy", new Locale("pt", "BR"))
                 .format(cal.getTime());
@@ -6290,7 +6894,7 @@ public class MainActivity extends Activity {
     }
 
     String savingsPlanAnswer() {
-        Calendar now = Calendar.getInstance();
+        Calendar now = Calendar.getInstance(PluggyImport.TZ_BR);
         int day = now.get(Calendar.DAY_OF_MONTH);
         int daysInMonth = now.getActualMaximum(Calendar.DAY_OF_MONTH);
         int daysLeft = Math.max(1, daysInMonth - day);
@@ -6612,12 +7216,12 @@ public class MainActivity extends Activity {
         // mês caro / gastou tanto no mês
         if (norm.contains("mes") || norm.contains("tanto")
                 || norm.contains("caro")) {
-            Calendar prev = Calendar.getInstance();
+            Calendar prev = Calendar.getInstance(PluggyImport.TZ_BR);
             prev.add(Calendar.MONTH, -1);
             long prevOut = 0;
             for (Tx t : txs) {
                 if (t.income || !countable(t)) continue;
-                Calendar c = Calendar.getInstance();
+                Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
                 c.setTimeInMillis(t.ts);
                 if (c.get(Calendar.YEAR) == prev.get(Calendar.YEAR)
                         && c.get(Calendar.MONTH) == prev.get(Calendar.MONTH)) {
@@ -6655,7 +7259,7 @@ public class MainActivity extends Activity {
                 Long v = byCat.get(t.cat);
                 byCat.put(t.cat, (v == null ? 0 : v) + t.cents);
                 count++;
-                Calendar c = Calendar.getInstance();
+                Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
                 c.setTimeInMillis(t.ts);
                 days.add(c.get(Calendar.YEAR) + "-" + c.get(Calendar.DAY_OF_YEAR));
                 if (biggest == null || t.cents > biggest.cents) biggest = t;
@@ -7263,7 +7867,7 @@ public class MainActivity extends Activity {
         if ("ajuda_lancar".equals(intent)) {
             return "Três jeitos: pelos atalhos Entrada e Gasto na tela inicial, pelo + no Extrato, ou falando aqui comigo — "
                     + "“gastei 50 no mercado” ou “recebi 600 de freela” que eu monto o lançamento e você só confirma. "
-                    + "Pra excluir, toque num lançamento no Extrato. Pra acertar o saldo, use o atalho Ajustar.";
+                    + "Toque num lançamento no Extrato para ver o detalhe, recategorizar ou excluir. Se você mandar lembrar do destinatário, eu aprendo a categoria aqui no aparelho. Pra acertar o saldo, use o atalho Ajustar.";
         }
         if ("ajuda_perfil".equals(intent)) {
             return "Na aba Perfil, em Perfis da casa, você adiciona outra pessoa com nome e cor. "
@@ -7446,7 +8050,7 @@ public class MainActivity extends Activity {
                     + ", lançado por " + authorName(best) + ".";
         }
         if ("comparar_meses".equals(intent)) {
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             long cur = totalForMonth(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), false);
             cal.add(Calendar.MONTH, -1);
             long prev = totalForMonth(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), false);
@@ -7563,7 +8167,7 @@ public class MainActivity extends Activity {
                 if (missing == 0) return bx.name + " já bateu o objetivo de " + money(bx.target) + ".";
                 if (e.moneyCents > 0) {
                     long months = (missing + e.moneyCents - 1) / e.moneyCents;
-                    Calendar cal = Calendar.getInstance();
+                    Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
                     cal.add(Calendar.MONTH, (int) months);
                     String when = new SimpleDateFormat("MMMM 'de' yyyy", new Locale("pt", "BR"))
                             .format(cal.getTime());
@@ -7648,7 +8252,7 @@ public class MainActivity extends Activity {
             return sb.toString();
         }
         if ("projecao".equals(intent)) {
-            Calendar cal = Calendar.getInstance();
+            Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             int day = cal.get(Calendar.DAY_OF_MONTH);
             int daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
             long avgDay = day == 0 ? 0 : out / day;
@@ -7661,7 +8265,7 @@ public class MainActivity extends Activity {
                     : "faltariam cerca de " + money(-projectedLeft) + " — vale segurar um pouco.");
         }
         if ("media".equals(intent)) {
-            int day = Calendar.getInstance().get(Calendar.DAY_OF_MONTH);
+            int day = Calendar.getInstance(PluggyImport.TZ_BR).get(Calendar.DAY_OF_MONTH);
             long avgDay = day == 0 ? 0 : out / day;
             return "Sua média é de " + money(avgDay) + " de gasto por dia neste mês ("
                     + money(out) + " em " + day + " dias).";
@@ -7841,7 +8445,7 @@ public class MainActivity extends Activity {
             if (t.income || !countable(t)) continue;
             if (onlyCat != null && !onlyCat.equals(t.cat)) continue;
             if (t.ts < sinceTs) continue;
-            Calendar c = Calendar.getInstance();
+            Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
             c.setTimeInMillis(t.ts);
             int idx = (c.get(Calendar.DAY_OF_WEEK) + 5) % 7; // seg=0
             totals[idx] += t.cents;
@@ -7849,13 +8453,13 @@ public class MainActivity extends Activity {
             earliest = Math.min(earliest, t.ts);
         }
         long[] occurrences = new long[7];
-        Calendar day = Calendar.getInstance();
+        Calendar day = Calendar.getInstance(PluggyImport.TZ_BR);
         day.setTimeInMillis(Math.max(sinceTs, earliest));
         day.set(Calendar.HOUR_OF_DAY, 0);
         day.set(Calendar.MINUTE, 0);
         day.set(Calendar.SECOND, 0);
         day.set(Calendar.MILLISECOND, 0);
-        Calendar today = Calendar.getInstance();
+        Calendar today = Calendar.getInstance(PluggyImport.TZ_BR);
         today.set(Calendar.HOUR_OF_DAY, 23);
         while (day.getTimeInMillis() <= today.getTimeInMillis()) {
             occurrences[(day.get(Calendar.DAY_OF_WEEK) + 5) % 7]++;
@@ -7907,7 +8511,7 @@ public class MainActivity extends Activity {
     /** Mapa "ano*12+mês" -> [entradas, gastos], ordenado. */
     java.util.TreeMap<Integer, long[]> monthHistory() {
         java.util.TreeMap<Integer, long[]> map = new java.util.TreeMap<Integer, long[]>();
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Tx t : txs) {
             if (!countable(t)) continue;
             c.setTimeInMillis(t.ts);
@@ -7971,10 +8575,10 @@ public class MainActivity extends Activity {
             spendDays.add(dateStr(t.ts));
             earliest = Math.min(earliest, t.ts);
         }
-        Calendar day = Calendar.getInstance();
+        Calendar day = Calendar.getInstance(PluggyImport.TZ_BR);
         day.setTimeInMillis(earliest);
         day.set(Calendar.HOUR_OF_DAY, 12);
-        Calendar today = Calendar.getInstance();
+        Calendar today = Calendar.getInstance(PluggyImport.TZ_BR);
         today.set(Calendar.HOUR_OF_DAY, 12);
         int record = 0, run = 0, monthFree = 0;
         int curMonth = today.get(Calendar.MONTH), curYear = today.get(Calendar.YEAR);
@@ -8032,7 +8636,7 @@ public class MainActivity extends Activity {
 
     String weekOfMonthAnswer() {
         long[] weeks = new long[5];
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
         int curM = c.get(Calendar.MONTH), curY = c.get(Calendar.YEAR);
         for (Tx t : txs) {
             if (t.income || !countable(t)) continue;
@@ -8380,6 +8984,8 @@ public class MainActivity extends Activity {
         // perguntas rápidas: chips pequenos em uma linha rolável lateral
         HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
         chipsScroll.setHorizontalScrollBarEnabled(false);
+        chipsScroll.setHorizontalFadingEdgeEnabled(true);
+        chipsScroll.setFadingEdgeLength(dp(28));
         chipsScroll.setClipToPadding(false);
         chipsScroll.setPadding(0, 0, 0, 0);
         LinearLayout chipsRow = row();
@@ -8536,6 +9142,16 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    /** Indicativo visível da versão instalada, direto do pacote. */
+    String appVersionName() {
+        try {
+            String v = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+            if (v != null && !v.isEmpty()) return v;
+        } catch (Exception ignored) { }
+        return "1.3.4";
+    }
+
     void fillProfile() {
         profileDynamic.removeAllViews();
 
@@ -8560,6 +9176,16 @@ public class MainActivity extends Activity {
                 12.5f, Color.rgb(190, 220, 210), 500)));
         r.addView(mid, weightLp());
         prof.addView(r);
+        addSpace(prof, 10);
+        TextView versionTag = tvW("Meu Bolso " + appVersionName(),
+                12.5f, Color.rgb(190, 220, 210), 700);
+        versionTag.setBackground(glass(999));
+        versionTag.setPadding(dp(12), dp(5), dp(12), dp(5));
+        LinearLayout.LayoutParams vtLp = lp(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        versionTag.setLayoutParams(vtLp);
+        prof.addView(versionTag);
         profileDynamic.addView(prof);
 
         // seção Aparência (tema claro/escuro/sistema)
@@ -8697,6 +9323,66 @@ public class MainActivity extends Activity {
         });
         prefCard.addView(swRow);
         profileDynamic.addView(prefCard);
+
+        // seção Movimentações de dinheiro (igual à folha do Mercado
+        // Pago): desligado por padrão; ligado, entra nos indicadores.
+        profileDynamic.addView(sectionTitle("Movimentações de dinheiro"));
+        LinearLayout flowCard = sectionCard();
+        LinearLayout ownRow = listRow(R.drawable.ic_layers,
+                "Incluir transferências para contas próprias",
+                includeOwnTransfers
+                        ? "Contando nas entradas e gastos do mês"
+                        : "Fora das entradas e gastos do mês", PRIMARY);
+        final BolsoToggle ownToggle = new BolsoToggle(this, includeOwnTransfers);
+        ownToggle.listener = new OnToggleListener() {
+            public void onToggle(boolean checked) {
+                includeOwnTransfers = checked;
+                prefs.edit().putBoolean("flow_include_own", checked).apply();
+                snack(checked
+                        ? "Contas próprias incluídas nos indicadores"
+                        : "Contas próprias fora dos indicadores");
+                onDataChanged();
+                refreshVisible();
+            }
+        };
+        ownRow.addView(ownToggle);
+        ownRow.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                ownToggle.setChecked(!ownToggle.checked, true);
+            }
+        });
+        flowCard.addView(ownRow);
+        View divFlow = divider();
+        LinearLayout.LayoutParams divFlowLp = lp(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divFlowLp.setMargins(dp(66), 0, dp(12), 0);
+        divFlow.setLayoutParams(divFlowLp);
+        flowCard.addView(divFlow);
+        LinearLayout wdRow = listRow(R.drawable.ic_receipt, "Incluir saques",
+                includeWithdrawals
+                        ? "Contando nos gastos do mês"
+                        : "Fora dos gastos: gasto é ao usar o dinheiro vivo",
+                PRIMARY);
+        final BolsoToggle wdToggle = new BolsoToggle(this, includeWithdrawals);
+        wdToggle.listener = new OnToggleListener() {
+            public void onToggle(boolean checked) {
+                includeWithdrawals = checked;
+                prefs.edit().putBoolean("flow_include_withdrawals", checked)
+                        .apply();
+                snack(checked ? "Saques incluídos nos gastos"
+                        : "Saques fora dos gastos");
+                onDataChanged();
+                refreshVisible();
+            }
+        };
+        wdRow.addView(wdToggle);
+        wdRow.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                wdToggle.setChecked(!wdToggle.checked, true);
+            }
+        });
+        flowCard.addView(wdRow);
+        profileDynamic.addView(flowCard);
 
         // seção Assistente (memória + lembretes consentidos)
         profileDynamic.addView(sectionTitle("Assistente"));
@@ -8901,11 +9587,7 @@ public class MainActivity extends Activity {
         aboutMid.setPadding(dp(12), 0, dp(8), 0);
         aboutMid.addView(wordmark(18, INK));
         addSpace(aboutMid, 2);
-        String versionName = "1.0.0";
-        try {
-            versionName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (Exception ignored) { }
-        aboutMid.addView(tvW("Meu Bolso • versão " + versionName, 12.5f, MUTED, 500));
+        aboutMid.addView(tvW("Meu Bolso " + appVersionName(), 12.5f, MUTED, 500));
         aboutRow.addView(aboutMid, weightLp());
         aboutCard.addView(aboutRow);
         View div2 = divider();

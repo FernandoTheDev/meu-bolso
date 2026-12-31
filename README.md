@@ -4,7 +4,7 @@ App Android para controlar gastos do dia a dia, pensado para ser usado
 por duas pessoas no mesmo aparelho. Funciona offline, os dados ficam no
 celular e não precisa de conta.
 
-Versão atual: 1.2.0 (versionamento semântico; a antiga 18.0 é a base desta versão). Android 7.0 ou mais novo.
+Versão atual: 1.3.9 (versionamento semântico; a antiga 18.0 é a base desta versão). Android 7.0 ou mais novo.
 
 ## O que dá para fazer
 
@@ -26,7 +26,24 @@ Versão atual: 1.2.0 (versionamento semântico; a antiga 18.0 é a base desta ve
   Reenviar o mesmo fechamento atualiza os lançamentos, sem duplicar
 - Conectar os bancos pelo Open Finance pessoal da Pluggy (Passport),
   um Passport para cada pessoa, somente leitura: o extrato entra como
-  lançamento local, sem duplicar ao sincronizar de novo
+  lançamento local, sem duplicar ao sincronizar de novo. Para atualizar,
+  é só puxar a tela inicial para baixo
+- Fatura e dívida com lógica própria: pagar fatura de cartão cujas
+  compras já estão no app não conta o gasto de novo; fatura de cartão
+  externo, renegociação, quitação e parcela de empréstimo contam como
+  saída do mês em Dívidas e financiamentos, sem virar consumo. Nome de
+  banco sozinho não classifica nada: quando é ambíguo, o app pergunta
+  de forma discreta no extrato e aprende a resposta por contraparte
+- Conferência do mês com auditoria por lançamento: cada entrada e
+  gasto do mês mostra se entra nos indicadores, a categoria e o
+  motivo. Resgate de cofrinho não é receita, rendimento conta uma
+  vez e estorno abate o gasto. Em Perfil, Movimentações de dinheiro,
+  dá para incluir transferências para contas próprias e saques nos
+  indicadores, desligado por padrão
+- Categorização inteligente e adaptativa, offline: estabelecimentos
+  conhecidos são reconhecidos sozinhos, dúvida vira sugestão para
+  confirmar e recategorizar um lançamento ensina o app a reconhecer
+  aquele destinatário nas próximas vezes, tudo guardado só no aparelho
 - Tema claro ou escuro
 
 O mascote se chama Bibo. É um urso desenhado no próprio código, sem

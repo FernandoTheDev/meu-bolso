@@ -38,8 +38,6 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.Charset;
-import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.text.Normalizer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -65,7 +63,7 @@ import java.util.Map;
  * accounts, cards, installments, budgets, custom_categories, active_account,
  * pin_hash, pin_salt. Não mexe nas chaves antigas (txs, profiles etc.).
  *
- * Depende de dois campos novos em MainActivity.Tx (integração do pai):
+ * Depende de dois campos novos em Tx (integração do pai):
  *   String accountId = "principal";  // conta do lançamento
  *   String tags = "";                // etiquetas livres, separadas por vírgula
  * Lançamentos antigos sem accountId (null/vazio) contam na conta Principal.
@@ -117,6 +115,10 @@ public class BolsoFeatures {
     public final List<Installment> installments = new ArrayList<Installment>();
     public final Map<String, Long> budgets = new LinkedHashMap<String, Long>();
     public final List<String> customCategories = new ArrayList<String>();
+    // Aprendizado de categorização por perfil (destinatário -> categoria),
+    // só no aparelho, sem segredo: entra no backup.
+    public final List<Categorizer.Association> catLearning =
+            new ArrayList<Categorizer.Association>();
     String activeAccountId = PRINCIPAL_ID;
     // Integração com o Meu Caixa: ligação inicial única e depois
     // lançamento automático, sem confirmação a cada envio.
@@ -158,7 +160,7 @@ public class BolsoFeatures {
                 JSONObject o = arr.getJSONObject(i);
                 Account ac = new Account();
                 ac.id = o.optString("id", "");
-                ac.name = o.optString("name", "Conta");
+                ac.name = PluggyImport.cleanAccountName(o.optString("name", "Conta"));
                 ac.type = o.optString("type", "dinheiro");
                 ac.initialCents = o.optLong("initial", 0);
                 if (!ac.id.isEmpty()) accounts.add(ac);
@@ -238,6 +240,9 @@ public class BolsoFeatures {
         } catch (Exception ignored) {
         }
 
+        catLearning.clear();
+        catLearning.addAll(Categorizer.decode(p.getString("cat_learning", "[]")));
+
         caixaLinked = p.getBoolean("caixa_linked", false);
         caixaAuto = p.getBoolean("caixa_auto", true);
         caixaDetailed = p.getBoolean("caixa_detailed", true);
@@ -297,6 +302,7 @@ public class BolsoFeatures {
                     .putString("installments", instArr.toString())
                     .putString("budgets", budObj.toString())
                     .putString("custom_categories", catArr.toString())
+                    .putString("cat_learning", Categorizer.encode(catLearning))
                     .putString("active_account", activeAccountId)
                     .putBoolean("caixa_linked", caixaLinked)
                     .putBoolean("caixa_auto", caixaAuto)
@@ -319,6 +325,7 @@ public class BolsoFeatures {
         installments.clear();
         budgets.clear();
         customCategories.clear();
+        catLearning.clear();
         accounts.clear();
         Account principal = new Account();
         principal.id = PRINCIPAL_ID;
@@ -375,13 +382,13 @@ public class BolsoFeatures {
     }
 
     /** Conta de um lançamento; antigos sem accountId contam na Principal. */
-    String txAccount(MainActivity.Tx t) {
+    String txAccount(Tx t) {
         return t.accountId == null || t.accountId.isEmpty() ? PRINCIPAL_ID : t.accountId;
     }
 
     public long accountBalance(String id) {
         long s = 0;
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             if (txAccount(t).equals(id)) s += t.income ? t.cents : -t.cents;
         }
         return s;
@@ -423,13 +430,27 @@ public class BolsoFeatures {
     /** Ícone da categoria; subcategoria herda o ícone da categoria pai. */
     public int categoryIcon(String cat) {
         if (cat == null) return R.drawable.ic_grid;
+        int full = a.iconFor(cat);
+        if (full != R.drawable.ic_grid) return full;
         int slash = cat.indexOf('/');
         String base = slash > 0 ? cat.substring(0, slash) : cat;
         return a.iconFor(base);
     }
 
+    /** Associações aprendidas de um perfil (o import só usa as dele). */
+    public List<Categorizer.Association> catLearningOf(String profileId) {
+        List<Categorizer.Association> out = new ArrayList<Categorizer.Association>();
+        for (Categorizer.Association a : catLearning) {
+            if ((profileId == null ? "" : profileId).equals(a.profileId)) out.add(a);
+        }
+        return out;
+    }
+
     public int categoryColor(String cat) {
         if (cat == null) return a.catColor("Outros");
+        for (String c : MainActivity.CATEGORIES) {
+            if (c.equals(cat)) return a.catColor(cat);
+        }
         int slash = cat.indexOf('/');
         String base = slash > 0 ? cat.substring(0, slash) : cat;
         return a.catColor(base);
@@ -445,7 +466,7 @@ public class BolsoFeatures {
     /** Gasto do mês corrente numa categoria (subcategorias contam no pai). */
     public long budgetSpent(String cat) {
         long s = 0;
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             if (!t.income && a.sameMonth(t.ts) && a.countable(t) && catMatches(t.cat, cat)) {
                 s += t.cents;
             }
@@ -458,7 +479,7 @@ public class BolsoFeatures {
      * cruza o limiar de 80% ou de 100% do orçamento da categoria no mês.
      * Chamar depois do addTx (o lançamento já está na lista).
      */
-    public void checkBudgetAlert(MainActivity.Tx t) {
+    public void checkBudgetAlert(Tx t) {
         if (t == null || t.income || !a.countable(t) || !a.sameMonth(t.ts)) return;
         for (Map.Entry<String, Long> e : budgets.entrySet()) {
             String cat = e.getKey();
@@ -514,7 +535,7 @@ public class BolsoFeatures {
         }
         List<Installment> out = new ArrayList<Installment>();
         if (unpaid.isEmpty()) return out;
-        Calendar end = Calendar.getInstance();
+        Calendar end = Calendar.getInstance(PluggyImport.TZ_BR);
         end.set(Calendar.DAY_OF_MONTH, end.getActualMaximum(Calendar.DAY_OF_MONTH));
         end.set(Calendar.HOUR_OF_DAY, 23);
         end.set(Calendar.MINUTE, 59);
@@ -552,7 +573,7 @@ public class BolsoFeatures {
      * closingDay significa vencimento no mês seguinte ao fechamento.
      */
     long firstDueTs(CreditCard card, long fromTs) {
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.setTimeInMillis(fromTs);
         int today = cal.get(Calendar.DAY_OF_MONTH);
         int closingOffset = today <= card.closingDay ? 0 : 1;
@@ -568,7 +589,7 @@ public class BolsoFeatures {
     }
 
     static long addMonths(long ts, int months) {
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.setTimeInMillis(ts);
         int day = cal.get(Calendar.DAY_OF_MONTH);
         cal.add(Calendar.MONTH, months);
@@ -579,7 +600,7 @@ public class BolsoFeatures {
 
     long installmentsDueInMonth(int year, int month) {
         long s = 0;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         for (Installment in : installments) {
             if (in.paid) continue;
             cal.setTimeInMillis(in.dueTs);
@@ -598,7 +619,7 @@ public class BolsoFeatures {
      * Retorna {mediaCents, usouHistorico ? 1 : 0}.
      */
     long[] avgMonthlyIncome() {
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         long total = 0;
         for (int i = 1; i <= 3; i++) {
             Calendar m = (Calendar) cal.clone();
@@ -631,7 +652,7 @@ public class BolsoFeatures {
         pr.incomeFromHistory = avg[1] == 1;
         pr.fixedMonthly = a.fixedMonthlyTotal();
         long bal = pr.startBalance - pr.invoiceNow - pr.pendingFixed;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.set(Calendar.DAY_OF_MONTH, 1);
         for (int i = 1; i <= 6; i++) {
             Calendar m = (Calendar) cal.clone();
@@ -685,9 +706,26 @@ public class BolsoFeatures {
         return t;
     }
 
-    /** Linha compacta: ícone + título/sub (truncam) + valor à direita (nunca corta). */
+    /** "Mercado Pago ••8777" vira título "Mercado Pago" e final "••8777",
+        para o nome caber numa linha na home sem quebrar no meio. */
+    static String[] accountTitleParts(String name) {
+        String n = name == null ? "" : name.trim();
+        int idx = n.indexOf(" ••");
+        if (idx > 0) return new String[]{n.substring(0, idx).trim(),
+                n.substring(idx + 1).trim()};
+        return new String[]{n, ""};
+    }
+
+    /** Linha compacta: ícone + título/sub (quebram em 2 linhas) + valor à direita. */
     LinearLayout compactRow(int iconRes, int iconBg, int iconTint,
                             String title, String sub, String right, int rightColor) {
+        return compactRow(iconRes, iconBg, iconTint, title, sub, right,
+                rightColor, false);
+    }
+
+    LinearLayout compactRow(int iconRes, int iconBg, int iconTint,
+                            String title, String sub, String right, int rightColor,
+                            boolean oneLineTitle) {
         LinearLayout r = a.row();
         r.setPadding(0, a.dp(12), 0, a.dp(12));
         r.setLayoutParams(a.lp(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -695,17 +733,21 @@ public class BolsoFeatures {
         r.addView(a.iconBadge(iconRes, iconBg, iconTint, 44, 21));
         LinearLayout mid = a.col();
         mid.setPadding(a.dp(13), 0, a.dp(10), 0);
-        mid.addView(singleLine(a.tvW(title, 15.5f, INK, 600)));
+        // Título de conta numa linha só, fonte encolhendo por medida:
+        // "Mercado Pago" não quebra em "Mercado / Pago".
+        mid.addView(oneLineTitle
+                ? a.fitMoney(a.tvW(title, 15.5f, INK, 600), 15.5f)
+                : a.wrapLabel(a.tvW(title, 15.5f, INK, 600)));
         if (sub != null) {
             a.addSpace(mid, 2);
-            mid.addView(a.fitMoney(a.tvW(sub, 12.5f, MUTED, 500), 12.5f));
+            mid.addView(a.wrapLabel(a.tvW(sub, 12.5f, MUTED, 500)));
         }
         r.addView(mid, a.weightLp());
         if (right != null) {
             // v16: largura explícita à direita (padrão defensivo da linha de custo fixo)
             TextView val = a.fitMoney(a.num(a.tvW(right, 15.5f, rightColor, 700)), 15.5f);
             val.setGravity(Gravity.END);
-            r.addView(val, a.lp(a.dp(154), ViewGroup.LayoutParams.WRAP_CONTENT));
+            r.addView(val, a.lp(a.dp(118), ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         return r;
     }
@@ -930,10 +972,12 @@ public class BolsoFeatures {
             final Account ac = accounts.get(i);
             if (i > 0) list.addView(insetDivider());
             long bal = accountBalance(ac.id);
+            String[] parts = accountTitleParts(ac.name);
             String sub = accountTypeLabel(ac.type)
+                    + (parts[1].isEmpty() ? "" : " " + parts[1])
                     + (ac.id.equals(activeAccountId()) ? " • conta ativa" : "");
             LinearLayout r = compactRow(accountTypeIcon(ac.type), MINT_SOFT, PRIMARY,
-                    ac.name, sub, a.money(bal), bal < 0 ? RED : INK);
+                    parts[0], sub, a.money(bal), bal < 0 ? RED : INK, true);
             r.addView(a.icon(R.drawable.ic_chevron_right, 20, MUTED));
             a.pressEffect(r);
             r.setOnClickListener(new View.OnClickListener() {
@@ -1059,7 +1103,7 @@ public class BolsoFeatures {
                                     accounts.add(ac);
                                     save();
                                     if (init > 0) {
-                                        MainActivity.Tx t = a.addTx(true, init,
+                                        Tx t = a.addTx(true, init,
                                                 "Saldo inicial — " + nm, "Ajuste",
                                                 System.currentTimeMillis(),
                                                 a.activeProfile(), "adjust", ac.id);
@@ -1102,7 +1146,7 @@ public class BolsoFeatures {
 
     void confirmDeleteAccount(final Account ac) {
         int count = 0;
-        for (MainActivity.Tx t : a.txs) if (txAccount(t).equals(ac.id)) count++;
+        for (Tx t : a.txs) if (txAccount(t).equals(ac.id)) count++;
         String desc = count == 0
                 ? "A conta " + ac.name + " será apagada. Não dá pra desfazer."
                 : "A conta " + ac.name + " será apagada e os " + count
@@ -1111,7 +1155,7 @@ public class BolsoFeatures {
         a.confirmSheet(R.drawable.ic_trash, "Excluir conta?", desc, "Excluir", true,
                 new Runnable() {
                     public void run() {
-                        for (MainActivity.Tx t : a.txs) {
+                        for (Tx t : a.txs) {
                             if (txAccount(t).equals(ac.id)) t.accountId = PRINCIPAL_ID;
                         }
                         accounts.remove(ac);
@@ -1197,12 +1241,12 @@ public class BolsoFeatures {
     void doTransfer(String fromId, String toId, long cents) {
         String transferId = newId("trf");
         long now = System.currentTimeMillis();
-        MainActivity.Tx out = a.addTx(false, cents,
+        Tx out = a.addTx(false, cents,
                 "Transferência para " + accountName(toId), "Ajuste", now,
                 a.activeProfile(), "transfer", transferId);
         out.accountId = fromId;
         out.tags = "transferencia";
-        MainActivity.Tx in = a.addTx(true, cents,
+        Tx in = a.addTx(true, cents,
                 "Transferência de " + accountName(fromId), "Ajuste", now,
                 a.activeProfile(), "transfer", transferId);
         in.accountId = toId;
@@ -1652,9 +1696,9 @@ public class BolsoFeatures {
     void payInvoice(CreditCard card, List<Installment> invoice, long totalCents) {
         long now = System.currentTimeMillis();
         for (Installment in : invoice) {
-            MainActivity.Profile author = a.profileById(in.profileId);
+            Profile author = a.profileById(in.profileId);
             if (author == null) author = a.activeProfile();
-            MainActivity.Tx t = a.addTx(false, in.cents, in.desc, in.cat, now,
+            Tx t = a.addTx(false, in.cents, in.desc, in.cat, now,
                     author, "card", in.id);
             t.accountId = activeAccountId();
             t.tags = "cartao," + normalize(card.name).replace(" ", "-");
@@ -1991,7 +2035,7 @@ public class BolsoFeatures {
             fieldLabel(body, "Pessoa");
             List<String[]> personOpts = new ArrayList<String[]>();
             personOpts.add(new String[]{"all", "Casa toda"});
-            for (MainActivity.Profile pr : a.profiles) {
+            for (Profile pr : a.profiles) {
                 personOpts.add(new String[]{pr.id, pr.name});
             }
             body.addView(chipRow(personOpts, person, new OnPick() {
@@ -2040,7 +2084,7 @@ public class BolsoFeatures {
         Long min = a.parseMoney(minField.getText().toString(), true);
         Long max = a.parseMoney(maxField.getText().toString(), true);
         long from = 0;
-        Calendar cal = Calendar.getInstance();
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
         cal.set(Calendar.HOUR_OF_DAY, 0);
         cal.set(Calendar.MINUTE, 0);
         cal.set(Calendar.SECOND, 0);
@@ -2057,10 +2101,10 @@ public class BolsoFeatures {
             cal.set(Calendar.MONTH, 0);
             from = cal.getTimeInMillis();
         }
-        List<MainActivity.Tx> found = new ArrayList<MainActivity.Tx>();
+        List<Tx> found = new ArrayList<Tx>();
         long sumIn = 0;
         long sumOut = 0;
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             if (t.ts < from) continue;
             if (person != null && !"all".equals(person[0])
                     && !person[0].equals(t.profileId)) continue;
@@ -2248,7 +2292,7 @@ public class BolsoFeatures {
     public String buildCsv() {
         StringBuilder sb = new StringBuilder();
         sb.append("data;descricao;categoria;tipo;valor;perfil;conta;tags\n");
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             sb.append(a.dateStr(t.ts)).append(';')
                     .append(csvCell(t.desc)).append(';')
                     .append(csvCell(t.cat)).append(';')
@@ -2287,7 +2331,7 @@ public class BolsoFeatures {
             root.put("exported_at", System.currentTimeMillis());
 
             JSONArray txArr = new JSONArray();
-            for (MainActivity.Tx t : a.txs) {
+            for (Tx t : a.txs) {
                 JSONObject o = new JSONObject();
                 o.put("id", t.id);
                 o.put("in", t.income);
@@ -2301,12 +2345,16 @@ public class BolsoFeatures {
                 o.put("ref", t.refId);
                 o.put("acc", txAccount(t));
                 o.put("tags", t.tags == null ? "" : t.tags);
+                o.put("catSrc", t.catSource == null ? "" : t.catSource);
+                o.put("catKey", t.catKey == null ? "" : t.catKey);
+                o.put("sugCat", t.suggestedCat == null ? "" : t.suggestedCat);
+                o.put("sugOff", t.suggestionDismissed);
                 txArr.put(o);
             }
             root.put("txs", txArr);
 
             JSONArray profArr = new JSONArray();
-            for (MainActivity.Profile pr : a.profiles) {
+            for (Profile pr : a.profiles) {
                 JSONObject o = new JSONObject();
                 o.put("id", pr.id);
                 o.put("name", pr.name);
@@ -2319,7 +2367,7 @@ public class BolsoFeatures {
             root.put("active_profile", a.activeProfileId);
 
             JSONArray fixedArr = new JSONArray();
-            for (MainActivity.FixedCost fc : a.fixedCosts) {
+            for (FixedCost fc : a.fixedCosts) {
                 JSONObject o = new JSONObject();
                 o.put("id", fc.id);
                 o.put("name", fc.name);
@@ -2337,7 +2385,7 @@ public class BolsoFeatures {
             root.put("fixed_costs", fixedArr);
 
             JSONArray boxArr = new JSONArray();
-            for (MainActivity.Box b : a.boxes) {
+            for (Box b : a.boxes) {
                 JSONObject o = new JSONObject();
                 o.put("id", b.id);
                 o.put("name", b.name);
@@ -2411,6 +2459,8 @@ public class BolsoFeatures {
             // ressuscitar o que a pessoa apagou. Credencial do Open
             // Finance nunca entra no backup.
             root.put("openfinance_tombstones", OpenFinance.tombstonesJson(prefs()));
+            // Aprendizado de categorização: sem segredo, restaura junto.
+            root.put("cat_learning", new JSONArray(Categorizer.encode(catLearning)));
 
             return root.toString(2);
         } catch (Exception e) {
@@ -2466,12 +2516,12 @@ public class BolsoFeatures {
     void applyRestore(JSONObject root) {
         try {
             // perfis primeiro (lançamentos apontam para eles)
-            List<MainActivity.Profile> newProfiles = new ArrayList<MainActivity.Profile>();
+            List<Profile> newProfiles = new ArrayList<Profile>();
             JSONArray profArr = root.optJSONArray("profiles");
             if (profArr != null) {
                 for (int i = 0; i < profArr.length(); i++) {
                     JSONObject o = profArr.getJSONObject(i);
-                    MainActivity.Profile pr = new MainActivity.Profile();
+                    Profile pr = new Profile();
                     pr.id = o.optString("id", "p" + (i + 1));
                     pr.name = o.optString("name", "Perfil");
                     pr.colorIdx = o.optInt("color", i);
@@ -2493,7 +2543,7 @@ public class BolsoFeatures {
             if (txArr != null) {
                 for (int i = 0; i < txArr.length(); i++) {
                     JSONObject o = txArr.getJSONObject(i);
-                    MainActivity.Tx t = new MainActivity.Tx();
+                    Tx t = new Tx();
                     t.id = o.optLong("id");
                     t.income = o.optBoolean("in");
                     t.cents = o.optLong("cents");
@@ -2506,6 +2556,10 @@ public class BolsoFeatures {
                     t.refId = o.optString("ref", "");
                     t.accountId = o.optString("acc", PRINCIPAL_ID);
                     t.tags = o.optString("tags", "");
+                    t.catSource = o.optString("catSrc", "");
+                    t.catKey = o.optString("catKey", "");
+                    t.suggestedCat = o.optString("sugCat", "");
+                    t.suggestionDismissed = o.optBoolean("sugOff", false);
                     a.txs.add(t);
                 }
             }
@@ -2516,7 +2570,7 @@ public class BolsoFeatures {
             if (fixedArr != null) {
                 for (int i = 0; i < fixedArr.length(); i++) {
                     JSONObject o = fixedArr.getJSONObject(i);
-                    MainActivity.FixedCost fc = new MainActivity.FixedCost();
+                    FixedCost fc = new FixedCost();
                     fc.id = o.optString("id");
                     fc.name = o.optString("name");
                     fc.cents = o.optLong("cents");
@@ -2540,7 +2594,7 @@ public class BolsoFeatures {
             if (boxArr != null) {
                 for (int i = 0; i < boxArr.length(); i++) {
                     JSONObject o = boxArr.getJSONObject(i);
-                    MainActivity.Box b = new MainActivity.Box();
+                    Box b = new Box();
                     b.id = o.optString("id");
                     b.name = o.optString("name");
                     b.target = o.optLong("target");
@@ -2643,6 +2697,13 @@ public class BolsoFeatures {
             OpenFinance.mergeTombstones(prefs(),
                     root.optJSONArray("openfinance_tombstones"));
 
+            // Backup antigo sem aprendizado restaura sem associações.
+            catLearning.clear();
+            JSONArray learnArr = root.optJSONArray("cat_learning");
+            if (learnArr != null) {
+                catLearning.addAll(Categorizer.decode(learnArr.toString()));
+            }
+
             a.save();
             save();
             a.onDataChanged();
@@ -2735,40 +2796,29 @@ public class BolsoFeatures {
     }
 
     static String toHex(byte[] bytes) {
-        StringBuilder sb = new StringBuilder();
-        for (byte b : bytes) sb.append(String.format(PT, "%02x", b & 0xff));
-        return sb.toString();
-    }
-
-    static String pinHash(String salt, String pin) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            return toHex(md.digest((salt + ":" + pin).getBytes(Charset.forName("UTF-8"))));
-        } catch (Exception e) {
-            return "";
-        }
+        return PinHash.toHex(bytes);
     }
 
     public boolean verifyPin(String pin) {
         if (!hasPin() || pin == null) return false;
-        String salt = prefs().getString("pin_salt", "");
-        String expected = prefs().getString("pin_hash", "");
-        String actual = pinHash(salt, pin);
-        if (actual.length() != expected.length()) return false;
-        int diff = 0;
-        for (int i = 0; i < actual.length(); i++) {
-            diff |= actual.charAt(i) ^ expected.charAt(i);
+        String stored = prefs().getString("pin_hash", "");
+        String legacySalt = prefs().getString("pin_salt", "");
+        boolean ok = PinHash.verify(stored, legacySalt, pin);
+        if (ok && !PinHash.isCurrentFormat(stored)) {
+            // Migra o hash antigo (SHA-256 rápido) para PBKDF2 sem
+            // pedir nada ao usuário: o PIN certo acabou de ser provado.
+            prefs().edit()
+                    .putString("pin_hash", PinHash.create(pin))
+                    .remove("pin_salt")
+                    .apply();
         }
-        return diff == 0;
+        return ok;
     }
 
     void storePin(String pin) {
-        byte[] saltBytes = new byte[16];
-        new SecureRandom().nextBytes(saltBytes);
-        String salt = toHex(saltBytes);
         prefs().edit()
-                .putString("pin_salt", salt)
-                .putString("pin_hash", pinHash(salt, pin))
+                .putString("pin_hash", PinHash.create(pin))
+                .remove("pin_salt")
                 .apply();
     }
 
@@ -2793,7 +2843,7 @@ public class BolsoFeatures {
         return e;
     }
 
-    /** Definir, trocar ou remover o PIN (4 a 6 dígitos, hash SHA-256 com salt). */
+    /** Definir, trocar ou remover o PIN (4 a 6 dígitos, PBKDF2 com salt). */
     public void setPinSheet() {
         a.openSheet(new MainActivity.SheetBuilder() {
             public void build(LinearLayout sheet) {
@@ -3357,10 +3407,12 @@ public class BolsoFeatures {
                 if (!first) list.addView(insetDivider());
                 first = false;
                 long bal = accountBalance(ac.id);
+                String[] parts = accountTitleParts(ac.name);
                 LinearLayout r = compactRow(accountTypeIcon(ac.type), MINT_SOFT, PRIMARY,
-                        ac.name, accountTypeLabel(ac.type)
+                        parts[0], accountTypeLabel(ac.type)
+                                + (parts[1].isEmpty() ? "" : " " + parts[1])
                                 + (ac.id.equals(activeAccountId()) ? " • ativa" : ""),
-                        a.money(bal), bal < 0 ? RED : INK);
+                        a.money(bal), bal < 0 ? RED : INK, true);
                 a.pressEffect(r);
                 r.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) { openAccounts(); }
@@ -3467,6 +3519,20 @@ public class BolsoFeatures {
                 }, true);
         wrap.addView(openFinanceCard);
 
+        wrap.addView(a.sectionTitle("Categorização"));
+        LinearLayout catCard = a.sectionCard();
+        addToolRow(catCard, R.drawable.ic_spark, "Categorias aprendidas",
+                catLearning.isEmpty()
+                        ? "Recategorize um lançamento no Extrato e eu aprendo aqui"
+                        : catLearning.size()
+                                + (catLearning.size() == 1
+                                        ? " associação aprendida neste aparelho"
+                                        : " associações aprendidas neste aparelho"),
+                new View.OnClickListener() {
+                    public void onClick(View v) { openCatLearning(); }
+                }, true);
+        wrap.addView(catCard);
+
         wrap.addView(a.sectionTitle("Ferramentas"));
         LinearLayout tools = a.sectionCard();
         addToolRow(tools, R.drawable.ic_list, "Buscar no extrato",
@@ -3503,6 +3569,137 @@ public class BolsoFeatures {
     }
 
 
+    // ---------- categorização aprendida ----------
+
+    /**
+     * Associações que a pessoa ensinou recategorizando lançamentos.
+     * Ficam só neste aparelho, separadas por perfil; tocar numa linha
+     * permite trocar categoria, modo (aplicar sozinho ou só sugerir)
+     * e remover o aprendizado.
+     */
+    public void openCatLearning() {
+        LinearLayout body = openPanel("Categorias aprendidas",
+                "Quando você recategoriza um lançamento e manda lembrar, "
+                        + "o destinatário fica guardado aqui, só neste aparelho.");
+        if (catLearning.isEmpty()) {
+            body.addView(a.emptyState(R.drawable.ic_spark,
+                    "Nada aprendido ainda",
+                    "No Extrato, toque num lançamento, troque a categoria "
+                            + "e escolha lembrar deste destinatário. "
+                            + "Da próxima vez eu já categorizo sozinho "
+                            + "ou sugiro, do jeito que você preferir."));
+            return;
+        }
+        LinearLayout card = a.sectionCard();
+        boolean first = true;
+        for (final Categorizer.Association assoc : catLearning) {
+            if (!first) {
+                View d = a.divider();
+                LinearLayout.LayoutParams dpLp = a.lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT, a.dp(1));
+                dpLp.setMargins(a.dp(66), 0, a.dp(12), 0);
+                d.setLayoutParams(dpLp);
+                card.addView(d);
+            }
+            first = false;
+            Profile owner = a.profileById(assoc.profileId);
+            String sub = assoc.cat
+                    + (assoc.auto ? " • aplica sozinho" : " • só sugere")
+                    + (assoc.income ? " • entradas" : " • gastos")
+                    + (owner != null && a.profiles.size() > 1
+                            ? " • " + owner.name : "");
+            LinearLayout r = a.listRow(categoryIcon(assoc.cat),
+                    assoc.label == null || assoc.label.isEmpty()
+                            ? Categorizer.labelOf(assoc.key) : assoc.label,
+                    sub, PRIMARY);
+            r.addView(a.icon(R.drawable.ic_chevron_right, 20, MUTED));
+            a.pressEffect(r);
+            r.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { editAssociationSheet(assoc); }
+            });
+            card.addView(r);
+        }
+        body.addView(card);
+        a.addSpace(body, 16);
+        TextView note = a.tvW("Remover uma associação não muda os lançamentos "
+                + "que já foram categorizados; ela só para de valer "
+                + "para as próximas sincronizações.", 13, MUTED, 500);
+        note.setLineSpacing(a.dp(3), 1f);
+        body.addView(note);
+    }
+
+    void editAssociationSheet(final Categorizer.Association assoc) {
+        a.openSheet(new MainActivity.SheetBuilder() {
+            public void build(LinearLayout sheet) {
+                String label = assoc.label == null || assoc.label.isEmpty()
+                        ? Categorizer.labelOf(assoc.key) : assoc.label;
+                sheetTitle(sheet, label,
+                        (assoc.income ? "Entradas" : "Gastos")
+                                + " deste destinatário");
+                fieldLabel(sheet, "Categoria");
+                final String[] cat = {assoc.cat};
+                List<String> editCats = allCategories();
+                if (!editCats.contains("Movimentação interna")) {
+                    editCats.add("Movimentação interna");
+                }
+                sheet.addView(categoryChipRow(editCats, cat, null));
+                a.addSpace(sheet, 18);
+                fieldLabel(sheet, "Nas próximas vezes");
+                final String[] mode = {assoc.auto ? "auto" : "suggest"};
+                List<String[]> opts = new ArrayList<String[]>();
+                opts.add(new String[]{"auto", "Aplicar sozinho"});
+                opts.add(new String[]{"suggest", "Só sugerir"});
+                sheet.addView(chipRow(opts, mode, null));
+                a.addSpace(sheet, 22);
+                sheetButton(sheet, "Salvar", 0, new View.OnClickListener() {
+                    public void onClick(View v) {
+                        assoc.cat = cat[0];
+                        assoc.auto = "auto".equals(mode[0]);
+                        assoc.updatedTs = System.currentTimeMillis();
+                        ensureCategoryExists(assoc.cat);
+                        int changed = a.applyAssociationToExisting(assoc, true);
+                        save();
+                        a.save();
+                        a.onDataChanged();
+                        a.closeSheet(new Runnable() {
+                            public void run() {
+                                a.snack(changed > 0
+                                        ? "Associação atualizada e aplicada em "
+                                                + changed + " lançamentos"
+                                        : "Associação atualizada");
+                                openCatLearning();
+                            }
+                        });
+                    }
+                });
+                a.addSpace(sheet, 4);
+                sheetButton(sheet, "Remover aprendizado", 3,
+                        new View.OnClickListener() {
+                            public void onClick(View v) {
+                                catLearning.remove(assoc);
+                                save();
+                                a.closeSheet(new Runnable() {
+                                    public void run() {
+                                        a.snack("Aprendizado removido");
+                                        a.dirty.add("profile");
+                                        openCatLearning();
+                                    }
+                                });
+                            }
+                        });
+                a.addSpace(sheet, 4);
+                sheetButton(sheet, "Cancelar", 2, new View.OnClickListener() {
+                    public void onClick(View v) { a.closeSheet(null); }
+                });
+            }
+        });
+    }
+
+    void ensureCategoryExists(String cat) {
+        if (cat == null || cat.isEmpty()) return;
+        if (!allCategories().contains(cat)) customCategories.add(cat);
+    }
+
     // ---------- integração com o Meu Caixa ----------
 
     /** Configuração efetiva: destino padrão é perfil e conta ativos. */
@@ -3538,7 +3735,7 @@ public class BolsoFeatures {
 
         card.addView(caixaToggleRow(R.drawable.ic_check, "Lançamento automático",
                 "Desligado, o fechamento não entra até você ligar de novo.",
-                caixaAuto, new MainActivity.OnToggleListener() {
+                caixaAuto, new OnToggleListener() {
                     public void onToggle(boolean checked) {
                         caixaAuto = checked;
                         save();
@@ -3549,7 +3746,7 @@ public class BolsoFeatures {
         card.addView(insetDivider());
         card.addView(caixaToggleRow(R.drawable.ic_grid, "Separar por loja",
                 "Categoria com o nome da loja na frente, uma para cada loja.",
-                caixaSeparateStore, new MainActivity.OnToggleListener() {
+                caixaSeparateStore, new OnToggleListener() {
                     public void onToggle(boolean checked) {
                         caixaSeparateStore = checked;
                         save();
@@ -3584,7 +3781,7 @@ public class BolsoFeatures {
         a.addSpace(body, 8);
         final String[] profileSel = {caixaConfig().profileId};
         List<String[]> profileOpts = new ArrayList<String[]>();
-        for (MainActivity.Profile pr : a.profiles) {
+        for (Profile pr : a.profiles) {
             profileOpts.add(new String[]{pr.id, pr.name});
         }
         body.addView(chipRow(profileOpts, profileSel, new OnPick() {
@@ -3634,9 +3831,9 @@ public class BolsoFeatures {
 
     LinearLayout caixaToggleRow(int iconRes, String title, String sub,
                                 boolean initial,
-                                final MainActivity.OnToggleListener listener) {
+                                final OnToggleListener listener) {
         LinearLayout r = a.listRow(iconRes, title, sub, PRIMARY);
-        final MainActivity.BolsoToggle toggle = a.new BolsoToggle(a, initial);
+        final BolsoToggle toggle = new BolsoToggle(a, initial);
         toggle.listener = listener;
         r.addView(toggle);
         r.setOnClickListener(new View.OnClickListener() {

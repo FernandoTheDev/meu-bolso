@@ -1,5 +1,262 @@
 # Changelog
 
+## 1.3.9 (versionCode 34) — 2026-12-31
+- Auditoria e refatoração sem mudar comportamento nem visual, a
+  pedido do Fernando. Formatação de dinheiro unificada em
+  `Money.java` (lógica pura, inteira, sem double e sem criar
+  NumberFormat a cada chamada; antes eram três implementações).
+  Modelos de dados (`Tx`, `Profile`, `FixedCost`, `MemoryItem`,
+  `Box`) saíram da MainActivity para `Models.java` e os componentes
+  da marca (vidro fosco, toggle próprio e logo) para
+  `BolsoViews.java`, com o mesmo desenho. MainActivity caiu de
+  10.877 para 10.636 linhas; a separação por tela continua como
+  dívida registrada em `docs/auditoria.md`.
+- PIN de bloqueio fortalecido: hash novo com PBKDF2-HmacSHA256
+  (120 mil iterações, salt aleatório) em `PinHash.java`, no lugar
+  do SHA-256 rápido, que caía em força bruta em segundos se as
+  preferências fossem extraídas. PIN antigo continua abrindo e é
+  migrado sozinho no primeiro desbloqueio correto; nada muda para
+  quem usa. Comparação em tempo constante nos dois formatos.
+- Bibo sem alocação por quadro: `MascotView` reusa RectF e Path em
+  vez de criar novos a cada desenho animado. Imports mortos
+  removidos. Testes novos de Money (12) e PinHash (11) na suíte.
+- Dezembro, Open Finance, categorização aprendida, integração com
+  o Meu Caixa, temas e Bibo intactos: recebido R$ 2.981,75, gasto
+  R$ 2.346,15, sobrou R$ 635,60 continuam valendo.
+
+## 1.3.8 (versionCode 33) — 2026-12-30
+- Rendimento de cofrinho, reserva ou caixinha volta a ficar fora
+  das entradas do mês, igual à definição do banco, por decisão do
+  Fernando: o assistente do Mercado Pago admitiu que somou os
+  R$ 0,09 do Cofrinho "Casa" nas entradas por engano, e o Bolso na
+  1.3.6 já estava consistente em R$ 2.981,75 recebidos
+  (R$ 2.981,10 de terceiros mais R$ 0,65 de rendimento do saldo),
+  R$ 2.346,15 gastos e R$ 635,60 de sobra em dezembro. A 1.3.7
+  tinha passado a contar esse rendimento como receita; a migração
+  de reparo versão 5 reprocessa o histórico ao abrir, antes de
+  qualquer soma, e devolve o rendimento do cofrinho para fora das
+  entradas, preservando marca manual e categoria aprendida de
+  Rendimentos, de forma idempotente. Rendimento do saldo continua
+  contando uma vez em Rendimentos e resgate de cofrinho continua
+  fora das receitas. A auditoria do mês mostra o lançamento
+  excluído com o motivo "Rendimento do cofrinho: fora das
+  entradas, igual ao banco", sem sugestão empurrando para contar;
+  recategorizar manualmente continua possível e a escolha vence.
+  Gastos, dívida externa, interruptores de movimentações de
+  dinheiro, swipe, checkpoint e categorização não se mexem.
+
+## 1.3.7 (versionCode 32) — 2026-12-30
+- Resíduo de R$ 0,09 das receitas de dezembro corrigido: na 1.3.6
+  os gastos fecharam exatos com o banco em R$ 2.346,15, mas o
+  recebido ficou R$ 2.981,75 contra R$ 2.981,84 do banco (sobrou
+  R$ 635,60 em vez de R$ 635,69). Faltava o rendimento de R$ 0,09
+  do cofrinho, gravado como movimentação interna e protegido na
+  migração por aprendizado genérico de contraparte: a chave
+  "cofrinho", aprendida do resgate, protegia também o rendimento.
+  Agora rendimento com sinal explícito na descrição vence
+  aprendizado genérico e categoria aprendida de movimentação
+  interna na migração; marca manual continua intocada. Variantes
+  de descrição do Mercado Pago reconhecidas: "Seu dinheiro
+  rendeu", "Cofrinho rendeu", "Remuneração da conta", "Juros
+  sobre saldo", "Crédito de rendimento" e operationType de
+  rendimento/juros. Par ida/volta não engole rendimento decidido.
+- Crédito pequeno citando cofrinho, reserva ou caixinha sem sinal
+  de resgate ou rendimento não conta sozinho nem some como interna
+  genérica: fica fora das receitas com sugestão discreta "Parece
+  rendimento do cofrinho. Contar nas receitas?" no extrato, no
+  detalhe e na auditoria do mês, com o motivo aparecendo na
+  auditoria. Confirmar conta uma vez em Rendimentos; chave
+  genérica não vira aprendizado, para o resgate não virar receita.
+- Migração de reparo versão 4 reprocessa o histórico ao abrir,
+  antes de qualquer soma, preservando manual e idempotente.
+  Resgate continua fora, os R$ 0,65 de rendimento que já contavam
+  não duplicam e os gastos não se mexem.
+
+## 1.3.6 (versionCode 31) — 2026-12-30
+- Receitas de dezembro corrigidas na origem: o banco dizia
+  R$ 2.981,10 de terceiros mais R$ 0,74 de rendimentos, total
+  R$ 2.981,84, e o Bolso mostrava R$ 2.991,11. A diferença de
+  R$ 9,27 fecha com R$ 9,36 de resgates de cofrinho contados como
+  receita e R$ 0,09 de rendimento do cofrinho excluído ao mesmo
+  tempo. Resgate de cofrinho, reserva ou aplicação, inclusive
+  descrição genérica de dinheiro retirado, é movimentação interna
+  e fica fora das receitas; rendimento, inclusive do cofrinho,
+  conta uma vez em Rendimentos; aplicação saindo fica fora dos
+  gastos; estorno continua fora das receitas. Histórico antigo é
+  reprocessado ao abrir, preservando manual e aprendido, de forma
+  idempotente.
+- Auditoria de classificação por lançamento na conferência do mês
+  do Open Finance: resumo de receitas e gastos contados e
+  excluídos, excluídos agrupados por motivo e lista do mês com
+  descrição, data, valor, categoria, entra ou fora e motivo curto
+  de cada decisão, com filtro todos, excluídos, receitas e gastos.
+  Lançamento tocável para recategorizar. A auditoria lê a mesma
+  regra única dos indicadores.
+- Movimentações de dinheiro como configuração do usuário no
+  Perfil, igual à folha do Mercado Pago: "Incluir transferências
+  para contas próprias" e "Incluir saques", desligados por padrão.
+  Ligados, home, Estatísticas e assistente incluem na hora e a
+  auditoria mostra o motivo de configuração. Saque é identificado
+  por sinal real de saque, ATM ou terminal, e fica fora dos gastos
+  por padrão. Escolha global do aparelho, persistida.
+
+## 1.3.5 (versionCode 30) — 2026-12-30
+- Fatura e dívida com lógica inteligente, corrigindo a divergência
+  real de dezembro: o banco dizia R$ 2.346,15 de gastos e o Bolso
+  R$ 2.138,25, porque um Pix de R$ 207,90 para Nu Pagamentos S.A.,
+  fatura atrasada renegociada de cartão externo, era excluído como
+  se as compras já estivessem no app. Não estavam.
+- Pagamento de fatura só fica fora do fluxo quando as compras já
+  estão contabilizadas (cartão vinculado com compras importadas ou
+  cartão local com parcelas lançadas) e o valor é compatível com a
+  fatura conhecida. Sem essa prova, é saída do mês em Dívidas e
+  financiamentos, sem ser despesa de consumo.
+- Renegociação, quitação, acordo e parcela de empréstimo ou
+  financiamento contam como saída de dívida; entrada de empréstimo
+  continua fora da renda. Saldo, fluxo de caixa e consumo seguem
+  separados, com a mesma regra única para home, Estatísticas,
+  assistente e orçamento.
+- Transferência própria e pagamento para instituição financeira são
+  diferenciados por sinais combinados (descrição, tipo de operação,
+  contraparte igual ao dono, cartão vinculado correspondente e valor
+  compatível). Nome do banco sozinho nunca classifica: Pix só para a
+  instituição conta em Outros e oferece confirmação discreta no
+  extrato e na conferência ("Parece pagamento de fatura externa.
+  Contar como dívida?" ou "É transferência para sua conta?"), com
+  aplicar, dispensar e aprendizado por contraparte.
+- Histórico reprocessado ao abrir e a cada sincronização, inclusive
+  fora da janela do checkpoint, preservando correção manual e
+  aprendizado. Migração idempotente; o par de devolução e o Pix para
+  terceiro das versões anteriores continuam corretos.
+
+## 1.3.4 (versionCode 29) — 2026-12-30
+- Migração de reparo versionada do fluxo: ao abrir, recalcula do
+  zero as marcas automáticas de movimentação interna e par de
+  estorno dos lançamentos já gravados, preservando só o que foi
+  marcado manualmente ou aprendido. A varredura da 1.3.3 desistia
+  diante de perna oposta da mesma contraparte e o Pix para terceiro
+  continuou fora dos gastos; agora ele volta na primeira abertura,
+  sem sincronizar. Idempotente.
+- Swipe para sincronizar mais leve: limiar menor na home, estados
+  puxe/solte/sincronizando/atualizado agora/já estava atualizado.
+- Indicativo de versão no Perfil: "Meu Bolso 1.3.4" visível no
+  cartão do perfil, direto do pacote instalado.
+
+## 1.3.3 (versionCode 28) — 2026-12-30
+- Par de devolução um para um: cada devolução cancela exatamente um
+  gasto, o de mesma contraparte, mesmo valor e data mais próxima.
+  Conta diferente sozinha não casa mais contraparte diferente: na
+  1.3.2 a devolução ZAMP de R$ 172,60 também cancelou o Pix para
+  outra pessoa de mesmo valor no mesmo dia.
+- Varredura local reversível: marca automática errada de versão
+  anterior é recalculada do zero ao abrir o app, sem sincronizar e
+  sem apagar dado. Gasto marcado errado volta ao fluxo; categoria
+  manual ou aprendida continua intocada.
+
+## 1.3.2 (versionCode 27) — 2026-12-30
+- Swipe para sincronizar na tela inicial: puxar a home para baixo
+  sincroniza os bancos configurados, com o Bibo e estados curtos
+  (puxe, solte, sincronizando, atualizado agora, já estava
+  atualizado). Sem Open Finance configurado, o swipe avisa para
+  configurar no Perfil em vez de fingir. Nada sincroniza sozinho ao
+  abrir o app, e o checkpoint incremental continua valendo.
+- Tela do Open Finance simplificada: por perfil, só estado, última
+  sincronização e o botão na frente. Credenciais e conferência do
+  mês ficam recolhidas atrás de um toque, desconectar discreto no
+  fim e resumo da sincronização curto, sem textão.
+- Conferência do mês sem repetir lista: entradas e gastos do fluxo
+  e uma lista só dos maiores em Outros, tocáveis para ajustar.
+- Devolução de Pix é estorno: "Devolução de Pix enviado" e o gasto
+  original da mesma contraparte saem do fluxo juntos, inclusive
+  lançamento antigo já gravado. Terceiro com o mesmo valor no mesmo
+  dia continua contando.
+
+## 1.3.1 (versionCode 26) — 2026-12-30
+- Mês pela data do lançamento, provado em teste: home, Estatísticas,
+  assistente e orçamento somam pelo ano/mês local (America/Sao_Paulo)
+  da data de cada lançamento, nunca pela data de sincronização.
+  Lançamento de novembro sincronizado em dezembro não entra em
+  dezembro, e a virada 30/11 23:30 para 01/12 00:30 cai no mês certo.
+- Sincronização incremental com checkpoint por perfil e conta: guarda
+  o último ponto de parada e continua a partir dele, com sobreposição
+  de 7 dias para pendente que virou postado e correção do banco, em
+  vez de reprocessar o histórico inteiro a cada sincronização. Falha
+  no meio não avança o checkpoint, e a virada do mês não perde
+  lançamento. O resumo diz desde quando buscou e quantos leu.
+- Resíduo da análise do banco fora do fluxo: pagamento parcial ou
+  mínimo de fatura, empréstimo e financiamento (não são renda nem
+  gasto de consumo) e estorno, que devolve um gasto em vez de virar
+  entrada; com o gasto original no extrato, o par sai do fluxo junto.
+  Pix para conta própria citando o banco de destino também é
+  movimentação interna mesmo num sentido só.
+- Conferência do mês na tela Open Finance: gastos do fluxo, total em
+  Outros e os maiores lançamentos em Outros do mês, tocáveis para
+  recategorizar ou marcar como movimentação interna. Se o total não
+  fecha com o banco, dá para ver o lançamento exato da diferença.
+- Client ID e itemIds mascarados por padrão, com mostrar e editar só
+  quando a pessoa pede. Client Secret continua nunca exibido.
+- Nome da conta na home numa linha só, com o final da conta no
+  subtítulo: "Mercado Pago" e "Conta bancária ••8777", sem quebrar.
+
+## 1.3.0 (versionCode 25) — 2026-12-30
+- Categorização inteligente e adaptativa, totalmente offline e leve,
+  sem aumentar o modelo de IA: dicionário local de estabelecimentos
+  conhecidos (iFood, Uber, 99, Shopee, Amazon, Mercado Livre,
+  streaming, farmácias, supermercados e outros, com variações de
+  nome), regras por palavra-chave e níveis de confiança. Alta
+  confiança categoriza sozinha, média vira sugestão discreta no
+  Extrato ("Parece Beleza. Aplicar?") e baixa fica em Outros.
+- Recategorizar qualquer lançamento tocando nele no Extrato: folha de
+  detalhe com categoria atual, troca de categoria e excluir. Ao
+  trocar, dá para aplicar só neste, nas próximas daquele destinatário
+  ou nas próximas e anteriores, e escolher se nas próximas aplica
+  sozinho ou só sugere. O aprendizado fica só no aparelho, separado
+  por perfil, entra no backup e pode ser editado ou removido em
+  Perfil, Categorização, Categorias aprendidas.
+- Correção manual sobrevive a sincronização: re-sincronizar atualiza
+  valor, descrição e data, mas nunca volta a categoria que a pessoa
+  escolheu. Intermediário financeiro (Mercado Pago, PagSeguro,
+  PicPay, Stone e outros) é meio de pagamento, nunca estabelecimento:
+  Pix via Mercado Pago para uma pessoa aprende a pessoa.
+- Correção da movimentação interna, que na 1.2.1 não pegou o caso
+  real no Mercado Pago mesmo re-sincronizando: agora par ida/volta de
+  mesmo valor em até 7 dias, contraparte com o primeiro nome do dono
+  aparecendo nos dois sentidos (conta própria com nome parcial) e
+  conta de investimento saem do fluxo do mês sem depender de
+  palavra-chave perfeita. E há a saída garantida: marcar um
+  destinatário como "Movimentação interna" na folha de recategorizar,
+  aplicando a anteriores e próximas, resolve qualquer descrição que
+  a detecção automática não reconheça, com um toque por contraparte.
+- Resumo honesto depois de sincronizar: quantos lançamentos entraram,
+  quantos foram classificados como movimentação interna e quanto
+  isso tirou do fluxo, e quantos ficaram em Outros.
+- Nome da conta vinculada encurtado ("Mercado Pago (Conta corrente)"
+  vira "Mercado Pago"), sem cortar na home.
+- Categorias novas: Alimentação/Delivery, Streaming/Assinaturas,
+  Compras online, Beleza e Educação, integradas a estatísticas,
+  extrato, orçamento e assistente.
+
+## 1.2.1 (versionCode 24) — 2026-12-30
+- Correção do Open Finance: movimentação interna não infla mais o mês.
+  Aplicação, resgate, caixinha/reserva/cofrinho, transferência entre
+  contas próprias e Pix para si mesmo continuam no extrato e no saldo,
+  mas não contam como entrada nem gasto, igual à análise do banco. O
+  import agora lê operationType, status e descriptionRaw da Pluggy.
+- Agendado e parcela com data futura (PENDING) não contam no mês até a
+  data chegar; compra de cartão pendente já realizada continua contando.
+  PENDING e POSTED do mesmo lançamento com ids diferentes não duplicam:
+  fica o POSTED e o antigo sai do fluxo sem sumir do extrato.
+- Categoria também pela descrição, porque no Passport a category da
+  Pluggy costuma vir nula e quase tudo caía em Outros. Jogos de azar,
+  Taxas, Rendimentos, Mercado, Transporte, Saúde, Contas, Moradia,
+  Lazer e Salário/Freela agora são reconhecidos pela descrição.
+- Sincronizar de novo reclassifica os lançamentos já importados, sem
+  apagar dados nem desconectar: os totais do mês se corrigem sozinhos.
+- Layout sem truncamento: descrição e perfil no Extrato, nome da conta
+  na home e rótulos das Estatísticas cabem inteiros (quebra em duas
+  linhas ou fonte que encolhe), sem reticências; chips de sugestão do
+  assistente ganham esmaecimento na borda indicando rolagem.
+
 ## 1.2.0 (versionCode 23) — 2026-12-30
 - Open Finance pessoal via Pluggy Passport, somente leitura, pensado
   para uso do casal sem servidor: cada perfil cola as próprias
