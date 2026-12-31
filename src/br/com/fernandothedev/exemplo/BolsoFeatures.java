@@ -3201,9 +3201,10 @@ public class BolsoFeatures {
         for (CreditCard c : cards) {
             long inv = currentInvoiceTotal(c);
             long avail = cardAvailable(c);
-            if (sb.length() > 0) sb.append(' ');
+            if (sb.length() > 0) sb.append(cards.size() > 1 ? "\n- " : "\n\n");
+            else if (cards.size() > 1) sb.append("Teus cartões estão assim:\n- ");
             if (norm.contains("limite") && !norm.contains("fatura")) {
-                sb.append("No ").append(c.name).append(" você tem ")
+                sb.append("No **").append(c.name).append("** você tem ")
                         .append(a.money(avail)).append(" de limite disponível, de ")
                         .append(a.money(c.limitCents)).append(" no total");
                 if (inv > 0) {
@@ -3212,13 +3213,13 @@ public class BolsoFeatures {
                 }
                 sb.append('.');
             } else if (inv > 0) {
-                sb.append("A fatura do ").append(c.name).append(" está em ")
+                sb.append("A fatura do **").append(c.name).append("** está em ")
                         .append(a.money(inv)).append(", vence ")
                         .append(a.dateStr(currentInvoiceDue(c)))
                         .append(". Limite disponível: ").append(a.money(avail))
                         .append(" de ").append(a.money(c.limitCents)).append('.');
             } else {
-                sb.append("O ").append(c.name).append(" está sem fatura aberta. ")
+                sb.append("O **").append(c.name).append("** está sem fatura aberta. ")
                         .append("Limite disponível: ").append(a.money(avail))
                         .append(" de ").append(a.money(c.limitCents))
                         .append(", fecha dia ").append(c.closingDay).append('.');
@@ -3244,17 +3245,18 @@ public class BolsoFeatures {
         StringBuilder sb = new StringBuilder();
         sb.append("Você tem ").append(open.size())
                 .append(open.size() == 1 ? " parcela aberta" : " parcelas abertas")
-                .append(" somando ").append(a.money(total)).append(". As próximas: ");
+                .append(", somando ").append(a.money(total))
+                .append(". As próximas são estas:");
         int shown = Math.min(4, open.size());
         for (int i = 0; i < shown; i++) {
             Installment in = open.get(i);
-            if (i > 0) sb.append("; ");
-            sb.append(in.desc).append(", ").append(a.money(in.cents))
-                    .append(" em ").append(a.dateStr(in.dueTs));
+            sb.append("\n- **").append(in.desc).append("** — ")
+              .append(a.money(in.cents))
+              .append(" em ").append(a.dateStr(in.dueTs));
         }
-        sb.append('.');
         if (open.size() > shown) {
-            sb.append(" E mais ").append(open.size() - shown).append(" depois dessas.");
+            sb.append("\n\n*E mais ").append(open.size() - shown)
+              .append(" depois dessas.*");
         }
         return sb.toString();
     }
@@ -3290,18 +3292,17 @@ public class BolsoFeatures {
                     + "e cartões, Orçamentos, dá para pôr um teto mensal — por exemplo "
                     + "Mercado até R$ 800 — e eu aviso quando passar de 80%.";
         }
-        StringBuilder sb = new StringBuilder("Seus orçamentos deste mês: ");
-        boolean first = true;
+        StringBuilder sb = new StringBuilder("Teus orçamentos deste mês estão assim:");
         for (Map.Entry<String, Long> e : budgets.entrySet()) {
-            if (!first) sb.append("; ");
-            first = false;
             long spent = budgetSpent(e.getKey());
             int pct = e.getValue() > 0 ? (int) (spent * 100 / e.getValue()) : 0;
-            sb.append(e.getKey()).append(' ').append(a.money(spent))
-                    .append(" de ").append(a.money(e.getValue()))
-                    .append(" (").append(pct).append("%)");
+            long rest = e.getValue() - spent;
+            sb.append("\n- **").append(e.getKey()).append("** — ")
+              .append(a.money(spent)).append(" de ").append(a.money(e.getValue()))
+              .append(" (").append(pct).append("%), ")
+              .append(rest >= 0 ? "restam " + a.money(rest)
+                                : "passou " + a.money(-rest));
         }
-        sb.append('.');
         return sb.toString();
     }
 
@@ -3323,16 +3324,16 @@ public class BolsoFeatures {
     String projectionAnswer() {
         Projection pr = projection();
         StringBuilder sb = new StringBuilder();
-        sb.append("Projetando com entrada média de ").append(a.money(pr.avgIncome))
+        sb.append("Projetei com entrada média de ").append(a.money(pr.avgIncome))
                 .append(pr.incomeFromHistory ? " (últimos 3 meses)" : " (mês atual)")
                 .append(", fixos de ").append(a.money(pr.fixedMonthly))
-                .append(" por mês e as parcelas abertas: ");
+                .append(" por mês e as parcelas abertas:");
         for (int i = 0; i < pr.months.size(); i++) {
             long[] m = pr.months.get(i);
-            if (i > 0) sb.append("; ");
-            sb.append(monthShortLabel(m[0])).append(' ').append(a.money(m[2]));
+            sb.append("\n- **").append(monthShortLabel(m[0])).append("** — ")
+              .append(a.money(m[2]));
         }
-        sb.append(". Isso não conta gastos variáveis do dia a dia, então é um teto otimista.");
+        sb.append("\n\n*Isso não conta os gastos variáveis do dia a dia, então é um teto otimista.*");
         return sb.toString();
     }
 
@@ -3343,16 +3344,15 @@ public class BolsoFeatures {
                     + a.money(accountBalance(ac.id)) + ". Dá para criar outras "
                     + "(banco, poupança, carteira) em Perfil, Contas e cartões, Contas.";
         }
-        StringBuilder sb = new StringBuilder("Suas contas agora: ");
+        StringBuilder sb = new StringBuilder("Tuas contas agora estão assim:");
         long total = 0;
         for (int i = 0; i < accounts.size(); i++) {
             Account ac = accounts.get(i);
             long bal = accountBalance(ac.id);
             total += bal;
-            if (i > 0) sb.append("; ");
-            sb.append(ac.name).append(' ').append(a.money(bal));
+            sb.append("\n- **").append(ac.name).append("** — ").append(a.money(bal));
         }
-        sb.append(". Total: ").append(a.money(total)).append('.');
+        sb.append("\n\nSomando tudo, são ").append(a.money(total)).append('.');
         return sb.toString();
     }
 

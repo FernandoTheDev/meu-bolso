@@ -66,3 +66,17 @@ javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
   "$APP/tests/BiboExpansionTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.BiboExpansionTest \
   "$APP/assets/model/bibo_intents.bin"
+
+# Multi-intenção + texto rico do Bibo + fluxo genérico x Pix (1.7.0).
+javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
+  "$SRC/Money.java" \
+  "$SRC/AssistantBrain.java" \
+  "$SRC/BiboIntentEngine.java" \
+  "$SRC/BiboCalc.java" \
+  "$SRC/BiboPowers.java" \
+  "$SRC/BiboRichText.java" \
+  "$SRC/MultiIntent.java" \
+  "$APP/tests/MultiIntentTest.java" \
+  "$APP/tests/BiboRichTextTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.MultiIntentTest "$APP/assets/model/"
+java -cp "$OUT" br.com.fernandothedev.exemplo.BiboRichTextTest

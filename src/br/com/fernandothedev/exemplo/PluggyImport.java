@@ -1075,16 +1075,62 @@ public final class PluggyImport {
                 || n.contains("conta remunerada rendeu");
     }
 
+    /**
+     * Sinal de transferência de terceiro: Pix/TED recebido de alguém.
+     * "Pix recebido de Reserva Restaurante" e "Pix recebido de Maria
+     * - reserva de mesa" são receita de terceiro, não cofrinho do
+     * banco, mesmo citando "reserva" (falso positivo corrigido na
+     * 1.7.0 a partir de relatório externo conferido no código).
+     */
+    static boolean isThirdPartyTransfer(String paddedNorm) {
+        return paddedNorm.contains(" pix ")
+                || paddedNorm.contains("transferencia recebida")
+                || paddedNorm.contains("ted recebida")
+                || paddedNorm.contains("recebido de")
+                || paddedNorm.contains("recebida de")
+                || paddedNorm.contains("deposito de");
+    }
+
+    /**
+     * Sinal forte de cofrinho/reserva do próprio banco: produto do
+     * banco citado como origem ("do cofrinho", "da reserva",
+     * "cofrinho rendeu", "reserva do mercado pago") ou descrição
+     * genérica que começa pelo produto ("Cofrinho", "Cofrinho Casa",
+     * "Caixinha Viagem", "Reserva" sozinha). A palavra "reserva"
+     * solta no nome de um terceiro ou numa observação ("reserva de
+     * mesa") não basta.
+     */
+    static boolean hasStrongSavingsSignal(String paddedNorm) {
+        String[] phrases = {
+                "do cofrinho", "da caixinha", "da reserva",
+                "no cofrinho", "na caixinha", "na reserva",
+                "cofrinho rendeu", "caixinha rendeu", "reserva rendeu",
+                "reserva rende", "juros do cofrinho", "juros da reserva",
+                "cofrinho mercado pago", "reserva mercado pago",
+                "reserva do mercado pago", "reserva programada",
+                "conta remunerada"
+        };
+        for (String phrase : phrases)
+            if (paddedNorm.contains(phrase)) return true;
+        String t = paddedNorm.trim();
+        return t.equals("cofrinho") || t.startsWith("cofrinho ")
+                || t.equals("caixinha") || t.startsWith("caixinha ")
+                || t.equals("reserva");
+    }
+
     /** Rendimento de cofrinho/reserva/caixinha: fora das entradas
         do mês, igual ao banco. Rendimento do saldo/conta, sem citar
-        cofrinho/reserva/caixinha, continua contando em Rendimentos. */
+        cofrinho/reserva/caixinha, continua contando em Rendimentos.
+        Exige sinal forte do produto do banco: Pix de terceiro com
+        "reserva" no nome não é rendimento de cofrinho. */
     public static boolean isSavingsYield(String text,
                                          String operationType) {
         if (!isYield(text, operationType)) return false;
         if (isSavingsRescue(text, operationType)) return false;
         String n = " " + normalize(text) + " ";
-        return n.contains("cofrinho") || n.contains("caixinha")
-                || n.contains("reserva");
+        if (hasStrongSavingsSignal(n)) return true;
+        if (isThirdPartyTransfer(n)) return false;
+        return n.contains("cofrinho") || n.contains("caixinha");
     }
 
     /**
@@ -1100,8 +1146,10 @@ public final class PluggyImport {
         if (isYield(text, "") || isSavingsRescue(text, "")
                 || isSavingsDeposit(text, "")) return false;
         String n = " " + normalize(text) + " ";
-        return n.contains("cofrinho") || n.contains("caixinha")
-                || n.contains("reserva") || n.contains("conta remunerada");
+        // Pix/TED de terceiro nunca é o crédito genérico do cofrinho,
+        // mesmo com "reserva" no nome ou na observação.
+        if (isThirdPartyTransfer(n)) return false;
+        return hasStrongSavingsSignal(n);
     }
 
     /** Resgate de cofrinho/reserva/aplicação voltando para a conta:
@@ -1316,7 +1364,16 @@ public final class PluggyImport {
                 "reserva do mercado pago", "cofrinho mercado pago",
                 "cdb mercado pago", "conta remunerada"
         };
-        for (String phrase : phrases) if (n.contains(phrase)) return true;
+        boolean thirdParty = isThirdPartyTransfer(n)
+                && !hasStrongSavingsSignal(n);
+        for (String phrase : phrases) {
+            // "Pix recebido de Cofrinho Restaurante" é receita de
+            // terceiro: produto solto sem sinal forte não captura.
+            if (thirdParty && (phrase.equals("caixinha")
+                    || phrase.equals("cofrinho")
+                    || phrase.equals("conta remunerada"))) continue;
+            if (n.contains(phrase)) return true;
+        }
         // Pix/transferência para o próprio nome completo (2+ partes do nome
         // na descrição) é dinheiro mudando de banco, não gasto.
         String owner = normalize(ownerName);
@@ -1524,7 +1581,7 @@ public final class PluggyImport {
 
 
     /** Versão da migração de reparo do fluxo gravado no aparelho. */
-    public static final int FLOW_REPAIR_VERSION = 5;
+    public static final int FLOW_REPAIR_VERSION = 6;
 
     public static int migrateStoredFlow(List<Tx> txs,
                                         Map<String, String> ownerNames,

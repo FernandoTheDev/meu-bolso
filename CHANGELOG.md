@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.7.0 (versionCode 38) — 2026-12-31
+- Respostas do Bibo naturais e bonitas, a pedido do Fernando com
+  print da 1.6.0: renderizador de texto rico próprio nas bolhas do
+  Bibo (`BiboRichText.java`, lógica pura testável), subconjunto
+  seguro de Markdown com **negrito**, *itálico*, `monospace`, lista
+  com marcador e recuo, separador, parágrafos com respiro e valor em
+  reais destacado em negrito na cor da marca. Sem biblioteca pesada:
+  spans do Android, negrito na Sora Bold. Markdown quebrado nunca
+  aparece cru, escape funciona e texto do usuário nunca vira
+  formatação. Respostas principais reescritas como conversa
+  (abertura humana, valores destacados, ranking/orçamento/fatura/
+  caixinhas/contas/projeção em lista bonita, fechamento natural),
+  multi-intenção sem lista numerada seca.
+- Correção do print: "quanto entrou, quanto saiu, quanto sobrou e
+  qual minha média por dia?" respondia Pix entrando/saindo nas duas
+  primeiras partes. Fluxo genérico do mês agora responde o mês
+  inteiro (entraram R$ 2.981,75, saíram R$ 2.346,15, sobraram
+  R$ 635,60, saldo R$ 1,23 em dezembro); Pix só quando a pessoa fala
+  Pix, com guarda também no segundo cérebro.
+- Segmentação multi-intenção pelo conteúdo, não pela vírgula
+  (correção do Fernando): frase sem vírgula pode ter várias
+  intenções ("quanto gastei esse mês qual minha maior categoria e
+  quanto sobrou", "adiciona 50 de mercado guarda 100 na caixinha
+  quanto ficou meu saldo") e frase com vírgula pode ter uma só
+  ("quanto gastei com mercado, padaria e farmácia esse mês?", "me
+  fala, por favor, quanto sobrou esse mês"). Início de intenção nova
+  é detectado por palavra de pergunta/verbo de comando; vírgula de
+  pausa, lista de coisas, decimal e aposto não cortam.
+- Correções de relatório externo conferido no código: valor com
+  milhar/decimal nunca quebra na segmentação ("Adiciona R$ 1.691,64
+  de mercado e guarda 100 na caixinha." extraía R$ 691,64; agora
+  R$ 1.691,64, com regressão em 1.691,64, 1691,64, 2.000,00, 2.000,
+  1.000, 10.000,50 e 1.234.567,89, com e sem R$, único e multi) e
+  falso positivo de cofrinho (Pix de terceiro com "reserva" no nome
+  ou na observação, ex. "Pix recebido de Reserva Restaurante", é
+  receita; cofrinho exige sinal forte do próprio banco, rendimento
+  do cofrinho continua fora das entradas e dezembro segue exato;
+  migração de reparo sobe para a versão 6 para desfazer marca
+  errada já gravada).
+- Testes: bateria nova `BiboRichTextTest` (28 verificações),
+  `MultiIntentTest` ampliada (52), `PluggyImportTest` com os cinco
+  casos do relatório (227), suítes existentes verdes e
+  ComparativeHarness 49/49. Dezembro intacto.
+
 ## 1.6.0 (versionCode 37) — 2026-12-31
 - Múltiplas intenções numa mensagem só, a pedido do Fernando:
   "quanto gastei esse mês e qual minha maior categoria?" agora é

@@ -39,6 +39,17 @@ public class MultiIntentTest {
         parts("gastei 50 no mercado também quanto sobrou", 2);
         parts("adiciona 50 de mercado depois guarda 100 na caixinha", 2);
 
+        // sem vírgula e multi: o conteúdo corta, não a pontuação
+        parts("quanto gastei esse mês qual minha maior categoria e quanto sobrou", 3);
+        parts("adiciona 50 de mercado guarda 100 na caixinha quanto ficou meu saldo", 3);
+        parts("quanto entrou quanto saiu quanto sobrou", 3);
+        parts("me fala meu saldo quanto falta pra meta", 2);
+        // com vírgula e única: pausa, lista e aposto não cortam
+        parts("quanto gastei com mercado, padaria e farmácia esse mês?", 1);
+        parts("me fala, por favor, quanto sobrou esse mês", 1);
+        parts("me fala quanto sobrou esse mês", 1);
+        parts("oi bibo, quanto gastei hoje?", 2);
+
         // intenção única não quebra nem vira lista falsa
         parts("quanto gastei com mercado e padaria esse mês?", 1);
         parts("qual minha maior categoria?", 1);
@@ -75,8 +86,10 @@ public class MultiIntentTest {
         answers.add("Você gastou R$ 2.346,15.");
         answers.add("Maior categoria: Outros.");
         String composed = MultiIntent.compose(answers, false);
-        check("compose numera tudo", composed.contains("1. Você gastou")
-                && composed.contains("2. Maior categoria"), composed);
+        check("compose conversa sem perder parte",
+                composed.contains("- Você gastou")
+                        && composed.contains("- Maior categoria")
+                        && !composed.contains("1. Você"), composed);
 
         // Cada parte dos exemplos classifica em algum cérebro com
         // confiança, que é o critério de validação no aparelho.
@@ -110,6 +123,48 @@ public class MultiIntentTest {
         }
         check("partes dos exemplos validadas", partOk == partTotal,
                 partOk + "/" + partTotal);
+
+        // Valor com milhar/decimal nunca quebra na segmentação
+        // (bug conferido: "Adiciona R$ 1.691,64 de mercado e guarda
+        // 100 na caixinha." extraía R$ 691,64).
+        String[][] moneyCases = {
+            {"1.691,64", "169164"}, {"1691,64", "169164"},
+            {"2.000,00", "200000"}, {"2.000", "200000"},
+            {"1.000", "100000"}, {"10.000,50", "1000050"},
+            {"1.234.567,89", "123456789"}
+        };
+        for (String[] mc : moneyCases) {
+            long expected = Long.parseLong(mc[1]);
+            String single = "Adiciona R$ " + mc[0] + " de mercado.";
+            MultiIntent.Segmentation segSingle = MultiIntent.segment(single);
+            AssistantBrain.Entities eSingle = brain.extract(
+                    segSingle.parts.get(0), new ArrayList<String>(),
+                    new ArrayList<String>(), new ArrayList<String>());
+            check("milhar unico R$ " + mc[0],
+                    segSingle.parts.size() == 1
+                            && eSingle.moneyCents == expected,
+                    segSingle.parts + " cents=" + eSingle.moneyCents);
+            String multi = "Adiciona R$ " + mc[0]
+                    + " de mercado e guarda 100 na caixinha.";
+            MultiIntent.Segmentation segMulti = MultiIntent.segment(multi);
+            AssistantBrain.Entities eMulti = brain.extract(
+                    segMulti.parts.get(0), new ArrayList<String>(),
+                    new ArrayList<String>(), new ArrayList<String>());
+            check("milhar multi R$ " + mc[0],
+                    segMulti.parts.size() == 2
+                            && eMulti.moneyCents == expected,
+                    segMulti.parts + " cents=" + eMulti.moneyCents);
+            String noSymbol = "adiciona " + mc[0]
+                    + " de mercado guarda 100 na caixinha";
+            MultiIntent.Segmentation segNo = MultiIntent.segment(noSymbol);
+            AssistantBrain.Entities eNo = brain.extract(
+                    segNo.parts.get(0), new ArrayList<String>(),
+                    new ArrayList<String>(), new ArrayList<String>());
+            check("milhar sem R$ " + mc[0],
+                    segNo.parts.size() == 2
+                            && eNo.moneyCents == expected,
+                    segNo.parts + " cents=" + eNo.moneyCents);
+        }
 
         // Validação amostrada sintética: combina intenções reais em
         // mensagens de 2 e 3 partes e mede a segmentação exata.

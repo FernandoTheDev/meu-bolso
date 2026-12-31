@@ -148,6 +148,65 @@ public class BiboPowers {
         }
         return sb.toString();
     }
+    /** Ranking em lista bonita: categoria em negrito, valor destacado. */
+    static String rankingList(Map<String, Long> m, int n, long total) {
+        StringBuilder sb = new StringBuilder();
+        List<Map.Entry<String, Long>> list = sortedDesc(m);
+        for (int i = 0; i < Math.min(n, list.size()); i++) {
+            sb.append("\n- **").append(list.get(i).getKey()).append("** — ")
+              .append(money(list.get(i).getValue()));
+            if (total > 0) sb.append(" (").append(pct(list.get(i).getValue(), total)).append(")");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Fluxo genérico do mês (1.7.0): "quanto entrou?" e "quanto saiu?"
+     * sem dizer Pix, categoria ou pessoa são o fluxo do mês inteiro,
+     * nunca o recorte do Pix. O print do Fernando mostrou o erro:
+     * "quanto entrou" virava Pix entrando e "quanto saiu" Pix saindo.
+     * Pix só quando a pessoa fala Pix. Devolve "in", "out", "left" ou
+     * null quando a pergunta tem recorte próprio (categoria, pessoa,
+     * período que não é o mês, orçamento, caixinha...).
+     */
+    public static String genericFlow(String question) {
+        String n = AssistantBrain.normalize(question);
+        if (n.isEmpty() || n.contains("pix")) return null;
+        // período que não é o mês tem caminho próprio no cérebro antigo
+        if (n.contains("hoje") || n.contains("ontem") || n.contains("semana")
+                || n.contains("mes passado") || n.contains("ano")
+                || n.contains("30 dias")) return null;
+        // recorte próprio: não é fluxo genérico
+        String[] cuts = {"orcamento", "caixinha", "meta", "categoria",
+                "cartao", "fatura", "conta", "saldo", "mercado", "freela",
+                "salario", "aluguel", "assinatura", "taxa", "divida"};
+        for (String c : cuts) if (n.contains(c)) return null;
+
+        // remove enchimento por palavra inteira ("ai" nao pode comer
+        // o meio de "saiu")
+        String core = " " + n + " ";
+        String[] fillers = {"me fala", "me diz", "me mostra", "bibo",
+                "por favor", "esse mes", "neste mes", "no mes", "do mes",
+                "no total", "total", "ai", "entao"};
+        for (String f : fillers) core = core.replace(" " + f + " ", " ");
+        core = core.replaceAll("\\s+", " ").trim();
+
+        // a normalizacao reduz radical: entrou->entr, gastei->gast,
+        // sobrou->sobr, recebi->receb, ganhei->ganh
+        if (core.equals("quanto entr") || core.equals("quanto receb")
+                || core.equals("quanto ganh") || core.equals("entr")
+                || core.equals("quanto foi de entr")
+                || core.equals("quanto de entr")
+                || core.equals("o que entr")) return "in";
+        if (core.equals("quanto saiu") || core.equals("quanto gast")
+                || core.equals("gast") || core.equals("quanto foi de saida")
+                || core.equals("quanto de saida")
+                || core.equals("o que saiu")) return "out";
+        if (core.equals("quanto sobr") || core.equals("quanto restou")
+                || core.equals("sobr") || core.equals("o que sobr")) return "left";
+        return null;
+    }
+
     static int dayOfMonth(long now) { return cal(now).get(Calendar.DAY_OF_MONTH); }
     static int daysInMonth(long now) { return cal(now).getActualMaximum(Calendar.DAY_OF_MONTH); }
     static String dateLabel(long ts) {
@@ -182,9 +241,24 @@ public class BiboPowers {
         int day = Math.max(1, dayOfMonth(ctx.now));
         int dim = daysInMonth(ctx.now);
 
+        if (key.equals("fluxo_entrada")) {
+            return "Neste mês entraram " + money(in) + ".";
+        }
+        if (key.equals("fluxo_saida")) {
+            return "Neste mês saíram " + money(out) + ".";
+        }
+        if (key.equals("fluxo_sobra")) {
+            long left = in - out;
+            String head = left >= 0
+                    ? "Sobraram " + money(left) + " neste mês"
+                    : "Neste mês faltaram " + money(-left);
+            return head + " — entraram " + money(in) + " e saíram "
+                    + money(out) + ". Teu saldo em contas está em "
+                    + money(ctx.accountsBalance) + ".";
+        }
         if (key.equals("media_diaria")) {
-            return "Eu calculei aqui: tua média é " + money(out / day)
-                    + " de gasto por dia neste mês, " + money(out) + " em "
+            return "Tua média está em " + money(out / day)
+                    + " de gasto por dia neste mês — " + money(out) + " em "
                     + day + (day == 1 ? " dia" : " dias") + ".";
         }
         if (key.equals("media_semanal")) {
@@ -263,11 +337,11 @@ public class BiboPowers {
             Map<String, Long> m = groupSum(list, 2);
             List<Map.Entry<String, Long>> sorted = sortedDesc(m);
             long total = sum(list);
-            return (key.equals("fonte_renda") ? "Tua principal fonte de entrada é "
-                    : "Para quem tu mais pagou foi ") + sorted.get(0).getKey()
-                    + ", " + money(sorted.get(0).getValue()) + " ("
-                    + pct(sorted.get(0).getValue(), total) + " do total). "
-                    + "Ranking: " + topList(m, 3, total) + ".";
+            return (key.equals("fonte_renda") ? "Tua principal fonte de entrada é **"
+                    : "Para quem tu mais pagou foi **") + sorted.get(0).getKey()
+                    + "**, com " + money(sorted.get(0).getValue()) + " ("
+                    + pct(sorted.get(0).getValue(), total) + " do total)."
+                    + rankingList(m, 3, total);
         }
         if (key.equals("dia_maior") || key.equals("dia_menor")) {
             if (outMonth.isEmpty()) return "Ainda não há gasto neste mês.";
@@ -311,12 +385,12 @@ public class BiboPowers {
                 int w = Math.min(4, (cal(e.ts).get(Calendar.DAY_OF_MONTH) - 1) / 7);
                 weeks[w] += e.cents;
             }
-            StringBuilder sb = new StringBuilder("Semana a semana neste mês: ");
+            StringBuilder sb = new StringBuilder("Semana a semana, teu gasto foi assim:");
             for (int i = 0; i < 5; i++) {
-                if (i > 0) sb.append(", ");
-                sb.append("semana ").append(i + 1).append(" ").append(money(weeks[i]));
+                sb.append("\n- **Semana ").append(i + 1).append("** — ")
+                  .append(money(weeks[i]));
             }
-            return sb.append(".").toString();
+            return sb.toString();
         }
         if (key.equals("tendencia") || key.equals("aceleracao")
                 || key.equals("comparar_semanas")) {
@@ -340,9 +414,9 @@ public class BiboPowers {
             Map<String, Long> m = groupSum(outMonth, 0);
             List<Map.Entry<String, Long>> sorted = sortedDesc(m);
             long top = sorted.get(0).getValue();
-            return sorted.get(0).getKey() + " concentra " + pct(top, out)
-                    + " dos teus gastos do mês (" + money(top) + " de "
-                    + money(out) + "). Ranking: " + topList(m, 3, out) + ".";
+            return "**" + sorted.get(0).getKey() + "** concentra " + pct(top, out)
+                    + " dos teus gastos do mês — " + money(top) + " de "
+                    + money(out) + "." + rankingList(m, 3, out);
         }
         if (key.equals("recorrentes") || key.equals("assinaturas")
                 || key.equals("assinaturas_total")) {
@@ -361,14 +435,12 @@ public class BiboPowers {
                 return "Não detectei gasto repetido com a mesma descrição ainda. "
                         + "Quando algo se repetir, eu te mostro aqui.";
             Collections.sort(names);
-            StringBuilder sb = new StringBuilder();
+            StringBuilder sb = new StringBuilder("Achei estes gastos se repetindo:");
             for (int i = 0; i < Math.min(6, names.size()); i++) {
-                if (i > 0) sb.append(", ");
-                sb.append(names.get(i));
+                sb.append("\n- ").append(names.get(i));
             }
-            return "Detectei estes gastos que se repetem: " + sb
-                    + ". Somados no histórico, " + money(total)
-                    + ". Assinatura de verdade eu confirmo contigo antes de chamar de assinatura.";
+            return sb + "\n\nSomados no histórico, são " + money(total)
+                    + ". *Assinatura de verdade eu confirmo contigo antes de chamar de assinatura.*";
         }
         if (key.equals("gasto_formiga")) {
             long total = 0; int n = 0;
@@ -459,11 +531,11 @@ public class BiboPowers {
             long projected = avgDay * dim;
             long left = in - projected;
             if (key.equals("projecao_detalhe"))
-                return "Projeção do mês no teu ritmo: gasto perto de "
-                        + money(projected) + " (" + money(avgDay) + "/dia), entradas de "
-                        + money(in) + " até aqui, fechando com "
-                        + (left >= 0 ? "sobra de " + money(left)
-                                     : "falta de " + money(-left)) + ".";
+                return "No teu ritmo de " + money(avgDay) + " por dia, o mês "
+                        + "fecha com gasto perto de " + money(projected) + ".\n\n"
+                        + "Com as entradas de " + money(in) + " até aqui, isso dá "
+                        + (left >= 0 ? "uma sobra de " + money(left)
+                                     : "uma falta de " + money(-left)) + ".";
             List<Integer> months = monthsPresent(ctx);
             long avgLeft = 0;
             if (!months.isEmpty()) {
@@ -495,7 +567,8 @@ public class BiboPowers {
             StringBuilder sb = new StringBuilder();
             for (Goal g : ctx.goals) {
                 long missing = Math.max(0, g.target - g.saved);
-                if (sb.length() > 0) sb.append(" ");
+                if (sb.length() > 0) sb.append("\n");
+                if (ctx.goals.size() > 1) sb.append("- ");
                 if (missing == 0) {
                     sb.append(g.name).append(" já bateu a meta de ").append(money(g.target)).append(".");
                 } else if (g.deadlineTs > ctx.now) {
@@ -524,8 +597,7 @@ public class BiboPowers {
             for (Map.Entry<String, Long> b : ctx.budgets.entrySet()) {
                 long s = spent.containsKey(b.getKey()) ? spent.get(b.getKey()) : 0;
                 long rest = b.getValue() - s;
-                if (sb.length() > 0) sb.append(", ");
-                sb.append(b.getKey()).append(" ")
+                sb.append("\n- **").append(b.getKey()).append("** — ")
                   .append(rest >= 0 ? "restam " + money(rest)
                                     : "estourou " + money(-rest));
                 if (key.equals("orcamento_ritmo") && s > 0) {
@@ -534,7 +606,7 @@ public class BiboPowers {
                             : " e no ritmo aguenta");
                 }
             }
-            return "Teus orçamentos neste mês: " + sb + ".";
+            return "Teus orçamentos neste mês estão assim:" + sb;
         }
         if (key.equals("fixos_pct") || key.equals("variaveis_pct")) {
             long fixedTotal = 0;
@@ -590,15 +662,14 @@ public class BiboPowers {
                 else if (key.equals("vence_semana")) show = !f.paid && f.day >= today && f.day <= today + 7;
                 else show = !f.paid;
                 if (show) {
-                    if (sb.length() > 0) sb.append(", ");
-                    sb.append(f.name).append(" ").append(money(f.cents))
-                      .append(" dia ").append(f.day);
+                    sb.append("\n- **").append(f.name).append("** — ")
+                      .append(money(f.cents)).append(", dia ").append(f.day);
                 }
             }
             if (sb.length() == 0)
                 return key.equals("vencidas") ? "Nada vencido por aqui. Tudo em dia."
                         : "Nada vencendo nesse recorte. Eu fico de olho.";
-            return "Eu achei aqui: " + sb + ".";
+            return "Olhei aqui e achei isto:" + sb;
         }
         if (key.equals("saldo_contas"))
             return "Somando tuas contas, o saldo está em "
@@ -762,9 +833,10 @@ public class BiboPowers {
             if (out > 0 && others * 2 > out) score -= 10;
             if (ctx.accountsBalance > out && out > 0) score += 10;
             score = Math.max(0, Math.min(100, score));
-            return "Saúde financeira do mês, do meu jeito de urso: nota " + score
-                    + " de 100. Entrou " + money(in) + ", saiu " + money(out)
-                    + ", sobrou " + money(left) + " e o saldo em contas está em "
+            return "Do meu jeito de urso, tua nota do mês é **" + score
+                    + " de 100**.\n\nEntrou " + money(in) + ", saiu "
+                    + money(out) + " e sobrou " + money(left)
+                    + ". O saldo em contas está em "
                     + money(ctx.accountsBalance) + ".";
         }
         if (key.equals("planos_resumo")) {

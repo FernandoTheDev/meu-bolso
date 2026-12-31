@@ -117,8 +117,12 @@ public class MultiIntent {
         String msg = message.trim();
         if (msg.isEmpty()) return out;
 
-        // protege decimal com vírgula: 1.691,64 não é separador
-        String work = msg.replaceAll("(\\d),(\\d)", "$1\u0001$2");
+        // protege valor com milhar e decimal: 1.691,64, 2.000,00 e
+        // 1.234.567,89 nunca quebram no ponto nem na vírgula (bug do
+        // print: "Adiciona R$ 1.691,64..." virava R$ 691,64 porque o
+        // ponto do milhar era lido como fim de frase).
+        String work = msg.replaceAll("(\\d)\\.(\\d)", "$1\u0002$2")
+                .replaceAll("(\\d),(\\d)", "$1\u0001$2");
 
         List<String> sentences = new ArrayList<String>();
         for (String s : work.split("[?!.\\n;]+")) {
@@ -136,7 +140,8 @@ public class MultiIntent {
         // "mercado, padaria e farmácia" não vira intenção separada)
         List<String> merged = new ArrayList<String>();
         for (String p : parts) {
-            String clean = p.replace('\u0001', ',').trim();
+            String clean = p.replace('\u0001', ',')
+                    .replace('\u0002', '.').trim();
             if (clean.isEmpty()) continue;
             if (!merged.isEmpty() && !looksIntentful(clean)
                     && !isContinuation(clean)) {
@@ -186,10 +191,16 @@ public class MultiIntent {
             }
             chunks = next;
         }
-        // vírgula e " e " só cortam se o que vem depois começa intenção
-        // ou continuação; senão é lista de coisas, não de intenções.
+        // Vírgula não é o sinal principal (correção do Fernando):
+        // frase sem vírgula pode ter várias intenções e frase com
+        // vírgula pode ter uma só. Vírgula e " e " só cortam se o que
+        // vem depois começa intenção e o que vem antes já é uma
+        // intenção completa (não só introdução/pausa); depois, o
+        // conteúdo corta mesmo sem vírgula nem conector.
         for (String chunk : chunks) {
-            splitCommaAndE(chunk, out);
+            List<String> commaParts = new ArrayList<String>();
+            splitCommaAndE(chunk, commaParts);
+            for (String part : commaParts) splitByContent(part, out);
         }
     }
 
@@ -208,6 +219,9 @@ public class MultiIntent {
                 String tail = rest.substring(after).trim();
                 String head = rest.substring(0, i).trim();
                 if (head.split("\\s+").length < 2) continue;
+                // "me fala, por favor, quanto sobrou": a vírgula é só
+                // pausa dentro da mesma intenção, não corta.
+                if (headIsIntroOnly(head)) continue;
                 if (looksIntentful(tail) || isContinuation(tail)) {
                     cut = i;
                     cutLen = comma ? 1 : 3;
@@ -224,16 +238,120 @@ public class MultiIntent {
         if (!rest.isEmpty()) out.add(rest);
     }
 
-    /** Resposta única organizada, parte por parte, sem perder nenhuma. */
+
+    /**
+     * A parte antes da vírgula é só introdução ou cortesia ("me fala",
+     * "me fala, por favor", "oi bibo")? Então a vírgula é pausa e a
+     * intenção de verdade é o que vem depois, numa parte só.
+     */
+    static boolean headIsIntroOnly(String head) {
+        String n = norm(head);
+        String[] intros = {
+            "me fala", "me diz", "me mostra", "me conta", "me ajuda",
+            "fala", "diz", "mostra",
+            "por favor", "me fala por favor", "me diz por favor",
+            "me mostra por favor", "entao",
+            "quero saber", "queria saber", "preciso saber"
+        };
+        for (String intro : intros) if (n.equals(intro)) return true;
+        return false;
+    }
+
+    // Começos fortes de intenção nova, detectáveis pelo conteúdo mesmo
+    // sem vírgula nem conector: palavra de pergunta ou verbo de comando.
+    static final String[] CONTENT_STARTERS = {
+        "me lembra", "me fala", "me diz", "me mostra", "me conta",
+        "por que", "o que", "que dia", "da pra", "vale a pena",
+        "quanto", "quantos", "quantas", "qual", "quais", "quem",
+        "quando", "onde", "como", "porque", "posso",
+        "adiciona", "adicionar", "guarda", "guardar", "lanca", "lancar",
+        "registra", "anota", "cria", "criar", "apaga", "lembra",
+        "esquece", "calcula", "calcular", "divide", "lista", "mostra",
+        "tira", "retirar", "paga"
+    };
+
+    /**
+     * Corta pelo conteúdo: "quanto gastei esse mês qual minha maior
+     * categoria" e "adiciona 50 de mercado guarda 100 na caixinha
+     * quanto ficou meu saldo" são multi-intenção sem vírgula nenhuma.
+     * Só corta quando o trecho anterior já é uma intenção completa
+     * (3+ palavras, intencional, não só introdução) e o seguinte
+     * começa com pergunta/comando forte. Lista de coisas, aposto e
+     * pergunta indireta ("me fala quanto sobrou") não cortam.
+     */
+    static void splitByContent(String chunk, List<String> out) {
+        String rest = chunk.trim();
+        while (true) {
+            int cut = -1;
+            // procura o primeiro início forte de intenção nova
+            for (int i = 1; i < rest.length(); i++) {
+                if (rest.charAt(i - 1) != ' ') continue;
+                String head = rest.substring(0, i).trim();
+                String tail = rest.substring(i).trim();
+                int headWords = head.split("\\s+").length;
+                // pergunta curta completa também é intenção inteira:
+                // "quanto entrou quanto saiu quanto sobrou"
+                boolean shortComplete = headWords == 2
+                        && norm(head).matches(
+                                "(quanto|qual|quais|quem|quando|onde|como) \\w+");
+                if (headWords < 3 && !shortComplete) continue;
+                if (tail.split("\\s+").length < 2) continue;
+                if (headIsIntroOnly(head) || !looksIntentful(head)) continue;
+                String headNorm = norm(head);
+                // trecho anterior pendurado em preposição/conector não
+                // é intenção completa: "quanto gastei com" + "mercado"
+                String lastWord = headNorm.substring(
+                        headNorm.lastIndexOf(' ') + 1);
+                if (lastWord.equals("de") || lastWord.equals("pra")
+                        || lastWord.equals("para") || lastWord.equals("com")
+                        || lastWord.equals("e") || lastWord.equals("que")
+                        || lastWord.equals("se") || lastWord.equals("a")
+                        || lastWord.equals("o")) continue;
+                if (startsWithAny(norm(tail), CONTENT_STARTERS)) {
+                    cut = i;
+                    break;
+                }
+            }
+            if (cut < 0) break;
+            String head = rest.substring(0, cut).trim();
+            if (!head.isEmpty()) out.add(head);
+            rest = rest.substring(cut).trim();
+        }
+        if (!rest.isEmpty()) out.add(rest);
+    }
+
+    /**
+     * Resposta única como conversa (1.7.0), sem cara de relatório:
+     * abertura humana curta, cada parte num item com respiro e um
+     * fechamento natural. Abertura e fechamento variam de forma
+     * determinística pelo conteúdo, para não repetir sempre o molde.
+     * Nenhuma parte se perde.
+     */
     public static String compose(List<String> answers, boolean truncated) {
+        String[] openings = {
+            "Pronto, olhei tudo pra ti:",
+            "Peguei, confere comigo:",
+            "Olhei aqui com calma, ó:",
+            "Fechei a conta pra ti:"
+        };
+        String[] closings = {
+            "Quer que eu detalhe alguma parte?",
+            "Se quiser, eu abro qualquer um desses números contigo.",
+            "Me fala se quer mergulhar em algum deles."
+        };
+        int seed = 0;
+        for (String a : answers) seed += a.hashCode();
         StringBuilder sb = new StringBuilder();
-        sb.append("Peguei tudo, vamos por partes:");
-        for (int i = 0; i < answers.size(); i++) {
-            sb.append("\n").append(i + 1).append(". ").append(answers.get(i));
+        sb.append(openings[Math.abs(seed % openings.length)]);
+        for (String answer : answers) {
+            sb.append("\n\n- ").append(answer.trim());
         }
         if (truncated) {
-            sb.append("\nJuntei o finalzinho numa parte só pra não virar bagunça; "
-                    + "se faltou alguma coisa, me manda o resto que eu respondo.");
+            sb.append("\n\n*Juntei o finalzinho numa parte só pra não virar "
+                    + "bagunça; se faltou alguma coisa, me manda o resto "
+                    + "que eu respondo.*");
+        } else if (answers.size() >= 3) {
+            sb.append("\n\n").append(closings[Math.abs(seed % closings.length)]);
         }
         return sb.toString();
     }
