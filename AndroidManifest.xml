@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="br.com.fernandothedev.exemplo"
-    android:versionCode="41"
-    android:versionName="1.8.2">
+    android:versionCode="42"
+    android:versionName="1.8.3">
 
     <!-- Só para os lembretes do assistente, pedidos com consentimento no app -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

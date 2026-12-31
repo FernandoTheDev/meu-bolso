@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.8.3 (versionCode 42) — 2026-12-31
+- Correções de regressões da 1.8.2 encontradas em bateria
+  independente. Associação temporal bidirecional: marcador depois
+  do valor/categoria fecha a cláusula anterior e antes do verbo
+  abre a seguinte, considerando tempo próprio de cada ação
+  ("recebi 500 ontem e paguei 200 hoje" e "recebi 1000 ontem
+  paguei 250 de aluguel hoje" respeitam as duas datas). Bateria
+  combinatória de 648 permutações de posição do marcador passa
+  inteira, validando o timestamp final da projeção.
+- Identidade semântica por rótulo textual: exclusividade,
+  negação e exceção resolvem pela identidade da ação ("padaria"),
+  não só pela categoria normalizada onde padaria e mercado caem
+  juntos. "Só registra a padaria" mantém só a padaria e "não
+  lança o mercado" suprime o mercado, preservando a padaria.
+- Performance: atribuição valor-categoria é programação dinâmica
+  O(n x m) em valores x categorias — não linear. Documentado no
+  código; distância de cada célula virou O(1) por índice de token
+  (antes substring+split por célula) e as matrizes de custo
+  viraram linhas rolantes O(m), restando O(n x m) bytes da tabela
+  de escolhas. Benchmark JVM: parse de lista de 50 gastos
+  ~7,8 ms/frase.
+- Reprodutibilidade: geradores e seeds das baterias de fuzz no
+  repositório (`tests/FuzzBatteries.java`, guia em
+  `tests/FUZZ.md`). Rodada ampliada executada: 300.648 casos
+  (648 temporais exaustivos + 100 mil informais + 100 mil de
+  identidade + 100 mil numéricos), 0 falhas.
+- Conciliação Meu Caixa x Open Finance (`Reconcile.java`): banco
+  é a fonte da movimentação efetiva, Caixa é a fonte comercial,
+  Bolso vincula sem duplicar. Vínculo automático só com soma
+  exata, conta mapeada, sinal de forma de pagamento e unicidade;
+  ambíguo pede confirmação no extrato e os dois lados continuam
+  contando. Linha conciliada da loja sai de fluxo e saldo, o
+  crédito do banco carrega categoria/tags da loja, metadados das
+  duas origens preservados, par rejeitado nunca é re-sugerido e
+  cartão concilia pela liquidação líquida de taxas. Nunca
+  deduplica só por valor e data.
+- Testes: 1.581 verificações, 0 falhas, mais a bateria de fuzz
+  acima. Dezembro intacto: recebido R$ 2.981,75, gasto
+  R$ 2.346,15, sobrou R$ 635,60, saldo R$ 1,23.
+
 ## 1.8.2 (versionCode 41) — 2026-12-31
 - Correção estrutural da linguagem financeira após bateria externa
   de testes de borda na 1.8.1. Associação temporal individual por
