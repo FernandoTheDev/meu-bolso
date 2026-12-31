@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.8.2 (versionCode 41) — 2026-12-31
+- Correção estrutural da linguagem financeira após bateria externa
+  de testes de borda na 1.8.1. Associação temporal individual por
+  posição semântica do marcador (antes do verbo abre a cláusula da
+  ação, com ou sem vírgula/conector; no fim fecha a anterior):
+  bateria combinatória de 162 combinações de verbos e períodos
+  passa inteira, incluindo "ontem recebi 500 hoje paguei 200".
+- Projeção centralizada em `FinanceProjection.java` (classe pura):
+  confirmados e pendentes somam pelo mesmo critério de período,
+  categoria, perfil, conta e natureza; saldo acumulado, resultado
+  do período e disponibilidade são respostas distintas. Receita de
+  dezembro não alimenta o resultado de janeiro.
+- Calendário estrito em `FinanceTime.java`: 29/02/2026 e 31/04 não
+  existem e pedem esclarecimento, sem deslocar o dia; últimos 30
+  dias são 30 dias de calendário com fim exclusivo; período passado
+  sem dia ("mês passado") pergunta o dia em vez de lançar hoje.
+  Relógio injetável para testes de virada de mês/ano.
+- Negação com alcance: "não registra nada" e "nenhum dos dois"
+  cancelam tudo, "só registra a farmácia" mantém só a farmácia,
+  "quer dizer 35" corrige o valor preservando a categoria.
+- Entidades numéricas antes da ação: quantidade ("2 cafés por 12"),
+  horário (14:30), percentual, prazo e identificador nunca viram
+  dinheiro; "3 parcelas de 50" pergunta total ou uma parcela e a
+  contagem nunca registra R$ 3.
+- Hipótese é simulação sem proposta ("se eu gastar 50 quanto
+  sobra?"); devolução/estorno/reembolso invertem a direção no
+  contexto ("recebi 500 mas devolvi 100" não são duas entradas).
+- Dezembro intacto: recebido R$ 2.981,75, gasto R$ 2.346,15,
+  sobrou R$ 635,60.
+- Auditoria profunda na mesma versão: valor por extenso completo
+  ("mil e meio", "vinte e cinco e cinquenta" = 25,50), decimal com
+  ponto ("1000.50"), preço unitário ("2 camisetas de 30 cada" = 60),
+  metade/percentual de valor citado, contexto de saldo sem duplicar,
+  cadeia de autocorreção, seleção posicional ("cancela só o
+  último", "tudo menos aluguel", "já lancei o primeiro"), letras
+  repetidas, semana/mês retrasado e últimos 7/15/60/90/365 dias,
+  mensagem gigante sem estourar pilha. BiboCalc com número
+  brasileiro de verdade e papel pelo contexto (desconto, parcela,
+  margem negativa, regra dos 72, taxa ao ano, overflow recusado).
+  Gate das 205 intenções recalibrado por cobertura/margem e
+  continuação acentuada do multi-intenção corrigida. Padrões de
+  categoria/verbo pré-compilados.
+- Motor financeiro auditado com dados sintéticos: leitura incompleta
+  por teto de páginas não avança o checkpoint (teto 20 -> 200),
+  lançamento sem id separa débito de crédito no hash, estorno
+  parcial abate o mês na categoria do gasto, categoria manual
+  remove a tag de estorno, moeda estrangeira não conta como real,
+  data inexistente da API não rola de mês, JSON profundo é
+  rejeitado sem derrubar a sincronização, tolerância do Caixa
+  volta a 1 real e resumo não apaga linha de outro fechamento.
+
 ## 1.8.1 (versionCode 40) — 2026-12-31
 - Refatoração de tipagem, a pedido do Fernando: tipo/kind/estado/
   categoria/direção/origem internos deixam de ser string comparada com
