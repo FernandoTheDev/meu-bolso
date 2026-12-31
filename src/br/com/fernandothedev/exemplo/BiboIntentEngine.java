@@ -24,7 +24,10 @@ public class BiboIntentEngine {
 
     public static class Intent {
         public String name;
-        public String handler;
+        public String handler; // bruto do asset (borda)
+        public HandlerKind handlerKind = HandlerKind.UNKNOWN;
+        public PowerKey powerKey = PowerKey.UNKNOWN;
+        public CalcKey calcKey = CalcKey.UNKNOWN;
         public String label;
         public String answer;
         public double score;
@@ -33,6 +36,9 @@ public class BiboIntentEngine {
 
     static class Def {
         String name, handler, label, answer;
+        HandlerKind handlerKind = HandlerKind.UNKNOWN;
+        PowerKey powerKey = PowerKey.UNKNOWN;
+        CalcKey calcKey = CalcKey.UNKNOWN;
         float scale;
         int[] featIds;
         byte[] weights;
@@ -77,6 +83,16 @@ public class BiboIntentEngine {
             Def d = new Def();
             d.name = readUtf(in);
             d.handler = readUtf(in);
+            // handler vira enum uma vez no carregamento, nunca por pergunta
+            if (d.handler.startsWith("power:")) {
+                d.handlerKind = HandlerKind.POWER;
+                d.powerKey = PowerKey.fromKey(d.handler.substring(6));
+            } else if (d.handler.startsWith("calc:")) {
+                d.handlerKind = HandlerKind.CALC;
+                d.calcKey = CalcKey.fromKey(d.handler.substring(5));
+            } else if (d.handler.startsWith("text")) {
+                d.handlerKind = HandlerKind.TEXT;
+            }
             d.label = readUtf(in);
             d.answer = readUtf(in);
             d.scale = in.readFloat();
@@ -164,6 +180,9 @@ public class BiboIntentEngine {
         Intent r = new Intent();
         r.name = best.name;
         r.handler = best.handler;
+        r.handlerKind = best.handlerKind;
+        r.powerKey = best.powerKey;
+        r.calcKey = best.calcKey;
         r.label = best.label;
         r.answer = best.answer;
         r.score = bestScore;

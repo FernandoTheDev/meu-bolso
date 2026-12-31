@@ -25,11 +25,11 @@ public final class CaixaImport {
 
     public static final String ACTION = "br.com.fernandothedev.meucaixa.ENVIAR_RESUMO";
     public static final String CAIXA_PACKAGE = "br.com.fernandothedev.meucaixa";
-    public static final String KIND = "meu_caixa";
+    public static final TxKind KIND = TxKind.CAIXA;
 
     private static final Locale PT = new Locale("pt", "BR");
     private static final long MAX_CENTS = 1000000000000L; // R$ 10 bilhões, teto de sanidade
-    private static final String[] PAYMENTS = {"dinheiro", "pix", "cartao", "fiado"};
+    private static final PaymentKind[] PAYMENTS = {PaymentKind.CASH, PaymentKind.PIX, PaymentKind.CARD, PaymentKind.FIADO};
 
     /** Fechamento validado, pronto para virar lançamento. */
     public static class Summary {
@@ -37,7 +37,7 @@ public final class CaixaImport {
         public String summaryId;
         public long storeId;
         public String storeName;
-        public String kind;        // venda | dia | mes
+        public CaixaSummaryKind kind = CaixaSummaryKind.UNKNOWN;
         public String periodLabel; // legível, para a tela de sucesso
         public long periodStart;
         public long periodEnd;
@@ -54,17 +54,19 @@ public final class CaixaImport {
         public long estimatedTaxCents;
         public long realizedNetCents;     // vendas - custo - despesas - taxas - imposto
         public long projectedNetCents;    // só informação, nunca vira lançamento
-        public Map<String, Long> breakdown = new LinkedHashMap<String, Long>();
+        public Map<PaymentKind, Long> breakdown = new LinkedHashMap<PaymentKind, Long>();
     }
 
     /** Um lançamento desejado no Bolso. */
     public static class Line {
-        public String key;       // pix, dinheiro, cartao, fiado, cogs, expenses, fees, tax, resultado
+        public CaixaLineKind key = CaixaLineKind.UNKNOWN;
         public String refId;     // summary_id + ":" + key
         public boolean income;
         public long cents;
         public String desc;
         public String cat;
+        public CategoryKind catKind = CategoryKind.CUSTOM;
+        public void setCat(String c) { cat = c; catKind = CategoryKind.fromKey(c); }
         public long ts;
         public String tags;
     }
@@ -72,16 +74,20 @@ public final class CaixaImport {
     /** Lançamento já existente no Bolso, na forma mínima para sincronizar. */
     public static class Existing {
         public long txId;
-        public String kind;
+        public TxKind kind = TxKind.NORMAL;
         public String refId;
         public boolean income;
         public long cents;
         public String desc;
         public String cat;
+        public CategoryKind catKind = CategoryKind.CUSTOM;
+        public void setCat(String c) { cat = c; catKind = CategoryKind.fromKey(c); }
         public long ts;
+        public String tags;
+        public int tagMask = 0;
+        public void setTags(String t) { tags = t; tagMask = TagKind.maskOf(t); }
         public String profileId;
         public String accountId;
-        public String tags;
     }
 
     /** Configuração da integração escolhida no Bolso. */
@@ -107,14 +113,13 @@ public final class CaixaImport {
             return !create.isEmpty() || !update.isEmpty() || !removeTxIds.isEmpty();
         }
 
-        /** criado | atualizado | ja_existia */
-        public String status() {
-            if (!changed()) return "ja_existia";
+        public SyncStatus status() {
+            if (!changed()) return SyncStatus.JA_EXISTIA;
             if (!create.isEmpty() && update.isEmpty() && removeTxIds.isEmpty()
                     && unchanged == 0) {
-                return "criado";
+                return SyncStatus.CRIADO;
             }
-            return "atualizado";
+            return SyncStatus.ATUALIZADO;
         }
     }
 
@@ -193,16 +198,16 @@ public final class CaixaImport {
         s.oneOffExpensesCents = optionalAmount(extras, "one_off_expenses_cents");
 
         // Quebra por pagamento: só chaves conhecidas, soma perto do líquido.
-        Map<String, Long> breakdown = parseBreakdown(str(extras, "payment_breakdown"));
+        Map<PaymentKind, Long> breakdown = parseBreakdown(str(extras, "payment_breakdown"));
         if (breakdown == null) return null;
         long sum = 0;
-        for (Map.Entry<String, Long> e : breakdown.entrySet()) {
+        for (Map.Entry<PaymentKind, Long> e : breakdown.entrySet()) {
             if (e.getValue() < 0 || e.getValue() > MAX_CENTS) return null;
             sum += e.getValue();
         }
         long tolerance = Math.max(100, s.netSalesCents / 100);
         if (Math.abs(sum - s.netSalesCents) > tolerance) return null;
-        for (String p : PAYMENTS) {
+        for (PaymentKind p : PAYMENTS) {
             Long v = breakdown.get(p);
             s.breakdown.put(p, v == null ? 0L : v);
         }
@@ -222,23 +227,24 @@ public final class CaixaImport {
         return s;
     }
 
-    private static String normalizeKind(String raw, Summary s) {
-        String k = raw == null ? "" : raw.trim().toLowerCase(PT);
-        if ("venda".equals(k) || "dia".equals(k) || "mes".equals(k)) return k;
+    private static CaixaSummaryKind normalizeKind(String raw, Summary s) {
+        CaixaSummaryKind k = CaixaSummaryKind.fromKey(
+                raw == null ? "" : raw.trim().toLowerCase(PT));
+        if (k != CaixaSummaryKind.UNKNOWN) return k;
         // Schema 1 não traz o tipo: infere pelo período.
-        if (s.periodStart == s.periodEnd) return "venda";
+        if (s.periodStart == s.periodEnd) return CaixaSummaryKind.SALE;
         Calendar c = Calendar.getInstance();
         c.setTimeInMillis(s.periodStart);
-        if (c.get(Calendar.DAY_OF_MONTH) == 1) return "mes";
-        return "dia";
+        if (c.get(Calendar.DAY_OF_MONTH) == 1) return CaixaSummaryKind.MONTH;
+        return CaixaSummaryKind.DAY;
     }
 
     private static String defaultPeriodLabel(Summary s) {
-        if ("venda".equals(s.kind)) {
+        if (s.kind == CaixaSummaryKind.SALE) {
             return "venda de " + new SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", PT)
                     .format(new Date(s.periodEnd));
         }
-        if ("mes".equals(s.kind)) {
+        if (s.kind == CaixaSummaryKind.MONTH) {
             return new SimpleDateFormat("MMMM 'de' yyyy", PT).format(new Date(s.periodStart));
         }
         return new SimpleDateFormat("dd/MM/yyyy", PT).format(new Date(s.periodStart));
@@ -265,66 +271,70 @@ public final class CaixaImport {
         if (!cfg.detailed) {
             if (s.realizedNetCents != 0) {
                 Line line = new Line();
-                line.key = "resultado";
+                line.key = CaixaLineKind.RESULTADO;
                 line.income = s.realizedNetCents > 0;
                 line.cents = Math.abs(s.realizedNetCents);
-                line.cat = parent + "/Resultado da loja";
+                line.setCat(parent + "/Resultado da loja");
                 line.desc = resultDesc(s);
                 out.add(line);
             }
         } else {
-            for (String payment : PAYMENTS) {
+            for (PaymentKind payment : PAYMENTS) {
                 long value = s.breakdown.get(payment);
                 if (value <= 0) continue;
                 Line line = new Line();
-                line.key = payment;
+                line.key = CaixaLineKind.fromKey(payment.key);
                 line.income = true;
                 line.cents = value;
-                line.cat = parent + "/" + paymentCategory(payment);
+                line.setCat(parent + "/" + paymentCategory(payment));
                 line.desc = salesDesc(s, payment);
                 out.add(line);
             }
-            addExpense(out, "cogs", s.cogsCents, parent + "/Custo da mercadoria",
+            addExpense(out, CaixaLineKind.COGS, s.cogsCents, parent + "/Custo da mercadoria",
                     "Custo da mercadoria · " + closingDesc(s));
-            addExpense(out, "expenses", s.expensesCents, parent + "/Despesas da loja",
+            addExpense(out, CaixaLineKind.EXPENSES, s.expensesCents, parent + "/Despesas da loja",
                     "Despesas da loja · " + closingDesc(s));
-            addExpense(out, "fees", s.paymentFeesCents, parent + "/Taxas de pagamento",
+            addExpense(out, CaixaLineKind.FEES, s.paymentFeesCents, parent + "/Taxas de pagamento",
                     "Taxas de pagamento · " + closingDesc(s));
-            addExpense(out, "tax", s.estimatedTaxCents, parent + "/Imposto estimado",
+            addExpense(out, CaixaLineKind.TAX, s.estimatedTaxCents, parent + "/Imposto estimado",
                     "Imposto estimado · " + closingDesc(s));
         }
         for (Line line : out) {
-            line.refId = s.summaryId + ":" + line.key;
+            line.refId = s.summaryId + ":" + line.key.key;
             line.ts = ts;
             line.tags = tags;
         }
         return out;
     }
 
-    private static void addExpense(List<Line> out, String key, long cents,
+    private static void addExpense(List<Line> out, CaixaLineKind key, long cents,
                                    String cat, String desc) {
         if (cents <= 0) return;
         Line line = new Line();
         line.key = key;
         line.income = false;
         line.cents = cents;
-        line.cat = cat;
+        line.setCat(cat);
         line.desc = desc;
         out.add(line);
     }
 
-    private static String paymentCategory(String payment) {
-        if ("pix".equals(payment)) return "Vendas no Pix";
-        if ("cartao".equals(payment)) return "Vendas no cartão";
-        if ("fiado".equals(payment)) return "Vendas no fiado";
-        return "Vendas em dinheiro";
+    private static String paymentCategory(PaymentKind payment) {
+        switch (payment) {
+            case PIX: return "Vendas no Pix";
+            case CARD: return "Vendas no cartão";
+            case FIADO: return "Vendas no fiado";
+            default: return "Vendas em dinheiro";
+        }
     }
 
-    private static String paymentLabel(String payment) {
-        if ("pix".equals(payment)) return "Pix";
-        if ("cartao".equals(payment)) return "cartão";
-        if ("fiado".equals(payment)) return "fiado";
-        return "dinheiro";
+    private static String paymentLabel(PaymentKind payment) {
+        switch (payment) {
+            case PIX: return "Pix";
+            case CARD: return "cartão";
+            case FIADO: return "fiado";
+            default: return "dinheiro";
+        }
     }
 
     private static String salesWord(Summary s) {
@@ -332,11 +342,11 @@ public final class CaixaImport {
     }
 
     private static String closingDesc(Summary s) {
-        if ("venda".equals(s.kind)) {
+        if (s.kind == CaixaSummaryKind.SALE) {
             return "venda das " + new SimpleDateFormat("HH:mm", PT)
                     .format(new Date(s.periodEnd));
         }
-        if ("mes".equals(s.kind)) {
+        if (s.kind == CaixaSummaryKind.MONTH) {
             return "fechamento de " + new SimpleDateFormat("MMMM 'de' yyyy", PT)
                     .format(new Date(s.periodStart));
         }
@@ -344,8 +354,8 @@ public final class CaixaImport {
                 .format(new Date(s.periodStart));
     }
 
-    private static String salesDesc(Summary s, String payment) {
-        if ("venda".equals(s.kind)) {
+    private static String salesDesc(Summary s, PaymentKind payment) {
+        if (s.kind == CaixaSummaryKind.SALE) {
             return "Venda das " + new SimpleDateFormat("HH:mm", PT)
                     .format(new Date(s.periodEnd)) + " · " + paymentLabel(payment);
         }
@@ -355,7 +365,7 @@ public final class CaixaImport {
     }
 
     private static String resultDesc(Summary s) {
-        if ("venda".equals(s.kind)) {
+        if (s.kind == CaixaSummaryKind.SALE) {
             return "Resultado da venda das " + new SimpleDateFormat("HH:mm", PT)
                     .format(new Date(s.periodEnd));
         }
@@ -389,7 +399,7 @@ public final class CaixaImport {
         String prefix = s.summaryId + ":";
         Map<String, Existing> byRef = new LinkedHashMap<String, Existing>();
         for (Existing e : existing) {
-            if (KIND.equals(e.kind) && e.refId != null && e.refId.startsWith(prefix)) {
+            if (e.kind == KIND && e.refId != null && e.refId.startsWith(prefix)) {
                 byRef.put(e.refId, e);
             }
         }
@@ -460,8 +470,8 @@ public final class CaixaImport {
     }
 
     /** JSON simples {"pix":123,...} da quebra; null se estiver quebrado. */
-    static Map<String, Long> parseBreakdown(String json) {
-        Map<String, Long> out = new LinkedHashMap<String, Long>();
+    static Map<PaymentKind, Long> parseBreakdown(String json) {
+        Map<PaymentKind, Long> out = new LinkedHashMap<PaymentKind, Long>();
         if (json == null || json.trim().isEmpty()) return out;
         String body = json.trim();
         if (!body.startsWith("{") || !body.endsWith("}")) return null;
@@ -471,11 +481,10 @@ public final class CaixaImport {
             String[] kv = part.split(":", 2);
             if (kv.length != 2) return null;
             String key = kv[0].trim().replace("\"", "");
-            boolean known = false;
-            for (String p : PAYMENTS) if (p.equals(key)) known = true;
-            if (!known) return null;
+            PaymentKind payment = PaymentKind.fromKey(key);
+            if (payment == PaymentKind.UNKNOWN) return null;
             try {
-                out.put(key, Long.parseLong(kv[1].trim()));
+                out.put(payment, Long.parseLong(kv[1].trim()));
             } catch (NumberFormatException e) {
                 return null;
             }

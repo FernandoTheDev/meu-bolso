@@ -27,17 +27,18 @@ public class BiboPowers {
         public long ts;
         public String desc = "";
         public String cat = "";
+        public CategoryKind catKind = CategoryKind.CUSTOM;
         public String person = "";
-        public String kind = "";
+        public TxKind kind = TxKind.NORMAL;
         public String account = "";
         public boolean countable = true;
         public Entry(boolean income, long cents, long ts, String desc,
-                     String cat, String person, String kind, boolean countable) {
+                     String cat, String person, TxKind kind, boolean countable) {
             this.income = income; this.cents = cents; this.ts = ts;
             this.desc = desc == null ? "" : desc;
-            this.cat = cat == null ? "" : cat;
+            this.cat = cat == null ? "" : cat; this.catKind = CategoryKind.fromKey(this.cat);
             this.person = person == null ? "" : person;
-            this.kind = kind == null ? "" : kind;
+            this.kind = kind == null ? TxKind.NORMAL : kind;
             this.countable = countable;
         }
     }
@@ -169,7 +170,7 @@ public class BiboPowers {
      * null quando a pergunta tem recorte próprio (categoria, pessoa,
      * período que não é o mês, orçamento, caixinha...).
      */
-    public static String genericFlow(String question) {
+    public static PowerKey genericFlow(String question) {
         String n = AssistantBrain.normalize(question);
         if (n.isEmpty() || n.contains("pix")) return null;
         // período que não é o mês tem caminho próprio no cérebro antigo
@@ -197,13 +198,13 @@ public class BiboPowers {
                 || core.equals("quanto ganh") || core.equals("entr")
                 || core.equals("quanto foi de entr")
                 || core.equals("quanto de entr")
-                || core.equals("o que entr")) return "in";
+                || core.equals("o que entr")) return PowerKey.FLUXO_ENTRADA;
         if (core.equals("quanto saiu") || core.equals("quanto gast")
                 || core.equals("gast") || core.equals("quanto foi de saida")
                 || core.equals("quanto de saida")
-                || core.equals("o que saiu")) return "out";
+                || core.equals("o que saiu")) return PowerKey.FLUXO_SAIDA;
         if (core.equals("quanto sobr") || core.equals("quanto restou")
-                || core.equals("sobr") || core.equals("o que sobr")) return "left";
+                || core.equals("sobr") || core.equals("o que sobr")) return PowerKey.FLUXO_SOBRA;
         return null;
     }
 
@@ -233,7 +234,7 @@ public class BiboPowers {
     }
 
     /** Responde uma intenção power:*; null se a chave não é daqui. */
-    public static String answer(String key, Context ctx, String question) {
+    public static String answer(PowerKey key, Context ctx, String question) {
         if (key == null || ctx == null) return null;
         List<Entry> outMonth = flow(ctx, false, true);
         List<Entry> inMonth = flow(ctx, true, true);
@@ -241,13 +242,13 @@ public class BiboPowers {
         int day = Math.max(1, dayOfMonth(ctx.now));
         int dim = daysInMonth(ctx.now);
 
-        if (key.equals("fluxo_entrada")) {
+        if (key == PowerKey.FLUXO_ENTRADA) {
             return "Neste mês entraram " + money(in) + ".";
         }
-        if (key.equals("fluxo_saida")) {
+        if (key == PowerKey.FLUXO_SAIDA) {
             return "Neste mês saíram " + money(out) + ".";
         }
-        if (key.equals("fluxo_sobra")) {
+        if (key == PowerKey.FLUXO_SOBRA) {
             long left = in - out;
             String head = left >= 0
                     ? "Sobraram " + money(left) + " neste mês"
@@ -256,41 +257,41 @@ public class BiboPowers {
                     + money(out) + ". Teu saldo em contas está em "
                     + money(ctx.accountsBalance) + ".";
         }
-        if (key.equals("media_diaria")) {
+        if (key == PowerKey.MEDIA_DIARIA) {
             return "Tua média está em " + money(out / day)
                     + " de gasto por dia neste mês — " + money(out) + " em "
                     + day + (day == 1 ? " dia" : " dias") + ".";
         }
-        if (key.equals("media_semanal")) {
+        if (key == PowerKey.MEDIA_SEMANAL) {
             long weeks = Math.max(1, Math.round(day / 7.0));
             return "Tua média semanal de gasto neste mês está em "
                     + money(out / weeks) + " por semana, de um total de "
                     + money(out) + " até aqui.";
         }
-        if (key.equals("media_mensal") || key.equals("renda_media")
-                || key.equals("sobra_media")) {
+        if (key == PowerKey.MEDIA_MENSAL || key == PowerKey.RENDA_MEDIA
+                || key == PowerKey.SOBRA_MEDIA) {
             List<Integer> months = monthsPresent(ctx);
             if (months.isEmpty()) return "Ainda não tenho meses com lançamento para tirar média.";
             long total = 0;
             for (int mi : months) {
                 long o = monthTotal(ctx, mi, false);
                 long i = monthTotal(ctx, mi, true);
-                total += key.equals("media_mensal") ? o
-                        : key.equals("renda_media") ? i : (i - o);
+                total += key == PowerKey.MEDIA_MENSAL ? o
+                        : key == PowerKey.RENDA_MEDIA ? i : (i - o);
             }
-            String what = key.equals("media_mensal") ? "de gasto"
-                    : key.equals("renda_media") ? "de entrada" : "de sobra";
+            String what = key == PowerKey.MEDIA_MENSAL ? "de gasto"
+                    : key == PowerKey.RENDA_MEDIA ? "de entrada" : "de sobra";
             return "Nos " + months.size() + " meses que eu tenho aqui, tua média "
                     + what + " é " + money(total / months.size()) + " por mês.";
         }
-        if (key.equals("mediana") || key.equals("ticket_medio")) {
+        if (key == PowerKey.MEDIANA || key == PowerKey.TICKET_MEDIO) {
             if (outMonth.isEmpty()) return "Ainda não há gasto neste mês para eu medir.";
             List<Long> vals = new ArrayList<Long>();
             for (Entry e : outMonth) vals.add(e.cents);
             Collections.sort(vals);
             long median = vals.size() % 2 == 1 ? vals.get(vals.size() / 2)
                     : (vals.get(vals.size() / 2 - 1) + vals.get(vals.size() / 2)) / 2;
-            if (key.equals("mediana"))
+            if (key == PowerKey.MEDIANA)
                 return "A mediana dos teus gastos do mês é " + money(median)
                         + ": metade das compras fica abaixo disso e metade acima. "
                         + "A média é " + money(out / Math.max(1, outMonth.size())) + ".";
@@ -298,52 +299,52 @@ public class BiboPowers {
                     + money(out / Math.max(1, outMonth.size())) + " por gasto, em "
                     + outMonth.size() + " lançamentos que somam " + money(out) + ".";
         }
-        if (key.equals("qtd_lancamentos") || key.equals("qtd_gastos")
-                || key.equals("qtd_entradas")) {
-            int n = key.equals("qtd_lancamentos") ? outMonth.size() + inMonth.size()
-                    : key.equals("qtd_gastos") ? outMonth.size() : inMonth.size();
-            String what = key.equals("qtd_lancamentos") ? "lançamentos no fluxo"
-                    : key.equals("qtd_gastos") ? "gastos" : "entradas";
+        if (key == PowerKey.QTD_LANCAMENTOS || key == PowerKey.QTD_GASTOS
+                || key == PowerKey.QTD_ENTRADAS) {
+            int n = key == PowerKey.QTD_LANCAMENTOS ? outMonth.size() + inMonth.size()
+                    : key == PowerKey.QTD_GASTOS ? outMonth.size() : inMonth.size();
+            String what = key == PowerKey.QTD_LANCAMENTOS ? "lançamentos no fluxo"
+                    : key == PowerKey.QTD_GASTOS ? "gastos" : "entradas";
             return "Contei aqui: " + n + " " + what + " neste mês.";
         }
-        if (key.equals("maior_entrada") || key.equals("menor_gasto")
-                || key.equals("menor_entrada")) {
-            List<Entry> list = key.equals("menor_gasto") ? outMonth : inMonth;
+        if (key == PowerKey.MAIOR_ENTRADA || key == PowerKey.MENOR_GASTO
+                || key == PowerKey.MENOR_ENTRADA) {
+            List<Entry> list = key == PowerKey.MENOR_GASTO ? outMonth : inMonth;
             if (list.isEmpty()) return "Ainda não há lançamento desse tipo neste mês.";
             Entry best = list.get(0);
             for (Entry e : list) {
-                if (key.equals("maior_entrada") ? e.cents > best.cents
+                if (key == PowerKey.MAIOR_ENTRADA ? e.cents > best.cents
                         : e.cents < best.cents) best = e;
             }
-            String what = key.equals("maior_entrada") ? "Tua maior entrada"
-                    : key.equals("menor_gasto") ? "Teu menor gasto" : "Tua menor entrada";
+            String what = key == PowerKey.MAIOR_ENTRADA ? "Tua maior entrada"
+                    : key == PowerKey.MENOR_GASTO ? "Teu menor gasto" : "Tua menor entrada";
             return what + " do mês foi " + best.desc + ", " + money(best.cents)
                     + ", em " + dateLabel(best.ts) + ".";
         }
-        if (key.equals("desc_frequente") || key.equals("cat_frequente")) {
+        if (key == PowerKey.DESC_FREQUENTE || key == PowerKey.CAT_FREQUENTE) {
             if (outMonth.isEmpty()) return "Ainda não há gasto neste mês.";
-            Map<String, Integer> counts = groupCount(outMonth, key.equals("cat_frequente") ? 0 : 2);
+            Map<String, Integer> counts = groupCount(outMonth, key == PowerKey.CAT_FREQUENTE ? 0 : 2);
             String best = null; int bestN = -1;
             for (Map.Entry<String, Integer> e : counts.entrySet()) {
                 if (e.getValue() > bestN) { bestN = e.getValue(); best = e.getKey(); }
             }
-            return (key.equals("cat_frequente") ? "A categoria que tu mais usa é "
+            return (key == PowerKey.CAT_FREQUENTE ? "A categoria que tu mais usa é "
                     : "Onde tu mais compra é ") + best + ", " + bestN
                     + (bestN == 1 ? " vez" : " vezes") + " neste mês.";
         }
-        if (key.equals("desc_maior_total") || key.equals("fonte_renda")) {
-            List<Entry> list = key.equals("fonte_renda") ? inMonth : outMonth;
+        if (key == PowerKey.DESC_MAIOR_TOTAL || key == PowerKey.FONTE_RENDA) {
+            List<Entry> list = key == PowerKey.FONTE_RENDA ? inMonth : outMonth;
             if (list.isEmpty()) return "Ainda não há lançamento desse tipo neste mês.";
             Map<String, Long> m = groupSum(list, 2);
             List<Map.Entry<String, Long>> sorted = sortedDesc(m);
             long total = sum(list);
-            return (key.equals("fonte_renda") ? "Tua principal fonte de entrada é **"
+            return (key == PowerKey.FONTE_RENDA ? "Tua principal fonte de entrada é **"
                     : "Para quem tu mais pagou foi **") + sorted.get(0).getKey()
                     + "**, com " + money(sorted.get(0).getValue()) + " ("
                     + pct(sorted.get(0).getValue(), total) + " do total)."
                     + rankingList(m, 3, total);
         }
-        if (key.equals("dia_maior") || key.equals("dia_menor")) {
+        if (key == PowerKey.DIA_MAIOR || key == PowerKey.DIA_MENOR) {
             if (outMonth.isEmpty()) return "Ainda não há gasto neste mês.";
             Map<Integer, Long> byDay = new HashMap<Integer, Long>();
             for (Entry e : outMonth) {
@@ -351,35 +352,35 @@ public class BiboPowers {
                 Long v = byDay.get(d);
                 byDay.put(d, (v == null ? 0 : v) + e.cents);
             }
-            int bestDay = -1; long bestVal = key.equals("dia_maior") ? -1 : Long.MAX_VALUE;
+            int bestDay = -1; long bestVal = key == PowerKey.DIA_MAIOR ? -1 : Long.MAX_VALUE;
             for (Map.Entry<Integer, Long> e : byDay.entrySet()) {
-                if (key.equals("dia_maior") ? e.getValue() > bestVal
+                if (key == PowerKey.DIA_MAIOR ? e.getValue() > bestVal
                         : e.getValue() < bestVal) {
                     bestVal = e.getValue(); bestDay = e.getKey();
                 }
             }
-            return (key.equals("dia_maior") ? "Teu dia mais caro do mês foi dia "
+            return (key == PowerKey.DIA_MAIOR ? "Teu dia mais caro do mês foi dia "
                     : "Teu dia mais barato com gasto foi dia ") + bestDay
                     + ", com " + money(bestVal) + ".";
         }
-        if (key.equals("fim_semana") || key.equals("dia_util")) {
+        if (key == PowerKey.FIM_SEMANA || key == PowerKey.DIA_UTIL) {
             long total = 0; int days = 0;
             boolean[] seen = new boolean[32];
             for (Entry e : outMonth) {
                 int dow = cal(e.ts).get(Calendar.DAY_OF_WEEK);
                 boolean weekend = dow == Calendar.SATURDAY || dow == Calendar.SUNDAY;
-                if (weekend == key.equals("fim_semana")) {
+                if (weekend == (key == PowerKey.FIM_SEMANA)) {
                     total += e.cents;
                     int d = cal(e.ts).get(Calendar.DAY_OF_MONTH);
                     if (!seen[d]) { seen[d] = true; days++; }
                 }
             }
-            String what = key.equals("fim_semana") ? "fim de semana" : "dia útil";
+            String what = key == PowerKey.FIM_SEMANA ? "fim de semana" : "dia útil";
             if (days == 0) return "Ainda não tenho gasto de " + what + " neste mês.";
             return "Em " + what + " tu gastou " + money(total) + " neste mês, média de "
                     + money(total / days) + " por dia com gasto.";
         }
-        if (key.equals("semanas_mes")) {
+        if (key == PowerKey.SEMANAS_MES) {
             long[] weeks = new long[5];
             for (Entry e : outMonth) {
                 int w = Math.min(4, (cal(e.ts).get(Calendar.DAY_OF_MONTH) - 1) / 7);
@@ -392,8 +393,8 @@ public class BiboPowers {
             }
             return sb.toString();
         }
-        if (key.equals("tendencia") || key.equals("aceleracao")
-                || key.equals("comparar_semanas")) {
+        if (key == PowerKey.TENDENCIA || key == PowerKey.ACELERACAO
+                || key == PowerKey.COMPARAR_SEMANAS) {
             long thisWeek = 0, lastWeek = 0;
             long weekMs = 7L * 24 * 3600 * 1000;
             for (Entry e : flow(ctx, false, false)) {
@@ -409,7 +410,7 @@ public class BiboPowers {
                     + " nos últimos 7 dias contra " + money(lastWeek)
                     + " nos 7 anteriores, diferença de " + money(Math.abs(diff)) + ".";
         }
-        if (key.equals("concentracao")) {
+        if (key == PowerKey.CONCENTRACAO) {
             if (out == 0) return "Ainda não há gasto neste mês.";
             Map<String, Long> m = groupSum(outMonth, 0);
             List<Map.Entry<String, Long>> sorted = sortedDesc(m);
@@ -418,8 +419,8 @@ public class BiboPowers {
                     + " dos teus gastos do mês — " + money(top) + " de "
                     + money(out) + "." + rankingList(m, 3, out);
         }
-        if (key.equals("recorrentes") || key.equals("assinaturas")
-                || key.equals("assinaturas_total")) {
+        if (key == PowerKey.RECORRENTES || key == PowerKey.ASSINATURAS
+                || key == PowerKey.ASSINATURAS_TOTAL) {
             Map<String, Integer> counts = groupCount(flow(ctx, false, false), 2);
             Map<String, Long> totals = groupSum(flow(ctx, false, false), 2);
             List<String> names = new ArrayList<String>();
@@ -442,14 +443,14 @@ public class BiboPowers {
             return sb + "\n\nSomados no histórico, são " + money(total)
                     + ". *Assinatura de verdade eu confirmo contigo antes de chamar de assinatura.*";
         }
-        if (key.equals("gasto_formiga")) {
+        if (key == PowerKey.GASTO_FORMIGA) {
             long total = 0; int n = 0;
             for (Entry e : outMonth) if (e.cents <= 2000) { total += e.cents; n++; }
             return "Teus gastos formiga, até R$ 20,00, foram " + n
                     + " neste mês e somaram " + money(total) + " ("
                     + pct(total, out) + " dos gastos).";
         }
-        if (key.equals("anomalia") || key.equals("alerta_alto")) {
+        if (key == PowerKey.ANOMALIA || key == PowerKey.ALERTA_ALTO) {
             if (outMonth.size() < 4)
                 return "Ainda tenho poucos gastos no mês para dizer o que foge do padrão.";
             List<Long> vals = new ArrayList<Long>();
@@ -473,7 +474,7 @@ public class BiboPowers {
             return "Fora do teu padrão neste mês eu achei: " + sb
                     + ". Tua mediana de gasto é " + money(median) + ".";
         }
-        if (key.equals("cat_subiu") || key.equals("cat_caiu")) {
+        if (key == PowerKey.CAT_SUBIU || key == PowerKey.CAT_CAIU) {
             int cur = monthIndex(ctx.now);
             Map<String, Long> curMap = groupSum(outMonth, 0);
             Map<String, Long> prevMap = new HashMap<String, Long>();
@@ -485,39 +486,39 @@ public class BiboPowers {
             }
             if (prevMap.isEmpty())
                 return "Ainda não tenho o mês passado para comparar categoria.";
-            String best = null; long bestDiff = key.equals("cat_subiu") ? Long.MIN_VALUE : Long.MAX_VALUE;
+            String best = null; long bestDiff = key == PowerKey.CAT_SUBIU ? Long.MIN_VALUE : Long.MAX_VALUE;
             List<String> cats = new ArrayList<String>(curMap.keySet());
             for (String c : prevMap.keySet()) if (!cats.contains(c)) cats.add(c);
             for (String c : cats) {
                 long diff = (curMap.containsKey(c) ? curMap.get(c) : 0)
                         - (prevMap.containsKey(c) ? prevMap.get(c) : 0);
-                if (key.equals("cat_subiu") ? diff > bestDiff : diff < bestDiff) {
+                if (key == PowerKey.CAT_SUBIU ? diff > bestDiff : diff < bestDiff) {
                     bestDiff = diff; best = c;
                 }
             }
-            return (key.equals("cat_subiu") ? "A categoria que mais subiu foi "
+            return (key == PowerKey.CAT_SUBIU ? "A categoria que mais subiu foi "
                     : "A categoria que mais caiu foi ") + best + ", "
                     + (bestDiff >= 0 ? "+" : "-") + money(Math.abs(bestDiff))
                     + " contra o mês passado.";
         }
-        if (key.equals("taxa_poupanca")) {
+        if (key == PowerKey.TAXA_POUPANCA) {
             if (in == 0) return "Sem entrada neste mês eu não calculo taxa de poupança.";
             long left = in - out;
             return "Neste mês sobrou " + money(left) + " de " + money(in)
                     + " que entrou: tua taxa de poupança está em "
                     + pct(Math.max(0, left), in) + ".";
         }
-        if (key.equals("meses_reserva") || key.equals("dias_saldo")
-                || key.equals("queima")) {
+        if (key == PowerKey.MESES_RESERVA || key == PowerKey.DIAS_SALDO
+                || key == PowerKey.QUEIMA) {
             long avgDay = out / day;
             if (avgDay == 0) return "Sem gasto neste mês eu não estimo duração de saldo.";
             long balance = Math.max(0, ctx.accountsBalance);
-            if (key.equals("queima"))
+            if (key == PowerKey.QUEIMA)
                 return "Tua queima média é " + money(avgDay)
                         + " por dia neste mês. No ritmo, o mês fecha perto de "
                         + money(avgDay * dim) + " de gasto.";
             long days = balance / avgDay;
-            if (key.equals("dias_saldo"))
+            if (key == PowerKey.DIAS_SALDO)
                 return "Com saldo de " + money(balance) + " e gasto médio de "
                         + money(avgDay) + " por dia, teu dinheiro dura cerca de "
                         + days + " dias sem entrada nova.";
@@ -525,12 +526,12 @@ public class BiboPowers {
                     + money(avgDay * dim) + ", tua reserva cobre cerca de "
                     + (days / 30) + " meses e " + (days % 30) + " dias.";
         }
-        if (key.equals("projecao_detalhe") || key.equals("projecao_3m")
-                || key.equals("projecao_ano")) {
+        if (key == PowerKey.PROJECAO_DETALHE || key == PowerKey.PROJECAO_3M
+                || key == PowerKey.PROJECAO_ANO) {
             long avgDay = out / day;
             long projected = avgDay * dim;
             long left = in - projected;
-            if (key.equals("projecao_detalhe"))
+            if (key == PowerKey.PROJECAO_DETALHE)
                 return "No teu ritmo de " + money(avgDay) + " por dia, o mês "
                         + "fecha com gasto perto de " + money(projected) + ".\n\n"
                         + "Com as entradas de " + money(in) + " até aqui, isso dá "
@@ -543,16 +544,16 @@ public class BiboPowers {
                 for (int mi : months) total += monthTotal(ctx, mi, true) - monthTotal(ctx, mi, false);
                 avgLeft = total / months.size();
             }
-            int horizon = key.equals("projecao_3m") ? 3 : 12;
+            int horizon = key == PowerKey.PROJECAO_3M ? 3 : 12;
             return "Pela tua sobra média de " + money(avgLeft) + " por mês, em "
                     + horizon + " meses tu acumularia cerca de "
                     + money(avgLeft * horizon) + ", se o ritmo se mantiver.";
         }
-        if (key.equals("cenario_corte") || key.equals("cenario_renda")) {
+        if (key == PowerKey.CENARIO_CORTE || key == PowerKey.CENARIO_RENDA) {
             long value = BiboCalc.firstMoneyCents(question);
             if (value <= 0)
                 return "Me passa o valor do cenário, tipo: se eu cortar R$ 200 por mês, quanto economizo?";
-            if (key.equals("cenario_corte"))
+            if (key == PowerKey.CENARIO_CORTE)
                 return "Cortando " + money(value) + " por mês, tu economiza "
                         + money(value * 6) + " em 6 meses e " + money(value * 12)
                         + " em um ano, sem contar rendimento.";
@@ -561,7 +562,7 @@ public class BiboPowers {
                     + money(in - out) + " para " + money(in - out + value)
                     + " no ritmo deste mês.";
         }
-        if (key.equals("meta_ritmo") || key.equals("meta_tempo")) {
+        if (key == PowerKey.META_RITMO || key == PowerKey.META_TEMPO) {
             if (ctx.goals.isEmpty())
                 return "Tu ainda não tem caixinha com meta. Cria uma que eu calculo o ritmo contigo.";
             StringBuilder sb = new StringBuilder();
@@ -588,8 +589,8 @@ public class BiboPowers {
             }
             return sb.toString();
         }
-        if (key.equals("orcamento_restante") || key.equals("orcamento_estourado")
-                || key.equals("orcamento_ritmo")) {
+        if (key == PowerKey.ORCAMENTO_RESTANTE || key == PowerKey.ORCAMENTO_ESTOURADO
+                || key == PowerKey.ORCAMENTO_RITMO) {
             if (ctx.budgets.isEmpty())
                 return "Tu ainda não definiu orçamento por categoria. Em Perfil, Orçamentos, a gente cria o primeiro.";
             Map<String, Long> spent = groupSum(outMonth, 0);
@@ -600,7 +601,7 @@ public class BiboPowers {
                 sb.append("\n- **").append(b.getKey()).append("** — ")
                   .append(rest >= 0 ? "restam " + money(rest)
                                     : "estourou " + money(-rest));
-                if (key.equals("orcamento_ritmo") && s > 0) {
+                if (key == PowerKey.ORCAMENTO_RITMO && s > 0) {
                     long projected = s / day * dim;
                     sb.append(projected > b.getValue() ? " e no ritmo estoura"
                             : " e no ritmo aguenta");
@@ -608,10 +609,10 @@ public class BiboPowers {
             }
             return "Teus orçamentos neste mês estão assim:" + sb;
         }
-        if (key.equals("fixos_pct") || key.equals("variaveis_pct")) {
+        if (key == PowerKey.FIXOS_PCT || key == PowerKey.VARIAVEIS_PCT) {
             long fixedTotal = 0;
             for (Fixed f : ctx.fixed) fixedTotal += f.cents;
-            if (key.equals("fixos_pct")) {
+            if (key == PowerKey.FIXOS_PCT) {
                 if (in == 0) return "Teus fixos somam " + money(fixedTotal)
                         + " por mês. Sem entrada neste mês eu não tiro o percentual.";
                 return "Teus custos fixos somam " + money(fixedTotal)
@@ -619,13 +620,13 @@ public class BiboPowers {
                         + " do que entrou neste mês.";
             }
             long fixedPaid = 0;
-            for (Entry e : outMonth) if ("fixed".equals(e.kind)) fixedPaid += e.cents;
+            for (Entry e : outMonth) if (e.kind == TxKind.FIXED) fixedPaid += e.cents;
             long variable = Math.max(0, out - fixedPaid);
             return "Do gasto do mês, " + money(variable) + " é variável ("
                     + pct(variable, out) + ") e " + money(fixedPaid)
                     + " é custo fixo pago.";
         }
-        if (key.equals("divida_total")) {
+        if (key == PowerKey.DIVIDA_TOTAL) {
             long debt = 0;
             for (Entry e : outMonth) {
                 String c = AssistantBrain.normalize(e.cat + " " + e.desc);
@@ -636,30 +637,30 @@ public class BiboPowers {
                     + " neste mês. Parcelas futuras cadastradas somam "
                     + money(ctx.futureInstallments) + ".";
         }
-        if (key.equals("faturas_total"))
+        if (key == PowerKey.FATURAS_TOTAL)
             return "Somando os cartões, tua fatura atual está em "
                     + money(ctx.invoicesTotal) + ".";
-        if (key.equals("limite_total"))
+        if (key == PowerKey.LIMITE_TOTAL)
             return "Teu limite disponível somado é " + money(ctx.limitAvailable)
                     + " de " + money(ctx.limitTotal) + " no total.";
-        if (key.equals("limite_uso")) {
+        if (key == PowerKey.LIMITE_USO) {
             if (ctx.limitTotal <= 0) return "Tu ainda não cadastrou cartão com limite.";
             long used = ctx.limitTotal - ctx.limitAvailable;
             return "Tu está usando " + money(used) + " de " + money(ctx.limitTotal)
                     + " de limite, " + pct(used, ctx.limitTotal) + ".";
         }
-        if (key.equals("parcelas_futuras"))
+        if (key == PowerKey.PARCELAS_FUTURAS)
             return "Tuas parcelas futuras cadastradas somam "
                     + money(ctx.futureInstallments) + ".";
-        if (key.equals("vencimentos") || key.equals("vencidas")
-                || key.equals("vence_hoje") || key.equals("vence_semana")) {
+        if (key == PowerKey.VENCIMENTOS || key == PowerKey.VENCIDAS
+                || key == PowerKey.VENCE_HOJE || key == PowerKey.VENCE_SEMANA) {
             int today = dayOfMonth(ctx.now);
             StringBuilder sb = new StringBuilder();
             for (Fixed f : ctx.fixed) {
                 boolean show;
-                if (key.equals("vencidas")) show = !f.paid && f.day < today;
-                else if (key.equals("vence_hoje")) show = !f.paid && f.day == today;
-                else if (key.equals("vence_semana")) show = !f.paid && f.day >= today && f.day <= today + 7;
+                if (key == PowerKey.VENCIDAS) show = !f.paid && f.day < today;
+                else if (key == PowerKey.VENCE_HOJE) show = !f.paid && f.day == today;
+                else if (key == PowerKey.VENCE_SEMANA) show = !f.paid && f.day >= today && f.day <= today + 7;
                 else show = !f.paid;
                 if (show) {
                     sb.append("\n- **").append(f.name).append("** — ")
@@ -667,41 +668,41 @@ public class BiboPowers {
                 }
             }
             if (sb.length() == 0)
-                return key.equals("vencidas") ? "Nada vencido por aqui. Tudo em dia."
+                return key == PowerKey.VENCIDAS ? "Nada vencido por aqui. Tudo em dia."
                         : "Nada vencendo nesse recorte. Eu fico de olho.";
             return "Olhei aqui e achei isto:" + sb;
         }
-        if (key.equals("saldo_contas"))
+        if (key == PowerKey.SALDO_CONTAS)
             return "Somando tuas contas, o saldo está em "
                     + money(ctx.accountsBalance) + ".";
-        if (key.equals("transferencias") || key.equals("saques")
-                || key.equals("pix_saida") || key.equals("pix_entrada")
-                || key.equals("taxas") || key.equals("rendimentos")
-                || key.equals("estornos")) {
+        if (key == PowerKey.TRANSFERENCIAS || key == PowerKey.SAQUES
+                || key == PowerKey.PIX_SAIDA || key == PowerKey.PIX_ENTRADA
+                || key == PowerKey.TAXAS || key == PowerKey.RENDIMENTOS
+                || key == PowerKey.ESTORNOS) {
             long total = 0; int n = 0;
             for (Entry e : ctx.entries) {
                 if (!sameMonth(e, ctx.now)) continue;
-                String s = AssistantBrain.normalize(e.desc + " " + e.cat + " " + e.kind);
+                String s = AssistantBrain.normalize(e.desc + " " + e.cat + " " + e.kind.key);
                 boolean hit = false;
-                if (key.equals("transferencias")) hit = "transfer".equals(e.kind) || s.contains("transferencia");
-                else if (key.equals("saques")) hit = s.contains("saque");
-                else if (key.equals("pix_saida")) hit = !e.income && s.contains("pix");
-                else if (key.equals("pix_entrada")) hit = e.income && s.contains("pix");
-                else if (key.equals("taxas")) hit = !e.income && (s.contains("taxa") || s.contains("tarifa"));
-                else if (key.equals("rendimentos")) hit = e.income && (s.contains("rendimento") || s.contains("juros"));
-                else if (key.equals("estornos")) hit = s.contains("estorno") || s.contains("devoluc") || s.contains("reembolso");
+                if (key == PowerKey.TRANSFERENCIAS) hit = e.kind == TxKind.TRANSFER || s.contains("transferencia");
+                else if (key == PowerKey.SAQUES) hit = s.contains("saque");
+                else if (key == PowerKey.PIX_SAIDA) hit = !e.income && s.contains("pix");
+                else if (key == PowerKey.PIX_ENTRADA) hit = e.income && s.contains("pix");
+                else if (key == PowerKey.TAXAS) hit = !e.income && (s.contains("taxa") || s.contains("tarifa"));
+                else if (key == PowerKey.RENDIMENTOS) hit = e.income && (s.contains("rendimento") || s.contains("juros"));
+                else if (key == PowerKey.ESTORNOS) hit = s.contains("estorno") || s.contains("devoluc") || s.contains("reembolso");
                 if (hit) { total += e.cents; n++; }
             }
-            String what = key.equals("transferencias") ? "em transferências"
-                    : key.equals("saques") ? "em saques"
-                    : key.equals("pix_saida") ? "saindo no Pix"
-                    : key.equals("pix_entrada") ? "entrando no Pix"
-                    : key.equals("taxas") ? "em taxas"
-                    : key.equals("rendimentos") ? "de rendimentos" : "em estornos";
+            String what = key == PowerKey.TRANSFERENCIAS ? "em transferências"
+                    : key == PowerKey.SAQUES ? "em saques"
+                    : key == PowerKey.PIX_SAIDA ? "saindo no Pix"
+                    : key == PowerKey.PIX_ENTRADA ? "entrando no Pix"
+                    : key == PowerKey.TAXAS ? "em taxas"
+                    : key == PowerKey.RENDIMENTOS ? "de rendimentos" : "em estornos";
             return "Neste mês foram " + money(total) + " " + what
                     + ", em " + n + (n == 1 ? " lançamento" : " lançamentos") + ".";
         }
-        if (key.equals("cat_sem_gasto")) {
+        if (key == PowerKey.CAT_SEM_GASTO) {
             Map<String, Long> spent = groupSum(outMonth, 0);
             String[] known = {"Mercado","Transporte","Moradia","Contas","Lazer",
                     "Saúde","Educação","Beleza","Compras online","Streaming"};
@@ -718,18 +719,18 @@ public class BiboPowers {
             return sb.length() == 0 ? "Tu gastou em todas as categorias principais neste mês."
                     : "Sem gasto neste mês: " + sb + ".";
         }
-        if (key.equals("outros_pct") || key.equals("melhorar_cat")) {
+        if (key == PowerKey.OUTROS_PCT || key == PowerKey.MELHORAR_CAT) {
             long others = 0;
             for (Entry e : outMonth)
                 if (AssistantBrain.normalize(e.cat).startsWith("outr")) others += e.cents;
             String base = "Em Outros estão " + money(others) + ", "
                     + pct(others, out) + " dos gastos do mês.";
-            if (key.equals("outros_pct")) return base;
+            if (key == PowerKey.OUTROS_PCT) return base;
             return base + " Para melhorar, toca nos maiores lançamentos de Outros "
                     + "e recategoriza ensinando o destinatário: eu aprendo e aplico "
                     + "nos próximos sem tu repetir o trabalho.";
         }
-        if (key.equals("duplicados")) {
+        if (key == PowerKey.DUPLICADOS) {
             Map<String, Integer> seen = new HashMap<String, Integer>();
             StringBuilder sb = new StringBuilder();
             for (Entry e : outMonth) {
@@ -745,8 +746,8 @@ public class BiboPowers {
                     ? "Não achei lançamento duplicado suspeito neste mês."
                     : "Suspeitos de duplicidade para tu conferir: " + sb + ".";
         }
-        if (key.equals("pessoa_pct") || key.equals("entrada_pessoa")
-                || key.equals("saldo_pessoa")) {
+        if (key == PowerKey.PESSOA_PCT || key == PowerKey.ENTRADA_PESSOA
+                || key == PowerKey.SALDO_PESSOA) {
             Map<String, Long> outBy = groupSum(outMonth, 1);
             Map<String, Long> inBy = groupSum(inMonth, 1);
             StringBuilder sb = new StringBuilder();
@@ -756,9 +757,9 @@ public class BiboPowers {
                 long o = outBy.containsKey(p) ? outBy.get(p) : 0;
                 long i = inBy.containsKey(p) ? inBy.get(p) : 0;
                 if (sb.length() > 0) sb.append(", ");
-                if (key.equals("pessoa_pct"))
+                if (key == PowerKey.PESSOA_PCT)
                     sb.append(p).append(" ").append(money(o)).append(" (").append(pct(o, out)).append(")");
-                else if (key.equals("entrada_pessoa"))
+                else if (key == PowerKey.ENTRADA_PESSOA)
                     sb.append(p).append(" trouxe ").append(money(i));
                 else
                     sb.append(p).append(" sobrou ").append(money(i - o));
@@ -766,11 +767,11 @@ public class BiboPowers {
             return sb.length() == 0 ? "Ainda não tenho lançamento por pessoa neste mês."
                     : "Por pessoa neste mês: " + sb + ".";
         }
-        if (key.equals("comparar_anos") || key.equals("melhor_mes")
-                || key.equals("pior_mes")) {
+        if (key == PowerKey.COMPARAR_ANOS || key == PowerKey.MELHOR_MES
+                || key == PowerKey.PIOR_MES) {
             List<Integer> months = monthsPresent(ctx);
             if (months.isEmpty()) return "Ainda não tenho histórico para comparar.";
-            if (key.equals("comparar_anos")) {
+            if (key == PowerKey.COMPARAR_ANOS) {
                 int curYear = cal(ctx.now).get(Calendar.YEAR);
                 long curOut = 0, prevOut = 0, curIn = 0, prevIn = 0;
                 for (Entry e : flow(ctx, null, false)) {
@@ -789,13 +790,13 @@ public class BiboPowers {
                 if (left > bestLeft) { bestLeft = left; bestMonth = mi; }
                 if (left < worstLeft) { worstLeft = left; worstMonth = mi; }
             }
-            int chosen = key.equals("melhor_mes") ? bestMonth : worstMonth;
-            long left = key.equals("melhor_mes") ? bestLeft : worstLeft;
-            return (key.equals("melhor_mes") ? "Teu melhor mês foi " : "Teu pior mês foi ")
+            int chosen = key == PowerKey.MELHOR_MES ? bestMonth : worstMonth;
+            long left = key == PowerKey.MELHOR_MES ? bestLeft : worstLeft;
+            return (key == PowerKey.MELHOR_MES ? "Teu melhor mês foi " : "Teu pior mês foi ")
                     + MONTHS[chosen % 12] + " de " + (chosen / 12)
                     + ", com sobra de " + money(left) + ".";
         }
-        if (key.equals("sequencia")) {
+        if (key == PowerKey.SEQUENCIA) {
             boolean[] spentDay = new boolean[32];
             for (Entry e : outMonth) spentDay[cal(e.ts).get(Calendar.DAY_OF_MONTH)] = true;
             int best = 0, run = 0;
@@ -806,7 +807,7 @@ public class BiboPowers {
             return "Tua maior sequência sem gastar neste mês foi de " + best
                     + (best == 1 ? " dia" : " dias") + ".";
         }
-        if (key.equals("media_categoria") || key.equals("freq_categoria")) {
+        if (key == PowerKey.MEDIA_CATEGORIA || key == PowerKey.FREQ_CATEGORIA) {
             if (outMonth.isEmpty()) return "Ainda não há gasto neste mês.";
             Map<String, Long> totals = groupSum(outMonth, 0);
             Map<String, Integer> counts = groupCount(outMonth, 0);
@@ -815,15 +816,15 @@ public class BiboPowers {
                 if (sb.length() > 0) sb.append(", ");
                 int n = counts.get(e.getKey());
                 sb.append(e.getKey()).append(" ");
-                if (key.equals("media_categoria"))
+                if (key == PowerKey.MEDIA_CATEGORIA)
                     sb.append(money(e.getValue() / Math.max(1, n))).append(" por gasto");
                 else sb.append(n).append(n == 1 ? " vez" : " vezes");
                 if (sb.length() > 260) break;
             }
-            return (key.equals("media_categoria") ? "Média por categoria: "
+            return (key == PowerKey.MEDIA_CATEGORIA ? "Média por categoria: "
                     : "Frequência por categoria: ") + sb + ".";
         }
-        if (key.equals("saude_resumo") || key.equals("nota")) {
+        if (key == PowerKey.SAUDE_RESUMO || key == PowerKey.NOTA) {
             long left = in - out;
             int score = 50;
             if (in > 0) score += (int) Math.max(-30, Math.min(30, left * 60 / in));
@@ -839,7 +840,7 @@ public class BiboPowers {
                     + ". O saldo em contas está em "
                     + money(ctx.accountsBalance) + ".";
         }
-        if (key.equals("planos_resumo")) {
+        if (key == PowerKey.PLANOS_RESUMO) {
             if (ctx.plans.isEmpty()) return "Tu ainda não me contou nenhum plano. Me fala um objetivo que eu guardo e acompanho contigo.";
             StringBuilder sb = new StringBuilder("Teus planos comigo: ");
             for (int i = 0; i < ctx.plans.size(); i++) {
@@ -848,26 +849,26 @@ public class BiboPowers {
             }
             return sb.append(".").toString();
         }
-        if (key.equals("plano_perto") || key.equals("plano_atrasado")) {
+        if (key == PowerKey.PLANO_PERTO || key == PowerKey.PLANO_ATRASADO) {
             if (ctx.goals.isEmpty())
                 return "Sem caixinha com meta eu não sei qual plano está mais perto. Cria uma que eu acompanho.";
-            Goal best = null; long bestPct = key.equals("plano_perto") ? -1 : Long.MAX_VALUE;
+            Goal best = null; long bestPct = key == PowerKey.PLANO_PERTO ? -1 : Long.MAX_VALUE;
             for (Goal g : ctx.goals) {
                 long p = g.target > 0 ? g.saved * 100 / g.target : 0;
-                if (key.equals("plano_perto") ? p > bestPct : p < bestPct) {
+                if (key == PowerKey.PLANO_PERTO ? p > bestPct : p < bestPct) {
                     bestPct = p; best = g;
                 }
             }
-            return (key.equals("plano_perto") ? "O plano mais perto é "
+            return (key == PowerKey.PLANO_PERTO ? "O plano mais perto é "
                     : "O plano mais longe é ") + best.name + ", com "
                     + money(best.saved) + " de " + money(best.target)
                     + " (" + bestPct + "%).";
         }
-        if (key.equals("memoria_qtd"))
+        if (key == PowerKey.MEMORIA_QTD)
             return "Eu guardo " + ctx.memories
                     + (ctx.memories == 1 ? " memória tua" : " memórias tuas")
                     + " aqui no aparelho. Tu vê e apaga quando quiser em Perfil, Memória do assistente.";
-        if (key.equals("lembrete_proximo")) {
+        if (key == PowerKey.LEMBRETE_PROXIMO) {
             int today = dayOfMonth(ctx.now);
             Fixed next = null;
             for (Fixed f : ctx.fixed) {

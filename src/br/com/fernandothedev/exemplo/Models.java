@@ -18,18 +18,26 @@ class Tx {
     long cents;
     String desc;
     String cat;
+    CategoryKind catKind = CategoryKind.CUSTOM;
+    void setCat(String c) { cat = c; catKind = CategoryKind.fromKey(c); }
     long ts;
     String profileId = "p1";   // quem lançou
     String profileName = "Fernando";
-    String kind = "";          // "" normal, "fixed" custo fixo, "box" caixinha, "transfer", "fatura"
+    TxKind kind = TxKind.NORMAL; // enum com código estável; string só no JSON
+    String kindRaw = "";       // chave original se kind == UNKNOWN
     String refId = "";         // id da caixinha ou chave do custo fixo pago
     String accountId = "principal"; // v14: conta/carteira do lançamento
-    String tags = "";          // v14: tags separadas por vírgula
+    String tags = "";          // v14: tags separadas por vírgula (borda)
+    int tagMask = 0;           // TagKind bits, calculado uma vez em setTags
+    void setTags(String t) { tags = t == null ? "" : t; tagMask = TagKind.maskOf(tags); }
     // Categorização adaptativa: origem da categoria, chave do
     // destinatário e sugestão aguardando confirmação.
-    String catSource = "";     // manual|aprendida|automatica|sugerida
+    CatSource catSource = CatSource.NONE;
+    String catSourceRaw = "";  // chave original se UNKNOWN
     String catKey = "";
     String suggestedCat = "";
+    CategoryKind suggestedCatKind = CategoryKind.CUSTOM;
+    void setSuggestedCat(String c) { suggestedCat = c == null ? "" : c; suggestedCatKind = CategoryKind.fromKey(suggestedCat); }
     boolean suggestionDismissed = false;
 }
 
@@ -45,26 +53,31 @@ class FixedCost {
     String name;
     long cents;
     String cat;
+    CategoryKind catKind = CategoryKind.CUSTOM;
+    void setCat(String c) { cat = c; catKind = CategoryKind.fromKey(c); }
     int day;
     String profileId; // "casa" = compartilhado
-    Map<String, Long> paidTxByMonth = new HashMap<String, Long>(); // "2026-12" -> txId
+    Map<Integer, Long> paidTxByMonth = new HashMap<Integer, Long>(); // MonthKeys: ano*12+mes-1 -> txId; "2026-12" só no JSON
+    Map<String, Long> paidUnknownByMonth = new HashMap<String, Long>(); // chave antiga malformada, preservada sem perda
 }
 
 /** Memória de longo prazo do assistente: plano, fato ou compromisso. */
 class MemoryItem {
     String id;
-    String type;       // viagem|compra|evento|sonho|fato|compromisso
+    MemoryType type = MemoryType.FACT;
+    String typeRaw = "";
     String title;
     String detail = "";   // destino/objeto
     long dateTs = 0;      // 0 = sem data
     long budgetCents = 0; // 0 = sem orçamento
-    String state = "planejando"; // planejando|guardando|concluido|arquivado
+    MemoryState state = MemoryState.PLANNING;
+    String stateRaw = "";
     String profileId = "p1";
     String profileName = "Fernando";
     long createdTs;
     long lastTs;
     String boxId = "";
-    String lastCheckinDay = "";
+    int lastCheckinDay = 0; // DayKeys AAAAMMDD; string só no JSON
 }
 
 class Box {
@@ -72,6 +85,7 @@ class Box {
     String name;
     long target;
     int colorIdx;
-    String icon;      // chave do ícone vetorial
+    BoxIcon icon = BoxIcon.TARGET;
+    String iconRaw = ""; // chave original se UNKNOWN
     long deadlineTs;  // 0 = sem prazo
 }

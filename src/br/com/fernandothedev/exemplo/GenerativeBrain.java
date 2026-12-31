@@ -102,14 +102,15 @@ public class GenerativeBrain {
      * opcionalmente semeada com palavras iniciais. Retorna null se o modelo
      * não carregou ou a geração não passou nos filtros de segurança.
      */
-    public String generate(String topic, String[] seedWords, long rngSeed) {
+    public String generate(GenerativeTopic topic, String[] seedWords, long rngSeed) {
         return generate(topic, seedWords, rngSeed, 0.75, 10);
     }
 
-    public String generate(String topic, String[] seedWords, long rngSeed,
+    public String generate(GenerativeTopic topic, String[] seedWords, long rngSeed,
                            double temperature, int topK) {
         if (!loaded) return null;
-        Integer topicId = tokenId.get("<topico_" + topic + ">");
+        Integer topicId = topic == null ? null
+                : tokenId.get("<topico_" + topic.key + ">");
         if (topicId == null) topicId = tokenId.get("<topico_geral>");
         if (topicId == null) return null;
         List<Integer> prompt = new ArrayList<Integer>();

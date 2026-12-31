@@ -506,7 +506,7 @@ public class OpenFinance {
                             "Desconectar", true, new Runnable() {
                                 public void run() {
                                     disconnect(profile.id);
-                                    a.dirty.add("profile");
+                                    a.dirty.add(TabKind.PROFILE);
                                     fillPanel();
                                     a.snack("Open Finance de " + profile.name
                                             + " desconectado");
@@ -543,7 +543,7 @@ public class OpenFinance {
             month.add(t);
             if (a.countable(t)) {
                 if (t.income) flowIn += t.cents; else flowOut += t.cents;
-                if ("Outros".equals(t.cat)) outros.add(t);
+                if (t.catKind == CategoryKind.OUTROS) outros.add(t);
             } else {
                 if (t.income) excludedIn += t.cents;
                 else excludedOut += t.cents;
@@ -1090,8 +1090,10 @@ public class OpenFinance {
                 f.accounts.add(local);
             }
             local.name = PluggyImport.cleanAccountName(remote.displayName);
-            local.type = remote.isCredit() ? "cartao"
-                    : ("SAVINGS".equalsIgnoreCase(remote.subtype) ? "poupanca" : "conta");
+            local.type = remote.isCredit() ? AccountType.CARD
+                    : ("SAVINGS".equalsIgnoreCase(remote.subtype)
+                    ? AccountType.SAVINGS : AccountType.BANK);
+            local.typeRaw = "";
         }
 
         Set<String> existingRefs = new HashSet<String>();
@@ -1099,7 +1101,7 @@ public class OpenFinance {
         Set<Long> usedIds = new HashSet<Long>();
         for (Tx t : a.txs) {
             usedIds.add(t.id);
-            if ("openfinance".equals(t.kind) && t.refId != null && !t.refId.isEmpty()) {
+            if (t.kind == TxKind.OPENFINANCE && t.refId != null && !t.refId.isEmpty()) {
                 existingRefs.add(t.refId);
                 byRef.put(t.refId, t);
             }
@@ -1162,10 +1164,10 @@ public class OpenFinance {
         for (PluggyImport.Tx incoming : data.txs) {
             if (!counted.add(incoming.externalId)) continue;
             if (!incoming.countsFlow
-                    && "Movimentação interna".equals(incoming.cat)) {
+                    && incoming.catKind == CategoryKind.MOVIMENTACAO_INTERNA) {
                 internalCount++;
                 internalCents += incoming.cents;
-            } else if (incoming.countsFlow && "Outros".equals(incoming.cat)) {
+            } else if (incoming.countsFlow && incoming.catKind == CategoryKind.OUTROS) {
                 outrosCount++;
             }
         }
@@ -1183,18 +1185,18 @@ public class OpenFinance {
         Set<String> incomingRefs = new HashSet<String>();
         for (PluggyImport.Tx incoming : data.txs) incomingRefs.add(incoming.externalId);
         for (Tx local : a.txs) {
-            if (!"openfinance".equals(local.kind)) continue;
+            if (local.kind != TxKind.OPENFINANCE) continue;
             if (!profile.id.equals(local.profileId)) continue;
             if (local.refId == null || incomingRefs.contains(local.refId)) continue;
-            if (local.tags != null && local.tags.contains("duplicado-pendente")) continue;
+            if (TagKind.has(local.tagMask, TagKind.DUPLICADO_PENDENTE)) continue;
             for (PluggyImport.Tx incoming : data.txs) {
-                if (!"POSTED".equals(incoming.status)) continue;
+                if (incoming.status != PluggyStatus.POSTED) continue;
                 if (PluggyImport.sameMovement(local.accountId, local.income,
                         local.cents, local.desc, local.ts,
                         incoming.accountExternalId, incoming.income,
                         incoming.cents, incoming.desc, incoming.ts)) {
-                    local.tags = (local.tags == null ? "open-finance" : local.tags)
-                            + ",duplicado-pendente";
+                    local.setTags((local.tags == null ? "open-finance" : local.tags)
+                            + ",duplicado-pendente");
                     break;
                 }
             }
@@ -1217,15 +1219,15 @@ public class OpenFinance {
         t.ts = incoming.ts;
         t.profileId = profile.id;
         t.profileName = profile.name;
-        t.kind = "openfinance";
+        t.kind = TxKind.OPENFINANCE; t.kindRaw = "";
         t.refId = incoming.externalId;
         t.accountId = incoming.accountExternalId;
         t.catKey = incoming.catKey;
-        t.cat = merged.cat;
+        t.setCat(merged.cat);
         t.catSource = merged.source;
-        t.suggestedCat = merged.suggestedCat;
+        t.setSuggestedCat(merged.suggestedCat);
         t.suggestionDismissed = merged.suggestionDismissed;
-        t.tags = merged.tags;
+        t.setTags(merged.tags);
     }
 
     void ensureCategory(String cat) {
@@ -1267,13 +1269,13 @@ public class OpenFinance {
         adjustment.desc = remote.isCredit()
                 ? "Fatura atual conferida no banco (Open Finance)"
                 : "Saldo conferido no banco (Open Finance)";
-        adjustment.cat = "Ajuste";
+        adjustment.setCat("Ajuste");
         adjustment.ts = System.currentTimeMillis();
         adjustment.profileId = profile.id;
         adjustment.profileName = profile.name;
-        adjustment.kind = "openfinance";
+        adjustment.kind = TxKind.OPENFINANCE; adjustment.kindRaw = "";
         adjustment.refId = refId;
         adjustment.accountId = accountExternalId;
-        adjustment.tags = "open-finance,ajuste-saldo";
+        adjustment.setTags("open-finance,ajuste-saldo");
     }
 }

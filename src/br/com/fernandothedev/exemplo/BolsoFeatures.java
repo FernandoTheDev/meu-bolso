@@ -79,7 +79,8 @@ public class BolsoFeatures {
     public static class Account {
         public String id;
         public String name;
-        public String type; // dinheiro | conta | poupanca
+        public AccountType type = AccountType.CASH; // enum; string só no JSON
+        public String typeRaw = ""; // chave original se UNKNOWN
         public long initialCents;
     }
 
@@ -96,6 +97,8 @@ public class BolsoFeatures {
         public String cardId;
         public String desc;
         public String cat;
+        public CategoryKind catKind = CategoryKind.CUSTOM;
+        public void setCat(String c) { cat = c; catKind = CategoryKind.fromKey(c); }
         public long cents;
         public long dueTs;     // vencimento desta parcela
         public boolean paid;
@@ -161,7 +164,11 @@ public class BolsoFeatures {
                 Account ac = new Account();
                 ac.id = o.optString("id", "");
                 ac.name = PluggyImport.cleanAccountName(o.optString("name", "Conta"));
-                ac.type = o.optString("type", "dinheiro");
+                {
+                    String rawType = o.optString("type", "dinheiro");
+                    ac.type = AccountType.fromKey(rawType);
+                    ac.typeRaw = ac.type == AccountType.UNKNOWN ? rawType : "";
+                }
                 ac.initialCents = o.optLong("initial", 0);
                 if (!ac.id.isEmpty()) accounts.add(ac);
             }
@@ -174,7 +181,7 @@ public class BolsoFeatures {
             Account principal = new Account();
             principal.id = PRINCIPAL_ID;
             principal.name = "Principal";
-            principal.type = "dinheiro";
+            principal.type = AccountType.CASH;
             principal.initialCents = 0;
             accounts.add(0, principal);
             createdPrincipal = true;
@@ -207,7 +214,7 @@ public class BolsoFeatures {
                 in.id = o.optString("id", "");
                 in.cardId = o.optString("card", "");
                 in.desc = o.optString("desc", "");
-                in.cat = o.optString("cat", "Outros");
+                in.setCat(o.optString("cat", "Outros"));
                 in.cents = o.optLong("cents", 0);
                 in.dueTs = o.optLong("due", 0);
                 in.paid = o.optBoolean("paid", false);
@@ -263,7 +270,7 @@ public class BolsoFeatures {
                 JSONObject o = new JSONObject();
                 o.put("id", ac.id);
                 o.put("name", ac.name);
-                o.put("type", ac.type);
+                o.put("type", ac.type == AccountType.UNKNOWN ? ac.typeRaw : ac.type.key);
                 o.put("initial", ac.initialCents);
                 accArr.put(o);
             }
@@ -330,7 +337,7 @@ public class BolsoFeatures {
         Account principal = new Account();
         principal.id = PRINCIPAL_ID;
         principal.name = "Principal";
-        principal.type = "dinheiro";
+        principal.type = AccountType.CASH;
         principal.initialCents = 0;
         accounts.add(principal);
         activeAccountId = PRINCIPAL_ID;
@@ -394,18 +401,22 @@ public class BolsoFeatures {
         return s;
     }
 
-    static String accountTypeLabel(String type) {
-        if ("conta".equals(type)) return "Conta bancária";
-        if ("poupanca".equals(type)) return "Poupança";
-        if ("cartao".equals(type)) return "Cartão de crédito";
-        return "Dinheiro";
+    static String accountTypeLabel(AccountType type) {
+        switch (type) {
+            case BANK: return "Conta bancária";
+            case SAVINGS: return "Poupança";
+            case CARD: return "Cartão de crédito";
+            default: return "Dinheiro";
+        }
     }
 
-    static int accountTypeIcon(String type) {
-        if ("conta".equals(type)) return R.drawable.ic_layers;
-        if ("poupanca".equals(type)) return R.drawable.ic_target;
-        if ("cartao".equals(type)) return R.drawable.ic_receipt;
-        return R.drawable.ic_wallet;
+    static int accountTypeIcon(AccountType type) {
+        switch (type) {
+            case BANK: return R.drawable.ic_layers;
+            case SAVINGS: return R.drawable.ic_target;
+            case CARD: return R.drawable.ic_receipt;
+            default: return R.drawable.ic_wallet;
+        }
     }
 
     // ---------- categorias ----------
@@ -422,7 +433,7 @@ public class BolsoFeatures {
     List<String> expenseCategories() {
         List<String> out = new ArrayList<String>();
         for (String c : allCategories()) {
-            if (!"Salário/Freela".equals(c)) out.add(c);
+            if (CategoryKind.fromKey(c) != CategoryKind.SALARIO_FREELA) out.add(c);
         }
         return out;
     }
@@ -430,11 +441,11 @@ public class BolsoFeatures {
     /** Ícone da categoria; subcategoria herda o ícone da categoria pai. */
     public int categoryIcon(String cat) {
         if (cat == null) return R.drawable.ic_grid;
-        int full = a.iconFor(cat);
+        int full = a.iconFor(CategoryKind.fromKey(cat));
         if (full != R.drawable.ic_grid) return full;
         int slash = cat.indexOf('/');
         String base = slash > 0 ? cat.substring(0, slash) : cat;
-        return a.iconFor(base);
+        return a.iconFor(CategoryKind.fromKey(base));
     }
 
     /** Associações aprendidas de um perfil (o import só usa as dele). */
@@ -447,13 +458,12 @@ public class BolsoFeatures {
     }
 
     public int categoryColor(String cat) {
-        if (cat == null) return a.catColor("Outros");
-        for (String c : MainActivity.CATEGORIES) {
-            if (c.equals(cat)) return a.catColor(cat);
-        }
+        if (cat == null) return a.catColor(CategoryKind.OUTROS);
+        CategoryKind kind = CategoryKind.fromKey(cat);
+        if (kind != CategoryKind.CUSTOM) return a.catColor(kind);
         int slash = cat.indexOf('/');
         String base = slash > 0 ? cat.substring(0, slash) : cat;
-        return a.catColor(base);
+        return a.catColor(CategoryKind.fromKey(base));
     }
 
     static boolean catMatches(String txCat, String budgetCat) {
@@ -1061,12 +1071,13 @@ public class BolsoFeatures {
                 if (existing != null) name.setText(existing.name);
                 a.addSpace(sheet, 16);
                 fieldLabel(sheet, "Tipo");
-                final String[] type = {existing != null ? existing.type : "conta"};
+                final String[] type = {existing != null && existing.type != AccountType.UNKNOWN
+                        ? existing.type.key : "conta"};
                 List<String[]> typeOpts = new ArrayList<String[]>();
                 typeOpts.add(new String[]{"dinheiro", "Dinheiro"});
                 typeOpts.add(new String[]{"conta", "Conta bancária"});
                 typeOpts.add(new String[]{"poupanca", "Poupança"});
-                if (existing != null && "cartao".equals(existing.type)) {
+                if (existing != null && existing.type == AccountType.CARD) {
                     typeOpts.add(new String[]{"cartao", "Cartão de crédito"});
                 }
                 sheet.addView(chipRow(typeOpts, type, null));
@@ -1098,7 +1109,7 @@ public class BolsoFeatures {
                                     final Account ac = new Account();
                                     ac.id = newId("acc");
                                     ac.name = nm;
-                                    ac.type = type[0];
+                                    ac.type = AccountType.fromKey(type[0]); ac.typeRaw = "";
                                     ac.initialCents = init;
                                     accounts.add(ac);
                                     save();
@@ -1106,7 +1117,7 @@ public class BolsoFeatures {
                                         Tx t = a.addTx(true, init,
                                                 "Saldo inicial — " + nm, "Ajuste",
                                                 System.currentTimeMillis(),
-                                                a.activeProfile(), "adjust", ac.id);
+                                                a.activeProfile(), TxKind.ADJUST, ac.id);
                                         t.accountId = ac.id;
                                         a.save();
                                     }
@@ -1119,7 +1130,8 @@ public class BolsoFeatures {
                                     });
                                 } else {
                                     existing.name = nm;
-                                    existing.type = type[0];
+                                    existing.type = AccountType.fromKey(type[0]);
+                                    existing.typeRaw = "";
                                     save();
                                     a.closeSheet(new Runnable() {
                                         public void run() {
@@ -1239,19 +1251,19 @@ public class BolsoFeatures {
     }
 
     void doTransfer(String fromId, String toId, long cents) {
-        a.reactAction("transferencia");
+        a.reactAction(ReactionKind.TRANSFERENCIA);
         String transferId = newId("trf");
         long now = System.currentTimeMillis();
         Tx out = a.addTx(false, cents,
                 "Transferência para " + accountName(toId), "Ajuste", now,
-                a.activeProfile(), "transfer", transferId);
+                a.activeProfile(), TxKind.TRANSFER, transferId);
         out.accountId = fromId;
-        out.tags = "transferencia";
+        out.setTags("transferencia");
         Tx in = a.addTx(true, cents,
                 "Transferência de " + accountName(fromId), "Ajuste", now,
-                a.activeProfile(), "transfer", transferId);
+                a.activeProfile(), TxKind.TRANSFER, transferId);
         in.accountId = toId;
-        in.tags = "transferencia";
+        in.setTags("transferencia");
         a.save();
         a.onDataChanged();
         fillAccounts();
@@ -1659,7 +1671,7 @@ public class BolsoFeatures {
             in.id = newId("inst");
             in.cardId = card.id;
             in.desc = count > 1 ? desc + " (" + (i + 1) + "/" + count + ")" : desc;
-            in.cat = cat;
+            in.setCat(cat);
             in.cents = base + (i < remainder ? 1 : 0);
             in.dueTs = addMonths(firstDue, i);
             in.paid = false;
@@ -1700,9 +1712,9 @@ public class BolsoFeatures {
             Profile author = a.profileById(in.profileId);
             if (author == null) author = a.activeProfile();
             Tx t = a.addTx(false, in.cents, in.desc, in.cat, now,
-                    author, "card", in.id);
+                    author, TxKind.CARD, in.id);
             t.accountId = activeAccountId();
-            t.tags = "cartao," + normalize(card.name).replace(" ", "-");
+            t.setTags("cartao," + normalize(card.name).replace(" ", "-"));
             in.paid = true;
         }
         a.save();
@@ -2015,7 +2027,7 @@ public class BolsoFeatures {
         body.addView(range);
         a.addSpace(body, 16);
 
-        final String[] period = {"mes"};
+        final StatsPeriod[] period = {StatsPeriod.MONTH};
         final String[] person = {"all"};
         final String[] account = {"all"};
         final LinearLayout results = a.col();
@@ -2025,8 +2037,10 @@ public class BolsoFeatures {
         periodOpts.add(new String[]{"ano", "Este ano"});
         periodOpts.add(new String[]{"tudo", "Tudo"});
         fieldLabel(body, "Período");
-        body.addView(chipRow(periodOpts, period, new OnPick() {
+        final String[] periodId = {period[0].key};
+        body.addView(chipRow(periodOpts, periodId, new OnPick() {
             public void onPick(String id) {
+                period[0] = StatsPeriod.fromKey(id);
                 runSearch(results, text, minField, maxField, period, person, account);
             }
         }));
@@ -2078,7 +2092,7 @@ public class BolsoFeatures {
     }
 
     void runSearch(LinearLayout results, EditText text, EditText minField,
-                   EditText maxField, String[] period, String[] person,
+                   EditText maxField, StatsPeriod[] period, String[] person,
                    String[] account) {
         results.removeAllViews();
         String query = normalize(text.getText().toString());
@@ -2090,18 +2104,20 @@ public class BolsoFeatures {
         cal.set(Calendar.MINUTE, 0);
         cal.set(Calendar.SECOND, 0);
         cal.set(Calendar.MILLISECOND, 0);
-        if ("mes".equals(period[0])) {
+        if (period[0] == StatsPeriod.MONTH) {
             cal.set(Calendar.DAY_OF_MONTH, 1);
             from = cal.getTimeInMillis();
-        } else if ("3meses".equals(period[0])) {
+        } else if (period[0] == StatsPeriod.MONTHS_3) {
             cal.set(Calendar.DAY_OF_MONTH, 1);
             cal.add(Calendar.MONTH, -2);
             from = cal.getTimeInMillis();
-        } else if ("ano".equals(period[0])) {
+        } else if (period[0] == StatsPeriod.YEAR) {
             cal.set(Calendar.DAY_OF_MONTH, 1);
             cal.set(Calendar.MONTH, 0);
             from = cal.getTimeInMillis();
         }
+        String[] queryWords = query.isEmpty()
+                ? new String[0] : query.split("\\s+");
         List<Tx> found = new ArrayList<Tx>();
         long sumIn = 0;
         long sumOut = 0;
@@ -2118,7 +2134,7 @@ public class BolsoFeatures {
                         + (t.tags == null ? "" : t.tags) + " "
                         + accountName(txAccount(t)) + " " + a.authorName(t));
                 boolean ok = true;
-                for (String word : query.split("\\s+")) {
+                for (String word : queryWords) {
                     if (!word.isEmpty() && !hay.contains(word)) { ok = false; break; }
                 }
                 if (!ok) continue;
@@ -2342,11 +2358,12 @@ public class BolsoFeatures {
                 o.put("ts", t.ts);
                 o.put("prof", t.profileId);
                 o.put("profName", t.profileName);
-                o.put("kind", t.kind);
+                o.put("kind", t.kind == TxKind.UNKNOWN ? t.kindRaw : t.kind.key);
                 o.put("ref", t.refId);
                 o.put("acc", txAccount(t));
                 o.put("tags", t.tags == null ? "" : t.tags);
-                o.put("catSrc", t.catSource == null ? "" : t.catSource);
+                o.put("catSrc", t.catSource == CatSource.UNKNOWN
+                        ? t.catSourceRaw : t.catSource.key);
                 o.put("catKey", t.catKey == null ? "" : t.catKey);
                 o.put("sugCat", t.suggestedCat == null ? "" : t.suggestedCat);
                 o.put("sugOff", t.suggestionDismissed);
@@ -2377,7 +2394,12 @@ public class BolsoFeatures {
                 o.put("day", fc.day);
                 o.put("prof", fc.profileId);
                 JSONObject paid = new JSONObject();
-                for (Map.Entry<String, Long> e : fc.paidTxByMonth.entrySet()) {
+                for (Map.Entry<Integer, Long> e : fc.paidTxByMonth.entrySet()) {
+                    paid.put(MonthKeys.keyString(e.getKey()),
+                            e.getValue().longValue());
+                }
+                for (Map.Entry<String, Long> e
+                        : fc.paidUnknownByMonth.entrySet()) {
                     paid.put(e.getKey(), e.getValue().longValue());
                 }
                 o.put("paid", paid);
@@ -2392,7 +2414,7 @@ public class BolsoFeatures {
                 o.put("name", b.name);
                 o.put("target", b.target);
                 o.put("color", b.colorIdx);
-                o.put("icon", b.icon);
+                o.put("icon", b.icon == BoxIcon.UNKNOWN ? b.iconRaw : b.icon.key);
                 o.put("deadline", b.deadlineTs);
                 boxArr.put(o);
             }
@@ -2403,7 +2425,7 @@ public class BolsoFeatures {
                 JSONObject o = new JSONObject();
                 o.put("id", ac.id);
                 o.put("name", ac.name);
-                o.put("type", ac.type);
+                o.put("type", ac.type == AccountType.UNKNOWN ? ac.typeRaw : ac.type.key);
                 o.put("initial", ac.initialCents);
                 accArr.put(o);
             }
@@ -2549,17 +2571,26 @@ public class BolsoFeatures {
                     t.income = o.optBoolean("in");
                     t.cents = o.optLong("cents");
                     t.desc = o.optString("desc");
-                    t.cat = o.optString("cat", "Outros");
+                    t.setCat(o.optString("cat", "Outros"));
                     t.ts = o.optLong("ts");
                     t.profileId = o.optString("prof", a.profiles.get(0).id);
                     t.profileName = o.optString("profName", a.profiles.get(0).name);
-                    t.kind = o.optString("kind", "");
+                    {
+                        String rawKind = o.optString("kind", "");
+                        t.kind = TxKind.fromKey(rawKind);
+                        t.kindRaw = t.kind == TxKind.UNKNOWN ? rawKind : "";
+                    }
                     t.refId = o.optString("ref", "");
                     t.accountId = o.optString("acc", PRINCIPAL_ID);
-                    t.tags = o.optString("tags", "");
-                    t.catSource = o.optString("catSrc", "");
+                    t.setTags(o.optString("tags", ""));
+                    {
+                        String rawSrc = o.optString("catSrc", "");
+                        t.catSource = CatSource.fromKey(rawSrc);
+                        t.catSourceRaw = t.catSource == CatSource.UNKNOWN
+                                ? rawSrc : "";
+                    }
                     t.catKey = o.optString("catKey", "");
-                    t.suggestedCat = o.optString("sugCat", "");
+                    t.setSuggestedCat(o.optString("sugCat", ""));
                     t.suggestionDismissed = o.optBoolean("sugOff", false);
                     a.txs.add(t);
                 }
@@ -2575,7 +2606,7 @@ public class BolsoFeatures {
                     fc.id = o.optString("id");
                     fc.name = o.optString("name");
                     fc.cents = o.optLong("cents");
-                    fc.cat = o.optString("cat", "Contas");
+                    fc.setCat(o.optString("cat", "Contas"));
                     fc.day = o.optInt("day", 10);
                     fc.profileId = o.optString("prof", "casa");
                     JSONObject paid = o.optJSONObject("paid");
@@ -2583,7 +2614,9 @@ public class BolsoFeatures {
                         Iterator<String> keys = paid.keys();
                         while (keys.hasNext()) {
                             String k = keys.next();
-                            fc.paidTxByMonth.put(k, paid.optLong(k));
+                            int mk = MonthKeys.parseKey(k);
+                            if (mk >= 0) fc.paidTxByMonth.put(mk, paid.optLong(k));
+                            else fc.paidUnknownByMonth.put(k, paid.optLong(k));
                         }
                     }
                     a.fixedCosts.add(fc);
@@ -2600,7 +2633,11 @@ public class BolsoFeatures {
                     b.name = o.optString("name");
                     b.target = o.optLong("target");
                     b.colorIdx = o.optInt("color", 1);
-                    b.icon = o.optString("icon", "target");
+                    {
+                        String rawIcon = o.optString("icon", "target");
+                        b.icon = BoxIcon.fromKey(rawIcon);
+                        b.iconRaw = b.icon == BoxIcon.UNKNOWN ? rawIcon : "";
+                    }
                     b.deadlineTs = o.optLong("deadline", 0);
                     a.boxes.add(b);
                 }
@@ -2614,7 +2651,11 @@ public class BolsoFeatures {
                     Account ac = new Account();
                     ac.id = o.optString("id", "");
                     ac.name = o.optString("name", "Conta");
-                    ac.type = o.optString("type", "dinheiro");
+                    {
+                        String rawType = o.optString("type", "dinheiro");
+                        ac.type = AccountType.fromKey(rawType);
+                        ac.typeRaw = ac.type == AccountType.UNKNOWN ? rawType : "";
+                    }
                     ac.initialCents = o.optLong("initial", 0);
                     if (!ac.id.isEmpty()) accounts.add(ac);
                 }
@@ -2623,7 +2664,7 @@ public class BolsoFeatures {
                 Account principal = new Account();
                 principal.id = PRINCIPAL_ID;
                 principal.name = "Principal";
-                principal.type = "dinheiro";
+                principal.type = AccountType.CASH;
                 accounts.add(0, principal);
             }
             activeAccountId = root.optString("active_account", PRINCIPAL_ID);
@@ -2653,7 +2694,7 @@ public class BolsoFeatures {
                     in.id = o.optString("id", "");
                     in.cardId = o.optString("card", "");
                     in.desc = o.optString("desc", "");
-                    in.cat = o.optString("cat", "Outros");
+                    in.setCat(o.optString("cat", "Outros"));
                     in.cents = o.optLong("cents", 0);
                     in.dueTs = o.optLong("due", 0);
                     in.paid = o.optBoolean("paid", false);
@@ -3656,7 +3697,7 @@ public class BolsoFeatures {
                 a.addSpace(sheet, 22);
                 sheetButton(sheet, "Salvar", 0, new View.OnClickListener() {
                     public void onClick(View v) {
-                        assoc.cat = cat[0];
+                        assoc.setCat(cat[0]);
                         assoc.auto = "auto".equals(mode[0]);
                         assoc.updatedTs = System.currentTimeMillis();
                         ensureCategoryExists(assoc.cat);
@@ -3684,7 +3725,7 @@ public class BolsoFeatures {
                                 a.closeSheet(new Runnable() {
                                     public void run() {
                                         a.snack("Aprendizado removido");
-                                        a.dirty.add("profile");
+                                        a.dirty.add(TabKind.PROFILE);
                                         openCatLearning();
                                     }
                                 });
@@ -3822,7 +3863,7 @@ public class BolsoFeatures {
                 public void onClick(View v) {
                     caixaLinked = false;
                     save();
-                    a.dirty.add("profile");
+                    a.dirty.add(TabKind.PROFILE);
                     a.closeOverlay();
                     a.snack("Meu Caixa desligado. Os lançamentos ficam como estão.");
                 }

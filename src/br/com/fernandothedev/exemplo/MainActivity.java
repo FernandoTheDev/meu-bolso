@@ -119,7 +119,8 @@ public class MainActivity extends Activity {
     static final int ON_ACCENT = Color.rgb(20, 20, 20);
     static final int ON_PRIMARY = Color.WHITE;
     boolean darkTheme = false;
-    String themeMode = "system"; // light | dark | system
+    ThemeMode themeMode = ThemeMode.SYSTEM; // enum; string só nas prefs
+    String themeModeRaw = "";
 
     void applyPalette(boolean dark) {
         darkTheme = dark;
@@ -165,7 +166,8 @@ public class MainActivity extends Activity {
     }
 
     void applyThemeMode() {
-        boolean dark = "dark".equals(themeMode) || ("system".equals(themeMode) && systemDark());
+        boolean dark = themeMode == ThemeMode.DARK
+                || (themeMode == ThemeMode.SYSTEM && systemDark());
         applyPalette(dark);
         Window w = getWindow();
         // Fundo da janela e da decorView na cor do tema desde o primeiro
@@ -185,11 +187,12 @@ public class MainActivity extends Activity {
     }
 
     /** Troca de tema reconstruindo a casca com a nova paleta, sem perder dados/conversa. */
-    void setThemeMode(String mode) {
+    void setThemeMode(ThemeMode mode) {
         themeMode = mode;
-        prefs.edit().putString("theme_mode", mode).apply();
+        themeModeRaw = "";
+        prefs.edit().putString("theme_mode", mode.key).apply();
         applyThemeMode();
-        String tab = currentTab;
+        TabKind tab = currentTab;
         cancelAnims();
         pages.clear();
         dirty.clear();
@@ -198,7 +201,7 @@ public class MainActivity extends Activity {
         sheetOpen = false;
         statsChartAnimated = false;
         buildShell();
-        if (!"home".equals(tab)) selectTab(tab);
+        if (tab != TabKind.HOME) selectTab(tab);
         // v16: o Bibo reage à troca de tema
         reactMascots(darkTheme ? MascotView.SLEEPY : MascotView.SUNGLASSES, 2600);
     }
@@ -209,7 +212,8 @@ public class MainActivity extends Activity {
             "Lazer", "Saúde", "Beleza", "Educação", "Taxas", "Jogos de azar",
             "Dívidas e financiamentos", "Rendimentos", "Outros"
     };
-    static final String[] TABS = {"home", "history", "stats", "assistant", "profile"};
+    static final TabKind[] TABS = {TabKind.HOME, TabKind.HISTORY,
+            TabKind.STATS, TabKind.ASSISTANT, TabKind.PROFILE};
 
     SharedPreferences prefs;
     BolsoFeatures features; // v14: contas, cartões, orçamentos, busca, PIN etc.
@@ -225,10 +229,12 @@ public class MainActivity extends Activity {
     List<Box> boxes = new ArrayList<Box>();
     List<MemoryItem> memories = new ArrayList<MemoryItem>();
     // estado do diálogo de planejamento (persistido: sobrevive a fechar o app)
-    String dialogueStage = "";      // "" | awaiting_date | awaiting_budget | awaiting_box
+    DialogueStage dialogueStage = DialogueStage.NONE;
+    String dialogueStageRaw = ""; // chave original se UNKNOWN
     String dialogueMemoryId = "";
     boolean remindersOn = false;
-    String reminderFreq = "2x";     // 2x | semanal | diario
+    ReminderFreq reminderFreq = ReminderFreq.TWICE_WEEK;
+    String reminderFreqRaw = "";
     String pendingCheckinText = null; // vindo de notificação
     // Integração com o Meu Caixa: fechamento aguardando ligação ou PIN.
     Map<String, Object> pendingCaixaExtras = null;
@@ -275,9 +281,9 @@ public class MainActivity extends Activity {
     FrameLayout overlayHost;   // telas secundárias (lançar / ajustar)
     FrameLayout sheetHost;     // bottom sheets customizados
     FrameLayout snackHost;     // snackbar próprio
-    String currentTab = "home";
-    Map<String, View> pages = new HashMap<String, View>();
-    Set<String> dirty = new HashSet<String>(); // páginas com dados desatualizados
+    TabKind currentTab = TabKind.HOME;
+    Map<TabKind, View> pages = new HashMap<TabKind, View>();
+    Set<TabKind> dirty = new HashSet<TabKind>(); // páginas desatualizadas
     LinearLayout[] navCells = new LinearLayout[5];
     FrameLayout[] navIconWraps = new FrameLayout[5];
     ImageView[] navIcons = new ImageView[5];
@@ -303,7 +309,7 @@ public class MainActivity extends Activity {
     long lastBalanceShown = Long.MIN_VALUE; // contagem só quando o valor muda
     long lastStatsShown = Long.MIN_VALUE;
     boolean statsChartAnimated = false;
-    String statsPeriod = "mes"; // mes | mes_passado | 3meses | ano
+    StatsPeriod statsPeriod = StatsPeriod.MONTH;
 
 
     static final int[] PROFILE_COLORS = {
@@ -327,12 +333,17 @@ public class MainActivity extends Activity {
         hideBalance = prefs.getBoolean("hide_on_open", false);
         includeOwnTransfers = prefs.getBoolean("flow_include_own", false);
         includeWithdrawals = prefs.getBoolean("flow_include_withdrawals", false);
-        themeMode = prefs.getString("theme_mode", "system");
+        {
+            String rawTheme = prefs.getString("theme_mode", "system");
+            themeMode = ThemeMode.fromKey(rawTheme);
+            themeModeRaw = themeMode == ThemeMode.UNKNOWN ? rawTheme : "";
+            if (themeMode == ThemeMode.UNKNOWN) themeMode = ThemeMode.SYSTEM;
+        }
         applyThemeMode();
         load();
         if (getIntent() != null && getIntent().getBooleanExtra("open_assistant", false)) {
             pendingCheckinText = getIntent().getStringExtra("checkin_text");
-            currentTab = "assistant";
+            currentTab = TabKind.ASSISTANT;
         }
         captureCaixaIntent(getIntent());
         if (pendingCaixaExtras == null) restorePendingCaixa();
@@ -347,10 +358,10 @@ public class MainActivity extends Activity {
         if (intent != null && intent.getBooleanExtra("open_assistant", false)) {
             pendingCheckinText = intent.getStringExtra("checkin_text");
             if (shellReady) {
-                selectTab("assistant");
+                selectTab(TabKind.ASSISTANT);
                 maybeDeliverCheckin();
             } else {
-                currentTab = "assistant";
+                currentTab = TabKind.ASSISTANT;
             }
         }
         if (captureCaixaIntent(intent) && shellReady && pinGatePassed) {
@@ -437,7 +448,7 @@ public class MainActivity extends Activity {
         }
         if (decision == CaixaImport.Decision.INVALID) {
             clearPendingCaixa();
-            caixaResult("invalido", 0, 0, 0, 0, "");
+            caixaResult(CaixaResultStatus.INVALIDO, 0, 0, 0, 0, "");
             showCaixaMessage("Fechamento não reconhecido",
                     "O que chegou do Meu Caixa não passou na conferência "
                             + "e nada foi lançado. Confira se os dois apps "
@@ -450,7 +461,7 @@ public class MainActivity extends Activity {
         }
         if (decision == CaixaImport.Decision.DISABLED) {
             clearPendingCaixa();
-            caixaResult("desativado", 0, 0, 0, 0, summary.summaryId);
+            caixaResult(CaixaResultStatus.DESATIVADO, 0, 0, 0, 0, summary.summaryId);
             showCaixaMessage("Lançamento automático desligado",
                     "O fechamento de " + summary.storeName + " chegou, mas o "
                             + "lançamento automático está desligado. Ligue em "
@@ -472,11 +483,11 @@ public class MainActivity extends Activity {
             e.income = t.income;
             e.cents = t.cents;
             e.desc = t.desc;
-            e.cat = t.cat;
+            e.setCat(t.cat);
             e.ts = t.ts;
             e.profileId = t.profileId;
             e.accountId = t.accountId;
-            e.tags = t.tags;
+            e.setTags(t.tags);
             existing.add(e);
         }
         Profile author = profileById(cfg.profileId);
@@ -519,7 +530,7 @@ public class MainActivity extends Activity {
         features().save();
         clearPendingCaixa();
         onDataChanged();
-        caixaResult(plan.status(), plan.create.size(), plan.update.size(),
+        caixaResult(CaixaResultStatus.fromSync(plan.status()), plan.create.size(), plan.update.size(),
                 plan.removeTxIds.size(), plan.totalLines, summary.summaryId);
         showCaixaSuccess(summary, plan);
     }
@@ -528,27 +539,29 @@ public class MainActivity extends Activity {
         t.income = line.income;
         t.cents = line.cents;
         t.desc = line.desc;
-        t.cat = line.cat;
+        t.setCat(line.cat);
         t.ts = line.ts;
         t.profileId = author.id;
         t.profileName = author.name;
         t.kind = CaixaImport.KIND;
         t.refId = line.refId;
         t.accountId = accountId;
-        t.tags = line.tags;
+        t.setTags(line.tags);
     }
 
-    void caixaResult(String status, int created, int updated, int removed,
-                     int lines, String summaryId) {
+    void caixaResult(CaixaResultStatus status, int created, int updated,
+                     int removed, int lines, String summaryId) {
         Intent result = new Intent();
-        result.putExtra("caixa_status", status);
+        result.putExtra("caixa_status", status.key); // string só no Intent
         result.putExtra("caixa_created", created);
         result.putExtra("caixa_updated", updated);
         result.putExtra("caixa_removed", removed);
         result.putExtra("caixa_lines", lines);
         result.putExtra("summary_id", summaryId);
-        setResult("invalido".equals(status) || "nao_ligado".equals(status)
-                || "desativado".equals(status) ? RESULT_CANCELED : RESULT_OK, result);
+        setResult(status == CaixaResultStatus.INVALIDO
+                || status == CaixaResultStatus.NAO_LIGADO
+                || status == CaixaResultStatus.DESATIVADO
+                ? RESULT_CANCELED : RESULT_OK, result);
     }
 
     LinearLayout caixaPanel(String title, String sub) {
@@ -581,7 +594,7 @@ public class MainActivity extends Activity {
                 features().caixaLinked = true;
                 features().caixaAuto = true;
                 features().save();
-                dirty.add("profile");
+                dirty.add(TabKind.PROFILE);
                 closeOverlay();
                 processPendingCaixa();
             }
@@ -593,7 +606,7 @@ public class MainActivity extends Activity {
         later.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 clearPendingCaixa();
-                caixaResult("nao_ligado", 0, 0, 0, 0, summary.summaryId);
+                caixaResult(CaixaResultStatus.NAO_LIGADO, 0, 0, 0, 0, summary.summaryId);
                 finish();
             }
         });
@@ -603,11 +616,11 @@ public class MainActivity extends Activity {
 
     void showCaixaSuccess(CaixaImport.Summary summary, CaixaImport.Plan plan) {
         String statusText;
-        if ("criado".equals(plan.status())) {
+        if (plan.status() == SyncStatus.CRIADO) {
             statusText = plan.totalLines == 1
                     ? "1 lançamento entrou no seu extrato."
                     : plan.totalLines + " lançamentos entraram no seu extrato.";
-        } else if ("atualizado".equals(plan.status())) {
+        } else if (plan.status() == SyncStatus.ATUALIZADO) {
             statusText = "Fechamento atualizado, sem duplicar nada.";
         } else {
             statusText = "Esse fechamento já estava lançado, nada duplicou.";
@@ -644,7 +657,7 @@ public class MainActivity extends Activity {
                 "Lucro realizado", "O que sobrou do período",
                 money(summary.realizedNetCents),
                 summary.realizedNetCents < 0 ? RED : GREEN));
-        if ("mes".equals(summary.kind)) {
+        if (summary.kind == CaixaSummaryKind.MONTH) {
             card.addView(features().insetDivider());
             card.addView(features().compactRow(R.drawable.ic_target, TONAL, MUTED,
                     "Lucro projetado do mês", "Só informação, não vira lançamento",
@@ -657,7 +670,7 @@ public class MainActivity extends Activity {
         history.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 closeOverlay();
-                selectTab("history");
+                selectTab(TabKind.HISTORY);
             }
         });
         body.addView(history, lp(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -701,7 +714,7 @@ public class MainActivity extends Activity {
                 prefs.edit().putBoolean("reminders_on", false).apply();
                 snack("Sem problema: os check-ins aparecem aqui no chat");
             }
-            dirty.add("profile");
+            dirty.add(TabKind.PROFILE);
             refreshVisible();
         }
     }
@@ -717,7 +730,7 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (sheetOpen) { closeSheet(null); return; }
         if (overlayOpen) { closeOverlay(); return; }
-        if (shellReady && !"home".equals(currentTab)) { selectTab("home"); return; }
+        if (shellReady && currentTab != TabKind.HOME) { selectTab(TabKind.HOME); return; }
         super.onBackPressed();
     }
 
@@ -784,17 +797,25 @@ public class MainActivity extends Activity {
                 t.income = o.optBoolean("in");
                 t.cents = o.optLong("cents");
                 t.desc = o.optString("desc");
-                t.cat = o.optString("cat", "Outros");
+                t.setCat(o.optString("cat", "Outros"));
                 t.ts = o.optLong("ts");
                 t.profileId = o.optString("prof", profiles.get(0).id);
                 t.profileName = o.optString("profName", profiles.get(0).name);
-                t.kind = o.optString("kind", "");
+                {
+                    String rawKind = o.optString("kind", "");
+                    t.kind = TxKind.fromKey(rawKind);
+                    t.kindRaw = t.kind == TxKind.UNKNOWN ? rawKind : "";
+                }
                 t.refId = o.optString("ref", "");
                 t.accountId = o.optString("acc", "principal");
-                t.tags = o.optString("tags", "");
-                t.catSource = o.optString("catSrc", "");
+                t.setTags(o.optString("tags", ""));
+                {
+                    String rawSrc = o.optString("catSrc", "");
+                    t.catSource = CatSource.fromKey(rawSrc);
+                    t.catSourceRaw = t.catSource == CatSource.UNKNOWN ? rawSrc : "";
+                }
                 t.catKey = o.optString("catKey", "");
-                t.suggestedCat = o.optString("sugCat", "");
+                t.setSuggestedCat(o.optString("sugCat", ""));
                 t.suggestionDismissed = o.optBoolean("sugOff", false);
                 txs.add(t);
             }
@@ -811,7 +832,7 @@ public class MainActivity extends Activity {
                 fc.id = o.optString("id");
                 fc.name = o.optString("name");
                 fc.cents = o.optLong("cents");
-                fc.cat = o.optString("cat", "Contas");
+                fc.setCat(o.optString("cat", "Contas"));
                 fc.day = o.optInt("day", 10);
                 fc.profileId = o.optString("prof", "casa");
                 JSONObject paid = o.optJSONObject("paid");
@@ -819,7 +840,9 @@ public class MainActivity extends Activity {
                     java.util.Iterator<String> keys = paid.keys();
                     while (keys.hasNext()) {
                         String k = keys.next();
-                        fc.paidTxByMonth.put(k, paid.optLong(k));
+                        int mk = MonthKeys.parseKey(k);
+                        if (mk >= 0) fc.paidTxByMonth.put(mk, paid.optLong(k));
+                        else fc.paidUnknownByMonth.put(k, paid.optLong(k));
                     }
                 }
                 fixedCosts.add(fc);
@@ -837,7 +860,11 @@ public class MainActivity extends Activity {
                 b.name = o.optString("name");
                 b.target = o.optLong("target");
                 b.colorIdx = o.optInt("color", 1);
-                b.icon = o.optString("icon", "target");
+                {
+                    String rawIcon = o.optString("icon", "target");
+                    b.icon = BoxIcon.fromKey(rawIcon);
+                    b.iconRaw = b.icon == BoxIcon.UNKNOWN ? rawIcon : "";
+                }
                 b.deadlineTs = o.optLong("deadline", 0);
                 boxes.add(b);
             }
@@ -851,30 +878,50 @@ public class MainActivity extends Activity {
                 JSONObject o = arr.getJSONObject(i);
                 MemoryItem mi = new MemoryItem();
                 mi.id = o.optString("id");
-                mi.type = o.optString("type", "fato");
+                {
+                    String rawType = o.optString("type", "fato");
+                    mi.type = MemoryType.fromKey(rawType);
+                    mi.typeRaw = mi.type == MemoryType.UNKNOWN ? rawType : "";
+                }
                 mi.title = o.optString("title");
                 mi.detail = o.optString("detail", "");
                 mi.dateTs = o.optLong("date", 0);
                 mi.budgetCents = o.optLong("budget", 0);
-                mi.state = o.optString("state", "planejando");
+                {
+                    String rawState = o.optString("state", "planejando");
+                    mi.state = MemoryState.fromKey(rawState);
+                    mi.stateRaw = mi.state == MemoryState.UNKNOWN ? rawState : "";
+                }
                 mi.profileId = o.optString("prof", profiles.get(0).id);
                 mi.profileName = o.optString("profName", profiles.get(0).name);
                 mi.createdTs = o.optLong("created", 0);
                 mi.lastTs = o.optLong("last", 0);
                 mi.boxId = o.optString("box", "");
-                mi.lastCheckinDay = o.optString("checkin", "");
+                mi.lastCheckinDay = DayKeys.parseKey(o.optString("checkin", ""));
                 if (!mi.title.isEmpty()) memories.add(mi);
             }
         } catch (Exception ignored) {
         }
         try {
             JSONObject d = new JSONObject(prefs.getString("dialogue_state", "{}"));
-            dialogueStage = d.optString("stage", "");
+            {
+                String rawStage = d.optString("stage", "");
+                dialogueStage = DialogueStage.fromKey(rawStage);
+                dialogueStageRaw = dialogueStage == DialogueStage.UNKNOWN
+                        ? rawStage : "";
+            }
             dialogueMemoryId = d.optString("memory", "");
         } catch (Exception ignored) {
         }
         remindersOn = prefs.getBoolean("reminders_on", false);
-        reminderFreq = prefs.getString("reminder_freq", "2x");
+        {
+            String rawFreq = prefs.getString("reminder_freq", "2x");
+            reminderFreq = ReminderFreq.fromKey(rawFreq);
+            reminderFreqRaw = reminderFreq == ReminderFreq.UNKNOWN ? rawFreq : "";
+            if (reminderFreq == ReminderFreq.UNKNOWN) {
+                reminderFreq = ReminderFreq.TWICE_WEEK;
+            }
+        }
         // Conversa única com o Bibo: um chat só, contínuo entre dias,
         // guardado no aparelho. Histórico antigo nunca se perde.
         chatLog.clear();
@@ -906,7 +953,7 @@ public class MainActivity extends Activity {
     PluggyImport.DebtContext buildDebtContext() {
         PluggyImport.DebtContext ctx = new PluggyImport.DebtContext();
         for (BolsoFeatures.Account ac : features().accounts) {
-            if (!"cartao".equals(ac.type)) continue;
+            if (ac.type != AccountType.CARD) continue;
             PluggyImport.CardEvidence ev = new PluggyImport.CardEvidence();
             ev.name = ac.name == null ? "" : ac.name;
             ev.accountExternalId = ac.id;
@@ -917,10 +964,10 @@ public class MainActivity extends Activity {
             long purchases = 0;
             for (Tx t : txs) {
                 if (!ac.id.equals(t.accountId) || t.income) continue;
-                if ("Ajuste".equals(t.cat)) continue;
-                if (t.tags != null && (t.tags.contains("pagamento-fatura")
-                        || t.tags.contains("estorno")
-                        || t.tags.contains("duplicado-pendente"))) continue;
+                if (t.catKind == CategoryKind.AJUSTE) continue;
+                if (t.tags != null && (TagKind.has(t.tagMask, TagKind.PAGAMENTO_FATURA)
+                        || TagKind.has(t.tagMask, TagKind.ESTORNO)
+                        || TagKind.has(t.tagMask, TagKind.DUPLICADO_PENDENTE))) continue;
                 purchases += t.cents;
             }
             ev.purchaseCents = purchases;
@@ -975,22 +1022,22 @@ public class MainActivity extends Activity {
                 }
             }
             for (Tx t : txs) {
-                if (!"openfinance".equals(t.kind)) continue;
+                if (t.kind != TxKind.OPENFINANCE) continue;
                 PluggyImport.Tx pt = new PluggyImport.Tx();
                 pt.income = t.income;
                 pt.cents = t.cents;
                 pt.desc = t.desc == null ? "" : t.desc;
-                pt.cat = t.cat == null ? "Outros" : t.cat;
+                pt.setCat(t.cat == null ? "Outros" : t.cat);
                 pt.ts = t.ts;
-                pt.tags = t.tags == null || t.tags.isEmpty()
-                        ? "open-finance" : t.tags;
-                pt.catSource = t.catSource == null ? "" : t.catSource;
+                pt.setTags(t.tags == null || t.tags.isEmpty()
+                        ? "open-finance" : t.tags);
+                pt.catSource = t.catSource;
                 pt.catKey = t.catKey == null ? "" : t.catKey;
-                pt.suggestedCat = t.suggestedCat == null ? "" : t.suggestedCat;
+                pt.setSuggestedCat(t.suggestedCat == null ? "" : t.suggestedCat);
                 pt.suggestionDismissed = t.suggestionDismissed;
                 pt.profileId = t.profileId == null ? "" : t.profileId;
                 pt.accountExternalId = t.accountId == null ? "" : t.accountId;
-                pt.cardPayment = pt.tags.contains("pagamento-fatura");
+                pt.cardPayment = TagKind.has(pt.tagMask, TagKind.PAGAMENTO_FATURA);
                 pt.countsFlow = countable(t);
                 stored.add(pt);
                 back.put(pt, t);
@@ -1001,11 +1048,11 @@ public class MainActivity extends Activity {
             if (repaired > 0) {
                 for (PluggyImport.Tx pt : stored) {
                     Tx t = back.get(pt);
-                    t.cat = pt.cat;
-                    t.tags = pt.tags;
+                    t.setCat(pt.cat);
+                    t.setTags(pt.tags);
                     t.catSource = pt.catSource;
                     t.catKey = pt.catKey;
-                    t.suggestedCat = pt.suggestedCat;
+                    t.setSuggestedCat(pt.suggestedCat);
                 }
                 changed = true;
             }
@@ -1018,58 +1065,57 @@ public class MainActivity extends Activity {
             }
         }
         for (Tx t : txs) {
-            if (!"openfinance".equals(t.kind)) continue;
+            if (t.kind != TxKind.OPENFINANCE) continue;
             // Categoria manual/aprendida de dívida ou interna manda nas
             // tags: sem isso, tag automática antiga manteria fora do
             // fluxo um pagamento que a pessoa mandou contar.
-            if (Categorizer.SRC_MANUAL.equals(t.catSource)
-                    || Categorizer.SRC_LEARNED.equals(t.catSource)) {
+            if (t.catSource == CatSource.MANUAL
+                    || t.catSource == CatSource.LEARNED) {
                 String tags = t.tags == null || t.tags.isEmpty()
                         ? "open-finance" : t.tags;
-                if (PluggyImport.CAT_DEBT.equals(t.cat)) {
+                if (t.catKind == CategoryKind.DIVIDAS) {
                     tags = PluggyImport.stripTag(tags, "pagamento-fatura");
                     tags = PluggyImport.stripTag(tags, "movimentacao-interna");
                     tags = PluggyImport.stripTag(tags, "confirmar-divida");
                     if (!tags.contains("divida-externa")) {
                         tags += ",divida-externa";
                     }
-                } else if ("Movimentação interna".equals(t.cat)) {
+                } else if (t.catKind == CategoryKind.MOVIMENTACAO_INTERNA) {
                     tags = PluggyImport.stripTag(tags, "divida-externa");
                     tags = PluggyImport.stripTag(tags, "confirmar-divida");
                     if (!tags.contains("movimentacao-interna")) {
                         tags += ",movimentacao-interna";
                     }
                 }
-                if (!tags.equals(t.tags)) { t.tags = tags; changed = true; }
+                if (!tags.equals(t.tags)) { t.setTags(tags); changed = true; }
             }
             if (t.catKey == null || t.catKey.isEmpty()) {
                 t.catKey = Categorizer.extractKey(t.desc);
                 changed = true;
             }
-            if (!"Outros".equals(t.cat)) continue;
-            if (Categorizer.SRC_MANUAL.equals(t.catSource)) continue;
-            if (t.tags != null && (t.tags.contains("movimentacao-interna")
-                    || t.tags.contains("pagamento-fatura")
-                    || t.tags.contains("divida-externa")
-                    || t.tags.contains("confirmar-divida")
-                    || t.tags.contains("duplicado-pendente"))) continue;
-            Categorizer.Result r = Categorizer.classify(t.desc, "", "", "",
+            if (t.catKind != CategoryKind.OUTROS) continue;
+            if (t.catSource == CatSource.MANUAL) continue;
+            if (t.tags != null && (TagKind.has(t.tagMask, TagKind.MOVIMENTACAO_INTERNA)
+                    || TagKind.has(t.tagMask, TagKind.PAGAMENTO_FATURA)
+                    || TagKind.has(t.tagMask, TagKind.DIVIDA_EXTERNA)
+                    || TagKind.has(t.tagMask, TagKind.CONFIRMAR_DIVIDA)
+                    || TagKind.has(t.tagMask, TagKind.DUPLICADO_PENDENTE))) continue;
+            Categorizer.Result r = Categorizer.classify(t.desc, "", "", 0,
                     t.income, t.profileId, features().catLearningOf(t.profileId));
-            if (r.confidence == Categorizer.HIGH) {
-                t.cat = r.cat;
+            if (r.confidence == CatConfidence.HIGH) {
+                t.setCat(r.cat);
                 t.catSource = r.source;
-                t.suggestedCat = "";
-                if ("Movimentação interna".equals(r.cat)
-                        && (t.tags == null
-                                || !t.tags.contains("movimentacao-interna"))) {
-                    t.tags = (t.tags == null || t.tags.isEmpty()
-                            ? "open-finance" : t.tags) + ",movimentacao-interna";
+                t.setSuggestedCat("");
+                if (r.catKind == CategoryKind.MOVIMENTACAO_INTERNA
+                        && (!TagKind.has(t.tagMask, TagKind.MOVIMENTACAO_INTERNA))) {
+                    t.setTags((t.tags == null || t.tags.isEmpty()
+                            ? "open-finance" : t.tags) + ",movimentacao-interna");
                 }
                 changed = true;
-            } else if (r.confidence == Categorizer.MEDIUM
+            } else if (r.confidence == CatConfidence.MEDIUM
                     && !t.suggestionDismissed) {
-                t.suggestedCat = r.cat;
-                t.catSource = Categorizer.SRC_SUGGESTED;
+                t.setSuggestedCat(r.cat);
+                t.catSource = CatSource.SUGGESTED;
                 changed = true;
             }
         }
@@ -1089,11 +1135,12 @@ public class MainActivity extends Activity {
                 o.put("ts", t.ts);
                 o.put("prof", t.profileId);
                 o.put("profName", t.profileName);
-                o.put("kind", t.kind);
+                o.put("kind", t.kind == TxKind.UNKNOWN ? t.kindRaw : t.kind.key);
                 o.put("ref", t.refId);
                 o.put("acc", t.accountId);
                 o.put("tags", t.tags);
-                o.put("catSrc", t.catSource == null ? "" : t.catSource);
+                o.put("catSrc", t.catSource == CatSource.UNKNOWN
+                        ? t.catSourceRaw : t.catSource.key);
                 o.put("catKey", t.catKey == null ? "" : t.catKey);
                 o.put("sugCat", t.suggestedCat == null ? "" : t.suggestedCat);
                 o.put("sugOff", t.suggestionDismissed);
@@ -1118,7 +1165,12 @@ public class MainActivity extends Activity {
                 o.put("day", fc.day);
                 o.put("prof", fc.profileId);
                 JSONObject paid = new JSONObject();
-                for (Map.Entry<String, Long> e : fc.paidTxByMonth.entrySet()) {
+                for (Map.Entry<Integer, Long> e : fc.paidTxByMonth.entrySet()) {
+                    paid.put(MonthKeys.keyString(e.getKey()),
+                            e.getValue().longValue());
+                }
+                for (Map.Entry<String, Long> e
+                        : fc.paidUnknownByMonth.entrySet()) {
                     paid.put(e.getKey(), e.getValue().longValue());
                 }
                 o.put("paid", paid);
@@ -1131,7 +1183,7 @@ public class MainActivity extends Activity {
                 o.put("name", b.name);
                 o.put("target", b.target);
                 o.put("color", b.colorIdx);
-                o.put("icon", b.icon);
+                o.put("icon", b.icon == BoxIcon.UNKNOWN ? b.iconRaw : b.icon.key);
                 o.put("deadline", b.deadlineTs);
                 barr.put(o);
             }
@@ -1139,22 +1191,24 @@ public class MainActivity extends Activity {
             for (MemoryItem mi : memories) {
                 JSONObject o = new JSONObject();
                 o.put("id", mi.id);
-                o.put("type", mi.type);
+                o.put("type", mi.type == MemoryType.UNKNOWN ? mi.typeRaw : mi.type.key);
                 o.put("title", mi.title);
                 o.put("detail", mi.detail);
                 o.put("date", mi.dateTs);
                 o.put("budget", mi.budgetCents);
-                o.put("state", mi.state);
+                o.put("state", mi.state == MemoryState.UNKNOWN
+                        ? mi.stateRaw : mi.state.key);
                 o.put("prof", mi.profileId);
                 o.put("profName", mi.profileName);
                 o.put("created", mi.createdTs);
                 o.put("last", mi.lastTs);
                 o.put("box", mi.boxId);
-                o.put("checkin", mi.lastCheckinDay);
+                o.put("checkin", DayKeys.keyString(mi.lastCheckinDay));
                 marr.put(o);
             }
             JSONObject dialogue = new JSONObject();
-            dialogue.put("stage", dialogueStage);
+            dialogue.put("stage", dialogueStage == DialogueStage.UNKNOWN
+                    ? dialogueStageRaw : dialogueStage.key);
             dialogue.put("memory", dialogueMemoryId);
             prefs.edit()
                     .putString("assistant_memories", marr.toString())
@@ -1184,11 +1238,20 @@ public class MainActivity extends Activity {
         return s;
     }
 
+    // instância única reutilizada: countable() roda por lançamento e
+    // não pode alocar um FlowSettings novo a cada chamada
+    final PluggyImport.FlowSettings flowSettingsCache =
+            new PluggyImport.FlowSettings();
+
     PluggyImport.FlowSettings flowSettings() {
-        PluggyImport.FlowSettings fs = new PluggyImport.FlowSettings();
-        fs.includeOwnTransfers = includeOwnTransfers;
-        fs.includeWithdrawals = includeWithdrawals;
-        return fs;
+        flowSettingsCache.includeOwnTransfers = includeOwnTransfers;
+        flowSettingsCache.includeWithdrawals = includeWithdrawals;
+        return flowSettingsCache;
+    }
+
+    boolean countable(Tx t, long nowMs, PluggyImport.FlowSettings fs) {
+        return PluggyImport.countsInFlow(t.income, t.catKind, t.kind,
+                t.tagMask, t.ts, nowMs, fs);
     }
 
     boolean countable(Tx t) {
@@ -1199,12 +1262,12 @@ public class MainActivity extends Activity {
         // interna, estorno, saque e duplicado PENDING. Dívida externa
         // conta como saída; conta própria e saque só entram se a
         // pessoa ligar em Perfil, Movimentações de dinheiro.
-        return PluggyImport.countsInFlow(t.income, t.cat, t.kind, t.tags,
+        return PluggyImport.countsInFlow(t.income, t.catKind, t.kind, t.tagMask,
                 t.ts, System.currentTimeMillis(), flowSettings());
     }
 
     String auditReason(Tx t) {
-        return PluggyImport.auditReason(t.income, t.cat, t.kind, t.tags,
+        return PluggyImport.auditReason(t.income, t.catKind, t.kind, t.tagMask,
                 t.ts, System.currentTimeMillis(), flowSettings(),
                 t.catSource);
     }
@@ -1217,20 +1280,36 @@ public class MainActivity extends Activity {
 
     long monthIn() {
         long s = 0;
-        for (Tx t : txs) if (t.income && sameMonth(t.ts) && countable(t)) s += t.cents;
+        long now = System.currentTimeMillis();
+        int target = PluggyImport.monthIndex(now);
+        PluggyImport.FlowSettings fs = flowSettings();
+        for (Tx t : txs) {
+            if (t.income && PluggyImport.monthIndex(t.ts) == target
+                    && countable(t, now, fs)) s += t.cents;
+        }
         return s;
     }
 
     long monthOut() {
         long s = 0;
-        for (Tx t : txs) if (!t.income && sameMonth(t.ts) && countable(t)) s += t.cents;
+        long now = System.currentTimeMillis();
+        int target = PluggyImport.monthIndex(now);
+        PluggyImport.FlowSettings fs = flowSettings();
+        for (Tx t : txs) {
+            if (!t.income && PluggyImport.monthIndex(t.ts) == target
+                    && countable(t, now, fs)) s += t.cents;
+        }
         return s;
     }
 
     Map<String, Long> monthOutByCat() {
         Map<String, Long> m = new LinkedHashMap<String, Long>();
+        long now = System.currentTimeMillis();
+        int target = PluggyImport.monthIndex(now);
+        PluggyImport.FlowSettings fs = flowSettings();
         for (Tx t : txs) {
-            if (!t.income && sameMonth(t.ts) && countable(t)) {
+            if (!t.income && PluggyImport.monthIndex(t.ts) == target
+                    && countable(t, now, fs)) {
                 Long v = m.get(t.cat);
                 m.put(t.cat, (v == null ? 0 : v) + t.cents);
             }
@@ -1258,29 +1337,30 @@ public class MainActivity extends Activity {
         return s;
     }
 
-    String monthKey(long ts) {
-        int idx = PluggyImport.monthIndex(ts);
-        return (idx / 12) + "-" + (idx % 12 + 1);
+    /** Chave mês/ano numérica (dezembro = mês 12); string só no JSON. */
+    int monthKey(long ts) {
+        return PluggyImport.monthIndex(ts);
     }
 
     Tx addTx(boolean income, long cents, String desc, String cat, long ts) {
-        return addTx(income, cents, desc, cat, ts, activeProfile(), "", "");
+        return addTx(income, cents, desc, cat, ts, activeProfile(),
+                TxKind.NORMAL, "");
     }
 
     Tx addTx(boolean income, long cents, String desc, String cat, long ts,
-             Profile author, String kind, String refId) {
+             Profile author, TxKind kind, String refId) {
         Tx t = new Tx();
         t.id = System.currentTimeMillis() * 1000 + (txs.size() % 1000);
         t.income = income;
         t.cents = cents;
         t.desc = desc;
-        t.cat = cat;
+        t.setCat(cat);
         t.ts = ts;
         t.profileId = author.id;
         t.profileName = author.name;
         t.kind = kind;
         t.refId = refId;
-        t.catSource = Categorizer.SRC_MANUAL;
+        t.catSource = CatSource.MANUAL;
         t.catKey = Categorizer.extractKey(desc);
         t.accountId = features().activeAccountId();
         txs.add(t);
@@ -1292,19 +1372,19 @@ public class MainActivity extends Activity {
 
     /** Dados mudaram: atualiza o que está visível e marca o resto p/ atualizar ao abrir. */
     void onDataChanged() {
-        dirty.add("home");
-        dirty.add("history");
-        dirty.add("stats");
-        dirty.add("profile");
+        dirty.add(TabKind.HOME);
+        dirty.add(TabKind.HISTORY);
+        dirty.add(TabKind.STATS);
+        dirty.add(TabKind.PROFILE);
         refreshVisible();
     }
 
     void refreshVisible() {
         if (!shellReady) return;
-        if ("home".equals(currentTab) && dirty.contains("home")) refreshHome();
-        if ("history".equals(currentTab) && dirty.contains("history")) refreshHistoryList(true);
-        if ("stats".equals(currentTab) && dirty.contains("stats")) refreshStats();
-        if ("profile".equals(currentTab) && dirty.contains("profile")) refreshProfile();
+        if (currentTab == TabKind.HOME && dirty.contains(TabKind.HOME)) refreshHome();
+        if (currentTab == TabKind.HISTORY && dirty.contains(TabKind.HISTORY)) refreshHistoryList(true);
+        if (currentTab == TabKind.STATS && dirty.contains(TabKind.STATS)) refreshStats();
+        if (currentTab == TabKind.PROFILE && dirty.contains(TabKind.PROFILE)) refreshProfile();
     }
 
     // ---------- util ----------
@@ -1418,24 +1498,30 @@ public class MainActivity extends Activity {
     }
 
     int iconFor(String cat) {
-        if ("Salário/Freela".equals(cat)) return R.drawable.ic_briefcase;
-        if ("Mercado".equals(cat)) return R.drawable.ic_cart;
-        if ("Transporte".equals(cat)) return R.drawable.ic_bus;
-        if ("Moradia".equals(cat)) return R.drawable.ic_house;
-        if ("Contas".equals(cat)) return R.drawable.ic_receipt;
-        if ("Lazer".equals(cat)) return R.drawable.ic_play;
-        if ("Saúde".equals(cat)) return R.drawable.ic_health;
-        if ("Alimentação/Delivery".equals(cat)) return R.drawable.ic_cart;
-        if ("Streaming/Assinaturas".equals(cat)) return R.drawable.ic_play;
-        if ("Compras online".equals(cat)) return R.drawable.ic_cart;
-        if ("Beleza".equals(cat)) return R.drawable.ic_spark;
-        if ("Educação".equals(cat)) return R.drawable.ic_list;
-        if ("Taxas".equals(cat)) return R.drawable.ic_receipt;
-        if ("Jogos de azar".equals(cat)) return R.drawable.ic_target;
-        if ("Dívidas e financiamentos".equals(cat)) return R.drawable.ic_receipt;
-        if ("Rendimentos".equals(cat)) return R.drawable.ic_arrow_up;
-        if ("Ajuste".equals(cat)) return R.drawable.ic_sliders;
-        return R.drawable.ic_grid;
+        return iconFor(CategoryKind.fromKey(cat));
+    }
+
+    int iconFor(CategoryKind cat) {
+        switch (cat) {
+            case SALARIO_FREELA: return R.drawable.ic_briefcase;
+            case MERCADO: return R.drawable.ic_cart;
+            case TRANSPORTE: return R.drawable.ic_bus;
+            case MORADIA: return R.drawable.ic_house;
+            case CONTAS: return R.drawable.ic_receipt;
+            case LAZER: return R.drawable.ic_play;
+            case SAUDE: return R.drawable.ic_health;
+            case ALIMENTACAO_DELIVERY: return R.drawable.ic_cart;
+            case STREAMING: return R.drawable.ic_play;
+            case COMPRAS_ONLINE: return R.drawable.ic_cart;
+            case BELEZA: return R.drawable.ic_spark;
+            case EDUCACAO: return R.drawable.ic_list;
+            case TAXAS: return R.drawable.ic_receipt;
+            case JOGOS_DE_AZAR: return R.drawable.ic_target;
+            case DIVIDAS: return R.drawable.ic_receipt;
+            case RENDIMENTOS: return R.drawable.ic_arrow_up;
+            case AJUSTE: return R.drawable.ic_sliders;
+            default: return R.drawable.ic_grid;
+        }
     }
 
     ImageView icon(int res, int sizeDp, int tint) {
@@ -1708,29 +1794,29 @@ public class MainActivity extends Activity {
      * meta comemoram, erro preocupa. Retorno imediato, sempre com a
      * transição suave do animador.
      */
-    void reactAction(String kind) {
-        if ("entrada".equals(kind)) {
+    void reactAction(ReactionKind kind) {
+        if (kind == ReactionKind.ENTRADA) {
             reactMascots(MascotView.MONEY, 2600);
             BiboSounds.play(this, prefs, BiboSounds.COIN);
-        } else if ("gasto".equals(kind)) {
+        } else if (kind == ReactionKind.GASTO) {
             reactMascots(MascotView.CRY, 2200);
             BiboSounds.play(this, prefs, BiboSounds.SPEND);
-        } else if ("transferencia".equals(kind)) {
+        } else if (kind == ReactionKind.TRANSFERENCIA) {
             reactMascots(MascotView.HAPPY, 1800);
             BiboSounds.play(this, prefs, BiboSounds.TAP);
-        } else if ("caixinha".equals(kind) || "meta".equals(kind)) {
+        } else if (kind == ReactionKind.CAIXINHA || kind == ReactionKind.META) {
             reactMascots(MascotView.CELEBRATE, 2600);
             BiboSounds.play(this, prefs, BiboSounds.CELEBRATE);
-        } else if ("retirada".equals(kind)) {
+        } else if (kind == ReactionKind.RETIRADA) {
             reactMascots(MascotView.WORRIED, 1800);
             BiboSounds.play(this, prefs, BiboSounds.SPEND);
-        } else if ("erro".equals(kind)) {
+        } else if (kind == ReactionKind.ERRO) {
             reactMascots(MascotView.WORRIED, 2000);
             BiboSounds.play(this, prefs, BiboSounds.SAD);
-        } else if ("sync_ok".equals(kind)) {
+        } else if (kind == ReactionKind.SYNC_OK) {
             reactMascots(MascotView.CELEBRATE, 2000);
             BiboSounds.play(this, prefs, BiboSounds.CELEBRATE);
-        } else if ("sync_erro".equals(kind)) {
+        } else if (kind == ReactionKind.SYNC_ERRO) {
             reactMascots(MascotView.SURPRISED, 2000);
             BiboSounds.play(this, prefs, BiboSounds.SAD);
         }
@@ -1934,7 +2020,7 @@ public class MainActivity extends Activity {
                             if (bubbleMascot != null) {
                                 bubbleMascot.react(MascotView.CELEBRATE, 700);
                             }
-                            selectTab("assistant");
+                            selectTab(TabKind.ASSISTANT);
                         }
                         return true;
                     }
@@ -1955,7 +2041,7 @@ public class MainActivity extends Activity {
     void updateBubbleVisibility() {
         if (biboBubble == null) return;
         boolean show = shellReady && pinGatePassed
-                && !"assistant".equals(currentTab)
+                && currentTab != TabKind.ASSISTANT
                 && !overlayOpen && !sheetOpen;
         if (show && bubbleFracY >= 0 && shell != null
                 && shell.getHeight() > 0) {
@@ -2006,7 +2092,7 @@ public class MainActivity extends Activity {
                 R.drawable.ic_chat, R.drawable.ic_user};
         String[] labels = {"Início", "Extrato", "Estatísticas", "Bibo", "Perfil"};
         for (int i = 0; i < TABS.length; i++) {
-            final String tab = TABS[i];
+            final TabKind tab = TABS[i];
             LinearLayout cell = col();
             cell.setGravity(Gravity.CENTER);
             FrameLayout iconWrap = new FrameLayout(this);
@@ -2038,7 +2124,7 @@ public class MainActivity extends Activity {
     /** Aba ativa: pílula mínima só atrás do ícone + cor petróleo. Nada de oval gigante. */
     void updateNav() {
         for (int i = 0; i < TABS.length; i++) {
-            boolean sel = TABS[i].equals(currentTab);
+            boolean sel = TABS[i] == currentTab;
             navCells[i].setBackground(null);
             navIconWraps[i].setBackground(sel ? rounded(MINT_SOFT, 999) : null);
             navIcons[i].setColorFilter(sel ? PRIMARY : MUTED);
@@ -2047,19 +2133,19 @@ public class MainActivity extends Activity {
         }
     }
 
-    void selectTab(String tab) {
-        if (tab.equals(currentTab) && pages.containsKey(tab)) return;
+    void selectTab(TabKind tab) {
+        if (tab == currentTab && pages.containsKey(tab)) return;
         currentTab = tab;
         updateNav();
         int idx = 0;
-        for (int i = 0; i < TABS.length; i++) if (TABS[i].equals(tab)) idx = i;
+        for (int i = 0; i < TABS.length; i++) if (TABS[i] == tab) idx = i;
         navCells[idx].setScaleX(0.92f);
         navCells[idx].setScaleY(0.92f);
         navCells[idx].animate().scaleX(1f).scaleY(1f).setDuration(260)
                 .setInterpolator(new OvershootInterpolator(2f)).start();
         showPage(tab, false);
         updateBubbleVisibility();
-        if ("assistant".equals(tab)) {
+        if (tab == TabKind.ASSISTANT) {
             scrollChatToBottom();
             handler.postDelayed(new Runnable() {
                 public void run() { maybeAssistantCheckin(); }
@@ -2072,7 +2158,7 @@ public class MainActivity extends Activity {
      * filtro, conversa e campos preservados); só alterna visibilidade com
      * crossfade curto. Se os dados mudaram, atualiza só a parte dinâmica.
      */
-    void showPage(String tab, boolean first) {
+    void showPage(TabKind tab, boolean first) {
         View page = pages.get(tab);
         if (page == null) {
             page = buildPage(tab);
@@ -2081,14 +2167,14 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             dirty.remove(tab);
         } else if (dirty.contains(tab)) {
-            if ("home".equals(tab)) refreshHome();
-            else if ("history".equals(tab)) refreshHistoryList(false);
-            else if ("stats".equals(tab)) refreshStats();
-            else if ("profile".equals(tab)) refreshProfile();
+            if (tab == TabKind.HOME) refreshHome();
+            else if (tab == TabKind.HISTORY) refreshHistoryList(false);
+            else if (tab == TabKind.STATS) refreshStats();
+            else if (tab == TabKind.PROFILE) refreshProfile();
         }
-        for (Map.Entry<String, View> e : pages.entrySet()) {
+        for (Map.Entry<TabKind, View> e : pages.entrySet()) {
             View p = e.getValue();
-            if (e.getKey().equals(tab)) {
+            if (e.getKey() == tab) {
                 if (p.getVisibility() != View.VISIBLE) {
                     p.setVisibility(View.VISIBLE);
                     if (!first) {
@@ -2105,9 +2191,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    View buildPage(String tab) {
-        if ("assistant".equals(tab)) return buildAssistantPage(); // chat de verdade
-        ScrollView scroll = "home".equals(tab)
+    View buildPage(TabKind tab) {
+        if (tab == TabKind.ASSISTANT) return buildAssistantPage(); // chat
+        ScrollView scroll = tab == TabKind.HOME
                 ? new PullScrollView(this) : new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
@@ -2132,12 +2218,12 @@ public class MainActivity extends Activity {
         LinearLayout content = col();
         content.setPadding(dp(24), dp(20), dp(24), dp(40));
         scroll.addView(content);
-        if ("home".equals(tab)) buildHome(content);
-        else if ("history".equals(tab)) buildHistory(content);
-        else if ("stats".equals(tab)) buildStats(content);
-        else if ("profile".equals(tab)) buildProfile(content);
+        if (tab == TabKind.HOME) buildHome(content);
+        else if (tab == TabKind.HISTORY) buildHistory(content);
+        else if (tab == TabKind.STATS) buildStats(content);
+        else if (tab == TabKind.PROFILE) buildProfile(content);
         staggerOnce(content); // entrada escalonada só na primeira construção
-        if (!"home".equals(tab)) return scroll;
+        if (tab != TabKind.HOME) return scroll;
         FrameLayout root = new FrameLayout(this);
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2237,7 +2323,7 @@ public class MainActivity extends Activity {
                         newCount, updatedCount, ok, true));
                 pullMascot.react(ok ? MascotView.CELEBRATE
                         : MascotView.SURPRISED, 1600);
-                reactAction(ok ? "sync_ok" : "sync_erro");
+                reactAction(ok ? ReactionKind.SYNC_OK : ReactionKind.SYNC_ERRO);
                 pullIndicator.performHapticFeedback(
                         HapticFeedbackConstants.VIRTUAL_KEY);
                 handler.postDelayed(new Runnable() {
@@ -2715,8 +2801,8 @@ public class MainActivity extends Activity {
     void setActiveProfile(Profile pr) {
         activeProfileId = pr.id;
         save();
-        dirty.add("home");
-        dirty.add("profile");
+        dirty.add(TabKind.HOME);
+        dirty.add(TabKind.PROFILE);
         refreshVisible();
         snack("Agora você está como " + pr.name);
     }
@@ -2755,7 +2841,7 @@ public class MainActivity extends Activity {
                 sheet.addView(textLink("Gerenciar perfis", new View.OnClickListener() {
                     public void onClick(View v) {
                         closeSheet(new Runnable() {
-                            public void run() { selectTab("profile"); }
+                            public void run() { selectTab(TabKind.PROFILE); }
                         });
                     }
                 }));
@@ -2767,7 +2853,7 @@ public class MainActivity extends Activity {
         LinearLayout r = row();
         r.setLayoutParams(rowLp());
         r.setPadding(0, dp(13), 0, dp(13));
-        r.addView(iconBadge(iconFor(t.cat), MINT_SOFT, PRIMARY, 44, 21));
+        r.addView(iconBadge(iconFor(t.catKind), MINT_SOFT, PRIMARY, 44, 21));
         LinearLayout mid = col();
         mid.setPadding(dp(13), 0, dp(10), 0);
         TextView d = wrapLabel(tvW(t.desc, 15.5f, INK, 600));
@@ -3000,20 +3086,20 @@ public class MainActivity extends Activity {
         // banco, sem sugestão empurrando para contar. Recategorizar
         // manualmente continua possível e a escolha vence.
         return countable(t)
-                && ("Outros".equals(t.cat)
+                && (t.catKind == CategoryKind.OUTROS
                         || (t.tags != null
-                                && t.tags.contains("confirmar-divida")));
+                                && TagKind.has(t.tagMask, TagKind.CONFIRMAR_DIVIDA)));
     }
 
     /** Texto curto da confirmação, sem modal e sem ruído na home. */
     String suggestionLabel(Tx t) {
         boolean confirmDebt = t.tags != null
-                && t.tags.contains("confirmar-divida");
-        if (confirmDebt && PluggyImport.CAT_DEBT.equals(t.suggestedCat)) {
+                && TagKind.has(t.tagMask, TagKind.CONFIRMAR_DIVIDA);
+        if (confirmDebt && t.suggestedCatKind == CategoryKind.DIVIDAS) {
             return "Parece pagamento de fatura externa. Contar como dívida?";
         }
         if (confirmDebt
-                && "Movimentação interna".equals(t.suggestedCat)) {
+                && t.suggestedCatKind == CategoryKind.MOVIMENTACAO_INTERNA) {
             return "É transferência para sua conta?";
         }
         return "Parece " + t.suggestedCat + ". Aplicar?";
@@ -3028,12 +3114,12 @@ public class MainActivity extends Activity {
         tags = PluggyImport.stripTag(tags, "rendimento-cofrinho");
         tags = PluggyImport.stripTag(tags, "cofrinho-fora-entradas");
         tags = PluggyImport.stripTag(tags, "instituicao-financeira");
-        if ("Movimentação interna".equals(t.cat)) {
+        if (t.catKind == CategoryKind.MOVIMENTACAO_INTERNA) {
             tags = PluggyImport.stripTag(tags, "divida-externa");
             if (!tags.contains("movimentacao-interna")) {
                 tags += ",movimentacao-interna";
             }
-        } else if (PluggyImport.CAT_DEBT.equals(t.cat)) {
+        } else if (t.catKind == CategoryKind.DIVIDAS) {
             tags = PluggyImport.stripTag(tags, "movimentacao-interna");
             tags = PluggyImport.stripTag(tags, "pagamento-fatura");
             if (!tags.contains("divida-externa")) {
@@ -3045,22 +3131,22 @@ public class MainActivity extends Activity {
             tags = PluggyImport.stripTag(tags, "resgate-cofrinho");
             tags = PluggyImport.stripTag(tags, "aplicacao-cofrinho");
             tags = PluggyImport.stripTag(tags, "conta-propria");
-            if ("Rendimentos".equals(t.cat)
+            if (t.catKind == CategoryKind.RENDIMENTOS
                     && !tags.contains("rendimento")) {
                 tags += ",rendimento";
             }
         }
-        t.tags = tags;
+        t.setTags(tags);
     }
 
     void applySuggestion(Tx t) {
         boolean confirmDebt = t.tags != null
-                && t.tags.contains("confirmar-divida");
+                && TagKind.has(t.tagMask, TagKind.CONFIRMAR_DIVIDA);
         boolean confirmYield = t.tags != null
-                && t.tags.contains("confirmar-rendimento");
-        t.cat = t.suggestedCat;
-        t.suggestedCat = "";
-        t.catSource = Categorizer.SRC_MANUAL;
+                && TagKind.has(t.tagMask, TagKind.CONFIRMAR_RENDIMENTO);
+        t.setCat(t.suggestedCat);
+        t.setSuggestedCat("");
+        t.catSource = CatSource.MANUAL;
         t.suggestionDismissed = false;
         if (t.catKey == null || t.catKey.isEmpty()) {
             t.catKey = Categorizer.extractKey(t.desc);
@@ -3101,33 +3187,33 @@ public class MainActivity extends Activity {
 
     /** Fora do aprendizado: movimentação interna, fatura, ajuste e caixinha. */
     boolean learnable(Tx t) {
-        if ("box".equals(t.kind) || "transfer".equals(t.kind)
-                || "fatura".equals(t.kind)) return false;
-        if ("Ajuste".equals(t.cat) || "Cartão de crédito".equals(t.cat)) return false;
+        if (t.kind == TxKind.BOX || t.kind == TxKind.TRANSFER
+                || t.kind == TxKind.FATURA) return false;
+        if (t.catKind == CategoryKind.AJUSTE || t.catKind == CategoryKind.CARTAO_CREDITO) return false;
         // Interna marcada na mão pode ser desfeita recategorizando;
         // interna detectada pelo import não vira categoria de gasto.
-        if ("Movimentação interna".equals(t.cat)) {
-            return Categorizer.SRC_MANUAL.equals(t.catSource)
-                    || Categorizer.SRC_LEARNED.equals(t.catSource);
+        if (t.catKind == CategoryKind.MOVIMENTACAO_INTERNA) {
+            return t.catSource == CatSource.MANUAL
+                    || t.catSource == CatSource.LEARNED;
         }
-        if (t.tags != null && (t.tags.contains("pagamento-fatura")
-                || t.tags.contains("ajuste-saldo"))) return false;
-        if (t.tags != null && t.tags.contains("movimentacao-interna")) {
-            return Categorizer.SRC_MANUAL.equals(t.catSource)
-                    || Categorizer.SRC_LEARNED.equals(t.catSource);
+        if (t.tags != null && (TagKind.has(t.tagMask, TagKind.PAGAMENTO_FATURA)
+                || TagKind.has(t.tagMask, TagKind.AJUSTE_SALDO))) return false;
+        if (TagKind.has(t.tagMask, TagKind.MOVIMENTACAO_INTERNA)) {
+            return t.catSource == CatSource.MANUAL
+                    || t.catSource == CatSource.LEARNED;
         }
         return true;
     }
 
     String catSourceLabel(Tx t) {
-        if (Categorizer.SRC_MANUAL.equals(t.catSource)) return "categoria sua";
-        if (Categorizer.SRC_LEARNED.equals(t.catSource)) {
+        if (t.catSource == CatSource.MANUAL) return "categoria sua";
+        if (t.catSource == CatSource.LEARNED) {
             return "categoria aprendida com você";
         }
-        if (Categorizer.SRC_AUTO.equals(t.catSource)) {
+        if (t.catSource == CatSource.AUTO) {
             return "categoria automática";
         }
-        if (Categorizer.SRC_SUGGESTED.equals(t.catSource)) {
+        if (t.catSource == CatSource.SUGGESTED) {
             return "categoria a confirmar";
         }
         return null;
@@ -3141,7 +3227,7 @@ public class MainActivity extends Activity {
     void openTxDetail(final Tx t, final View rowView) {
         openSheet(new SheetBuilder() {
             public void build(LinearLayout sheet) {
-                sheet.addView(iconBadge(iconFor(t.cat), MINT_SOFT, PRIMARY, 52, 25));
+                sheet.addView(iconBadge(iconFor(t.catKind), MINT_SOFT, PRIMARY, 52, 25));
                 addSpace(sheet, 12);
                 TextView title = wrapLabel(tvW(t.desc, 19, INK, 800));
                 sheet.addView(title);
@@ -3244,8 +3330,9 @@ public class MainActivity extends Activity {
                     saveBtn.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) {
                             final String newCat = selCat[0];
-                            final String chosenScope = key.isEmpty()
-                                    ? "only" : scope[0];
+                            final RecategorizeScope chosenScope = key.isEmpty()
+                                    ? RecategorizeScope.ONLY
+                                    : RecategorizeScope.fromKey(scope[0]);
                             final boolean auto = "auto".equals(mode[0]);
                             closeSheet(new Runnable() {
                                 public void run() {
@@ -3293,33 +3380,34 @@ public class MainActivity extends Activity {
      * os anteriores com a mesma chave, sem tocar em correção manual de
      * outro lançamento, valor, data ou conta.
      */
-    void recategorize(Tx t, String newCat, String scope, boolean auto) {
+    void recategorize(Tx t, String newCat, RecategorizeScope scope,
+                      boolean auto) {
         String key = t.catKey == null || t.catKey.isEmpty()
                 ? Categorizer.extractKey(t.desc) : t.catKey;
-        t.cat = newCat;
-        t.catSource = Categorizer.SRC_MANUAL;
-        t.suggestedCat = "";
+        t.setCat(newCat);
+        t.catSource = CatSource.MANUAL;
+        t.setSuggestedCat("");
         t.suggestionDismissed = false;
         t.catKey = key;
-        if ("Movimentação interna".equals(newCat)) auto = true;
+        if (CategoryKind.fromKey(newCat) == CategoryKind.MOVIMENTACAO_INTERNA) auto = true;
         syncCatTags(t);
         features().ensureCategoryExists(newCat);
         int changed = 0;
         String label = Categorizer.labelOf(key);
-        if (!"only".equals(scope) && !key.isEmpty() && learnable(t)) {
+        if (scope != RecategorizeScope.ONLY && !key.isEmpty() && learnable(t)) {
             Categorizer.Association assoc = Categorizer.learn(
                     features().catLearning, t.profileId, key, label, newCat,
                     t.income, auto, System.currentTimeMillis());
-            if ("both".equals(scope)) {
+            if (scope == RecategorizeScope.BOTH) {
                 changed = applyAssociationToExisting(assoc, false);
             }
         }
         features().save();
         save();
         onDataChanged();
-        if ("only".equals(scope) || key.isEmpty()) {
+        if (scope == RecategorizeScope.ONLY || key.isEmpty()) {
             snack("Categoria salva: " + newCat);
-        } else if ("both".equals(scope)) {
+        } else if (scope == RecategorizeScope.BOTH) {
             snack("Aprendi: " + label + " é " + newCat
                     + (changed > 0
                             ? " • " + changed + " anteriores atualizados" : ""));
@@ -3341,24 +3429,24 @@ public class MainActivity extends Activity {
             if (!assoc.profileId.equals(t.profileId)) continue;
             if (t.income != assoc.income) continue;
             if (!learnable(t)) continue;
-            if (Categorizer.SRC_MANUAL.equals(t.catSource)) continue;
+            if (t.catSource == CatSource.MANUAL) continue;
             String key = t.catKey == null || t.catKey.isEmpty()
                     ? Categorizer.extractKey(t.desc) : t.catKey;
             if (!assoc.key.equals(key)) continue;
-            if (assoc.auto || "Movimentação interna".equals(assoc.cat)) {
+            if (assoc.auto || assoc.catKind == CategoryKind.MOVIMENTACAO_INTERNA) {
                 if (!assoc.cat.equals(t.cat)
-                        || !Categorizer.SRC_LEARNED.equals(t.catSource)) {
-                    t.cat = assoc.cat;
-                    t.catSource = Categorizer.SRC_LEARNED;
-                    t.suggestedCat = "";
+                        || t.catSource != CatSource.LEARNED) {
+                    t.setCat(assoc.cat);
+                    t.catSource = CatSource.LEARNED;
+                    t.setSuggestedCat("");
                     t.catKey = key;
                     syncCatTags(t);
                     changed++;
                 }
-            } else if ("Outros".equals(t.cat)
+            } else if (t.catKind == CategoryKind.OUTROS
                     && !assoc.cat.equals(t.suggestedCat)) {
-                t.suggestedCat = assoc.cat;
-                t.catSource = Categorizer.SRC_SUGGESTED;
+                t.setSuggestedCat(assoc.cat);
+                t.catSource = CatSource.SUGGESTED;
                 t.suggestionDismissed = false;
                 t.catKey = key;
                 changed++;
@@ -3378,12 +3466,12 @@ public class MainActivity extends Activity {
                                 .withEndAction(new Runnable() {
                                     public void run() {
                                         txs.remove(t);
-                                        if ("openfinance".equals(t.kind)) {
+                                        if (t.kind == TxKind.OPENFINANCE) {
                                             OpenFinance.addTombstone(prefs, t.refId);
                                         }
-                                        if ("fixed".equals(t.kind)) {
+                                        if (t.kind == TxKind.FIXED) {
                                             for (FixedCost fc : fixedCosts) {
-                                                java.util.Iterator<Map.Entry<String, Long>> it =
+                                                java.util.Iterator<Map.Entry<Integer, Long>> it =
                                                         fc.paidTxByMonth.entrySet().iterator();
                                                 while (it.hasNext()) {
                                                     if (it.next().getValue().longValue() == t.id) it.remove();
@@ -3395,14 +3483,18 @@ public class MainActivity extends Activity {
                                         snack("Lançamento excluído", "Desfazer", new Runnable() {
                                             public void run() {
                                                 txs.add(t);
-                                                if ("openfinance".equals(t.kind)) {
+                                                if (t.kind == TxKind.OPENFINANCE) {
                                                     OpenFinance.removeTombstone(prefs, t.refId);
                                                 }
-                                                if ("fixed".equals(t.kind) && t.refId.contains(":")) {
+                                                if (t.kind == TxKind.FIXED && t.refId.contains(":")) {
                                                     String fid = t.refId.substring(0, t.refId.indexOf(':'));
                                                     String mkey = t.refId.substring(t.refId.indexOf(':') + 1);
+                                                    int mk = MonthKeys.parseKey(mkey);
                                                     for (FixedCost fc : fixedCosts) {
-                                                        if (fc.id.equals(fid)) fc.paidTxByMonth.put(mkey, t.id);
+                                                        if (fc.id.equals(fid)) {
+                                                            if (mk >= 0) fc.paidTxByMonth.put(mk, t.id);
+                                                            else fc.paidUnknownByMonth.put(mkey, t.id);
+                                                        }
                                                     }
                                                 }
                                                 sortTxs();
@@ -3572,7 +3664,7 @@ public class MainActivity extends Activity {
 
     /** Atualiza valores + bloco dinâmico da home, sem tocar no resto da página. */
     void refreshHome() {
-        dirty.remove("home");
+        dirty.remove(TabKind.HOME);
         if (homeBalValue == null) return;
         if (homeGreetName != null) homeGreetName.setText("Olá, " + activeProfile().name);
         if (homeAvatar != null) fillAvatar(homeAvatar, activeProfile(), 44);
@@ -3760,7 +3852,7 @@ public class MainActivity extends Activity {
             homeDynamic.addView(list);
             addSpace(homeDynamic, 6);
             homeDynamic.addView(textLink("Ver extrato completo", new View.OnClickListener() {
-                public void onClick(View v) { selectTab("history"); }
+                public void onClick(View v) { selectTab(TabKind.HISTORY); }
             }));
         }
     }
@@ -3866,11 +3958,11 @@ public class MainActivity extends Activity {
         historyList = col();
         c.addView(historyList);
         fillHistoryList();
-        dirty.remove("history");
+        dirty.remove(TabKind.HISTORY);
     }
 
     void refreshHistoryList(boolean fade) {
-        dirty.remove("history");
+        dirty.remove(TabKind.HISTORY);
         if (historyList == null) return;
         fillHistoryList();
         if (fade) {
@@ -4171,12 +4263,12 @@ public class MainActivity extends Activity {
                 if (d.isEmpty()) d = pendingIncome ? "Entrada" : "Gasto";
                 Tx savedTx = addTx(pendingIncome, cents, d, selectedCat, System.currentTimeMillis());
                 savedTx.accountId = formAccount[0];
-                savedTx.tags = tagsInput.getText().toString().trim();
+                savedTx.setTags(tagsInput.getText().toString().trim());
                 save();
                 boolean wasIncome = pendingIncome;
                 onDataChanged();
                 closeOverlay();
-                reactAction(wasIncome ? "entrada" : "gasto");
+                reactAction(wasIncome ? ReactionKind.ENTRADA : ReactionKind.GASTO);
                 snack(wasIncome ? "Entrada salva" : "Gasto salvo");
             }
         });
@@ -4360,10 +4452,31 @@ public class MainActivity extends Activity {
     };
 
     int catColor(String cat) {
-        for (int i = 0; i < CATEGORIES.length; i++) {
-            if (CATEGORIES[i].equals(cat)) return CAT_PALETTE[i % CAT_PALETTE.length];
+        return catColor(CategoryKind.fromKey(cat));
+    }
+
+    int catColor(CategoryKind cat) {
+        // mesma ordem de CATEGORIES, sem comparar string por leitura
+        switch (cat) {
+            case SALARIO_FREELA: return CAT_PALETTE[0];
+            case MERCADO: return CAT_PALETTE[1];
+            case ALIMENTACAO_DELIVERY: return CAT_PALETTE[2];
+            case TRANSPORTE: return CAT_PALETTE[3];
+            case MORADIA: return CAT_PALETTE[4];
+            case CONTAS: return CAT_PALETTE[5];
+            case STREAMING: return CAT_PALETTE[6];
+            case COMPRAS_ONLINE: return CAT_PALETTE[7];
+            case LAZER: return CAT_PALETTE[0];
+            case SAUDE: return CAT_PALETTE[1];
+            case BELEZA: return CAT_PALETTE[2];
+            case EDUCACAO: return CAT_PALETTE[3];
+            case TAXAS: return CAT_PALETTE[4];
+            case JOGOS_DE_AZAR: return CAT_PALETTE[5];
+            case DIVIDAS: return CAT_PALETTE[6];
+            case RENDIMENTOS: return CAT_PALETTE[7];
+            case OUTROS: return CAT_PALETTE[0];
+            default: return CAT_PALETTE[7];
         }
-        return CAT_PALETTE[7];
     }
 
     /** v18: seleção da rosca — 1 toque destaca, 2 toques abrem o detalhe. */
@@ -4627,11 +4740,11 @@ public class MainActivity extends Activity {
         statsDynamic = col();
         c.addView(statsDynamic);
         fillStats(true);
-        dirty.remove("stats");
+        dirty.remove(TabKind.STATS);
     }
 
     void refreshStats() {
-        dirty.remove("stats");
+        dirty.remove(TabKind.STATS);
         if (statsDynamic == null) return;
         fillStats(false);
     }
@@ -4672,19 +4785,19 @@ public class MainActivity extends Activity {
         Calendar end = Calendar.getInstance(PluggyImport.TZ_BR);
         end.setTimeInMillis(start.getTimeInMillis());
         String label;
-        if ("mes_passado".equals(statsPeriod)) {
+        if (statsPeriod == StatsPeriod.LAST_MONTH) {
             start.set(Calendar.DAY_OF_MONTH, 1);
             start.add(Calendar.MONTH, -1);
             end.setTimeInMillis(start.getTimeInMillis());
             end.add(Calendar.MONTH, 1);
             label = "mês passado";
-        } else if ("3meses".equals(statsPeriod)) {
+        } else if (statsPeriod == StatsPeriod.MONTHS_3) {
             start.set(Calendar.DAY_OF_MONTH, 1);
             start.add(Calendar.MONTH, -2);
             end.setTimeInMillis(start.getTimeInMillis());
             end.add(Calendar.MONTH, 3);
             label = "últimos 3 meses";
-        } else if ("ano".equals(statsPeriod)) {
+        } else if (statsPeriod == StatsPeriod.YEAR) {
             start.set(Calendar.MONTH, 0);
             start.set(Calendar.DAY_OF_MONTH, 1);
             end.setTimeInMillis(start.getTimeInMillis());
@@ -4738,16 +4851,21 @@ public class MainActivity extends Activity {
 
         // seletor de período (abas de texto com indicador, sem pílulas)
         {
-            String[][] periods = {{"mes", "Este mês"}, {"mes_passado", "Mês passado"},
-                    {"3meses", "3 meses"}, {"ano", "Este ano"}};
+            StatsPeriod[] periodKinds = {StatsPeriod.MONTH,
+                    StatsPeriod.LAST_MONTH, StatsPeriod.MONTHS_3,
+                    StatsPeriod.YEAR};
+            String[] periodLabels = {"Este mês", "Mês passado",
+                    "3 meses", "Este ano"};
             LinearLayout tabs = row();
-            for (final String[] pr : periods) {
-                boolean sel = pr[0].equals(statsPeriod);
+            for (int pi = 0; pi < periodKinds.length; pi++) {
+                final StatsPeriod prKind = periodKinds[pi];
+                final String prLabel = periodLabels[pi];
+                boolean sel = prKind == statsPeriod;
                 LinearLayout tab = col();
                 tab.setGravity(Gravity.CENTER);
                 tab.setMinimumHeight(dp(44));
                 tab.setPadding(0, dp(6), 0, dp(2));
-                TextView lab = fitMoney(tvW(pr[1], 14, sel ? PRIMARY : MUTED, sel ? 700 : 500), 14);
+                TextView lab = fitMoney(tvW(prLabel, 14, sel ? PRIMARY : MUTED, sel ? 700 : 500), 14);
                 lab.setGravity(Gravity.CENTER);
                 tab.addView(lab);
                 addSpace(tab, 7);
@@ -4759,8 +4877,8 @@ public class MainActivity extends Activity {
                 pressEffect(tab);
                 tab.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
-                        if (pr[0].equals(statsPeriod)) return;
-                        statsPeriod = pr[0];
+                        if (prKind == statsPeriod) return;
+                        statsPeriod = prKind;
                         statsChartAnimated = false;
                         lastStatsShown = Long.MIN_VALUE;
                         fillStats(false);
@@ -4769,7 +4887,7 @@ public class MainActivity extends Activity {
                 // Peso proporcional ao rótulo: "Mês passado" ganha mais
                 // largura que "3 meses" e nenhum corta no meio.
                 tabs.addView(tab, new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, pr[1].length()));
+                        ViewGroup.LayoutParams.WRAP_CONTENT, prLabel.length()));
             }
             statsDynamic.addView(tabs);
             addSpace(statsDynamic, 26);
@@ -5014,7 +5132,7 @@ public class MainActivity extends Activity {
         {
             long fixedPaid = 0;
             for (Tx t : txs) {
-                if (!t.income && t.ts >= rangeFrom && t.ts < rangeTo && "fixed".equals(t.kind)) fixedPaid += t.cents;
+                if (!t.income && t.ts >= rangeFrom && t.ts < rangeTo && t.kind == TxKind.FIXED) fixedPaid += t.cents;
             }
             long variable = Math.max(0, out - fixedPaid);
             statsDynamic.addView(sectionHeading("Fixos x variáveis"));
@@ -5186,7 +5304,7 @@ public class MainActivity extends Activity {
             if (cat != null && !cat.equals(t.cat)) continue;
             if (profileId != null && !profileId.equals(t.profileId)) continue;
             if (income != null && t.income != income.booleanValue()) continue;
-            if (!countable(t) && !"box".equals(t.kind)) continue;
+            if (!countable(t) && t.kind != TxKind.BOX) continue;
             out.add(t);
         }
         return out;
@@ -5426,7 +5544,7 @@ public class MainActivity extends Activity {
         List<Tx> variable = new ArrayList<Tx>();
         long fixedTotal = 0, varTotal = 0;
         for (Tx t : txsInRange(from, to, null, null, false)) {
-            if ("fixed".equals(t.kind)) { fixed.add(t); fixedTotal += t.cents; }
+            if (t.kind == TxKind.FIXED) { fixed.add(t); fixedTotal += t.cents; }
             else { variable.add(t); varTotal += t.cents; }
         }
         LinearLayout c = col();
@@ -5841,21 +5959,22 @@ public class MainActivity extends Activity {
     AssistantBrain brain;
     GenerativeBrain generativeBrain;
     BiboIntentEngine biboIntents;
-    String lastIntent = null;
+    IntentKind lastIntent = null;
+    String lastIntentName = ""; // nome bruto só p/ expansão/rótulo
     AssistantBrain.Entities lastEntities = null;
     // v13: autonomia — anti-repetição, clarificação, aprendizado pessoal
     String lastQuestion = null;
     String lastAssistantAnswer = null;
-    String forcedIntent = null;
+    IntentKind forcedIntent = null;
     String pendingClarifyQuestion = null;
-    List<String> pendingClarifyIntents = null;
+    List<IntentKind> pendingClarifyIntents = null;
     // v15: oferta feita pelo assistente aguardando confirmação ("Quer que eu
     // monte um plano...?" -> "Sim" executa o plano, nunca encerra genérico)
-    String pendingOffer = null;
+    OfferKind pendingOffer = null;
     // 1.0.1: contexto comparativo (família/direção/métrica da última
     // pergunta) para continuações como "e quem gastou menos?" e
     // "e o contrário?" responderem o que foi perguntado.
-    String lastCompFamily = null;
+    ComparativeFamily lastCompFamily = ComparativeFamily.NONE;
     int lastCompDir = ComparativeBrain.NONE;
     boolean lastCompIncome = false;
 
@@ -5888,19 +6007,19 @@ public class MainActivity extends Activity {
         if (hit == null || hit.margin < 0.35 || hit.score < 1.2) return null;
         // 1.7.0: recorte do Pix só quando a pessoa fala Pix. Sem a
         // palavra, "quanto entrou/saiu" é o fluxo do mês inteiro.
-        if ((hit.handler.equals("power:pix_entrada")
-                || hit.handler.equals("power:pix_saida"))
+        if ((hit.powerKey == PowerKey.PIX_ENTRADA
+                || hit.powerKey == PowerKey.PIX_SAIDA)
                 && !norm.contains("pix")) return null;
         // conceito x calculadora: número na pergunta pede conta,
         // "o que é" pede explicação.
         boolean hasNumber = q.matches(".*\\d.*");
-        if (hit.handler.startsWith("calc:") && !hasNumber
+        if (hit.handlerKind == HandlerKind.CALC && !hasNumber
                 && (norm.startsWith("o que e") || norm.contains("conceito"))) return null;
         String ans = null;
-        if (hit.handler.startsWith("power:")) {
-            ans = BiboPowers.answer(hit.handler.substring(6), biboContext(), q);
-        } else if (hit.handler.startsWith("calc:")) {
-            ans = BiboCalc.answer(hit.handler.substring(5), q);
+        if (hit.handlerKind == HandlerKind.POWER) {
+            ans = BiboPowers.answer(hit.powerKey, biboContext(), q);
+        } else if (hit.handlerKind == HandlerKind.CALC) {
+            ans = BiboCalc.answer(hit.calcKey, q);
         } else if (hit.answer != null && !hit.answer.isEmpty()) {
             ans = hit.answer;
             // educação/ajuda/social: resposta longa ganha respiro
@@ -5914,7 +6033,8 @@ public class MainActivity extends Activity {
             }
         }
         if (ans == null) return null;
-        lastIntent = hit.name;
+        lastIntent = IntentKind.fromKey(hit.name);
+        lastIntentName = hit.name;
         return ans;
     }
 
@@ -5924,15 +6044,14 @@ public class MainActivity extends Activity {
      * Pix. Correção do print do Fernando na 1.6.0.
      */
     String flowAnswer(String q) {
-        String flow = BiboPowers.genericFlow(q);
+        PowerKey flow = BiboPowers.genericFlow(q);
         if (flow == null) return null;
         BiboPowers.Context ctx = biboContext();
         ctx.accountsBalance = balance();
-        String key = flow.equals("in") ? "fluxo_entrada"
-                : flow.equals("out") ? "fluxo_saida" : "fluxo_sobra";
-        String ans = BiboPowers.answer(key, ctx, q);
+        String ans = BiboPowers.answer(flow, ctx, q);
         if (ans == null) return null;
-        lastIntent = key;
+        lastIntent = IntentKind.FLUXO_CAIXA;
+        lastIntentName = flow.key;
         if (inMultiIntent) return ans;
         return pick("Olhei aqui pra ti: ", "Confere comigo: ",
                 "Fechei a conta aqui: ")
@@ -5984,40 +6103,41 @@ public class MainActivity extends Activity {
     }
 
     /** [início, fimExclusivo] + rótulo do período pedido. */
-    Object[] periodRange(String period) {
+    Object[] periodRange(PeriodKind period, int periodMonth) {
         Calendar now = Calendar.getInstance(PluggyImport.TZ_BR);
         Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
         Calendar end = Calendar.getInstance(PluggyImport.TZ_BR);
         String label = "neste mês";
-        if (period == null) period = "mes";
-        if ("hoje".equals(period)) {
+        if (period == null) period = PeriodKind.MES;
+        if (period == PeriodKind.HOJE) {
             start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
             start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
             end.setTimeInMillis(start.getTimeInMillis());
             end.add(Calendar.DAY_OF_MONTH, 1);
             label = "hoje";
-        } else if ("ontem".equals(period)) {
+        } else if (period == PeriodKind.ONTEM) {
             start.add(Calendar.DAY_OF_MONTH, -1);
             start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
             start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
             end.setTimeInMillis(start.getTimeInMillis());
             end.add(Calendar.DAY_OF_MONTH, 1);
             label = "ontem";
-        } else if ("semana".equals(period) || "semana_passada".equals(period)) {
+        } else if (period == PeriodKind.SEMANA
+                || period == PeriodKind.SEMANA_PASSADA) {
             int dow = start.get(Calendar.DAY_OF_WEEK); // 1=domingo
             int back = (dow + 5) % 7; // até segunda
             start.add(Calendar.DAY_OF_MONTH, -back);
-            if ("semana_passada".equals(period)) start.add(Calendar.DAY_OF_MONTH, -7);
+            if (period == PeriodKind.SEMANA_PASSADA) start.add(Calendar.DAY_OF_MONTH, -7);
             start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
             start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
             end.setTimeInMillis(start.getTimeInMillis());
             end.add(Calendar.DAY_OF_MONTH, 7);
-            label = "semana".equals(period) ? "nesta semana" : "na semana passada";
-        } else if ("30dias".equals(period)) {
+            label = period == PeriodKind.SEMANA ? "nesta semana" : "na semana passada";
+        } else if (period == PeriodKind.DIAS_30) {
             start.add(Calendar.DAY_OF_MONTH, -30);
             end.add(Calendar.DAY_OF_MONTH, 1);
             label = "nos últimos 30 dias";
-        } else if ("ano".equals(period)) {
+        } else if (period == PeriodKind.ANO) {
             start.set(Calendar.MONTH, 0);
             start.set(Calendar.DAY_OF_MONTH, 1);
             start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
@@ -6025,8 +6145,9 @@ public class MainActivity extends Activity {
             end.setTimeInMillis(start.getTimeInMillis());
             end.add(Calendar.YEAR, 1);
             label = "neste ano";
-        } else if (period.startsWith("mes_nome:")) {
-            int m = Integer.parseInt(period.substring(9));
+        } else if (period == PeriodKind.MES_NOMEADO
+                && periodMonth >= 1 && periodMonth <= 12) {
+            int m = periodMonth - 1; // dezembro: 12 -> Calendar 11
             int year = now.get(Calendar.YEAR);
             if (m > now.get(Calendar.MONTH)) year--;
             start.set(Calendar.YEAR, year);
@@ -6039,7 +6160,7 @@ public class MainActivity extends Activity {
             String[] names = {"janeiro", "fevereiro", "março", "abril", "maio", "junho",
                     "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"};
             label = "em " + names[m];
-        } else if ("mes_passado".equals(period)) {
+        } else if (period == PeriodKind.MES_PASSADO) {
             start.set(Calendar.DAY_OF_MONTH, 1);
             start.add(Calendar.MONTH, -1);
             start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
@@ -6095,7 +6216,7 @@ public class MainActivity extends Activity {
     }
 
     // proposta de ação vinda da conversa (confirmada em sheet customizado)
-    String pendingActionType = null; // gasto|entrada|fixo|caixinha_guardar|caixinha_retirar
+    ActionType pendingActionType = null;
     long pendingCents = 0;
     long pendingTs = 0;
     String pendingCat = null;
@@ -6122,7 +6243,7 @@ public class MainActivity extends Activity {
     }
 
     void restorePendingAction(Object[] s) {
-        pendingActionType = (String) s[0];
+        pendingActionType = (ActionType) s[0];
         pendingCents = (Long) s[1];
         pendingTs = (Long) s[2];
         pendingCat = (String) s[3];
@@ -6168,7 +6289,7 @@ public class MainActivity extends Activity {
     // lançado nem descartado: o Bibo pergunta e a resposta curta retoma
     // a frase original ("soma", "separado", "foi entrada", "mercado").
     String pendingInformalOriginal = null;
-    String pendingInformalKind = null;
+    AmbiguityKind pendingInformalKind = null;
     boolean inInformal = false;
 
     String informalAmbiguityAnswer(String original, InformalFinance.Result r) {
@@ -6179,14 +6300,14 @@ public class MainActivity extends Activity {
             if (i > 0) values.append(i == r.ambiguityValues.size() - 1 ? " e " : ", ");
             values.append(money(r.ambiguityValues.get(i)));
         }
-        if ("valores_mesma_categoria".equals(r.ambiguityKind)) {
+        if (AmbiguityKind.VALORES_MESMA_CATEGORIA == r.ambiguityKind) {
             long sum = 0;
             for (Long v : r.ambiguityValues) sum += v;
             return "Peguei " + values + " em " + r.ambiguityDetail
                     + ", mas não vou chutar: tu quer que eu **some** num lançamento só de "
                     + money(sum) + " ou lance **separado**? Não lancei nada ainda.";
         }
-        if ("direcao".equals(r.ambiguityKind)) {
+        if (AmbiguityKind.DIRECAO == r.ambiguityKind) {
             return "Peguei " + values + ", mas não sei se **entrou** ou **saiu**. "
                     + "Foi entrada ou gasto? Não lancei nada ainda.";
         }
@@ -6220,8 +6341,8 @@ public class MainActivity extends Activity {
     String informalPrevalidate(String original, InformalFinance.Result r) {
         long projectedBalance = balance();
         for (InformalFinance.Action a : r.actions) {
-            if ("caixinha_guardar".equals(a.type)
-                    || "caixinha_retirar".equals(a.type)) {
+            if (a.type == ActionType.BOX_SAVE
+                    || a.type == ActionType.BOX_WITHDRAW) {
                 Box bx = null;
                 String norm = AssistantBrain.normalize(original);
                 for (Box b : boxes) {
@@ -6230,27 +6351,27 @@ public class MainActivity extends Activity {
                 if (bx == null && boxes.size() == 1) bx = boxes.get(0);
                 if (bx == null) {
                     pendingInformalOriginal = original;
-                    pendingInformalKind = "caixinha";
+                    pendingInformalKind = AmbiguityKind.CAIXINHA;
                     return boxes.isEmpty()
                             ? "Peguei " + money(a.cents) + " pra caixinha, mas tu ainda não tem caixinha criada. Cria uma na tela inicial que eu guardo. Não lancei nada ainda."
                             : "Peguei " + money(a.cents) + " pra caixinha, mas de qual? Tu tem: "
                             + boxNamesList() + ". Não lancei nada ainda.";
                 }
-                a.description = ("caixinha_guardar".equals(a.type)
+                a.description = (a.type == ActionType.BOX_SAVE
                         ? "Guardado na caixinha " : "Retirada da caixinha ") + bx.name;
-                a.category = "Caixinha";
+                a.setCategory("Caixinha");
                 // guarda a caixinha escolhida na descrição; o id vai no
                 // slot de confirmação pela busca do nome ao enfileirar
-                if ("caixinha_guardar".equals(a.type) && a.cents > projectedBalance) {
+                if (a.type == ActionType.BOX_SAVE && a.cents > projectedBalance) {
                     return "Teu saldo projetado é " + money(projectedBalance)
                             + ", não cabe guardar " + money(a.cents)
                             + " agora. Não lancei nada ainda.";
                 }
-                if ("caixinha_retirar".equals(a.type) && a.cents > boxSaved(bx)) {
+                if (a.type == ActionType.BOX_WITHDRAW && a.cents > boxSaved(bx)) {
                     return "Em " + bx.name + " só há " + money(boxSaved(bx))
                             + " guardado. Não lancei nada ainda.";
                 }
-                projectedBalance += "caixinha_retirar".equals(a.type) ? a.cents : -a.cents;
+                projectedBalance += a.type == ActionType.BOX_WITHDRAW ? a.cents : -a.cents;
                 continue;
             }
             FixedCost fc = informalFixedMatch(a);
@@ -6261,19 +6382,19 @@ public class MainActivity extends Activity {
                 }
                 if (a.cents > 0 && a.cents != fc.cents) {
                     pendingInformalOriginal = original;
-                    pendingInformalKind = "fixo_valor";
+                    pendingInformalKind = AmbiguityKind.FIXO_VALOR;
                     return "Peguei " + money(a.cents) + " em " + a.description
                             + ", mas teu custo fixo " + fc.name + " é de "
                             + money(fc.cents) + ". Lanço como gasto avulso de "
                             + money(a.cents) + " ou marco o fixo como pago? "
                             + "Não lancei nada ainda.";
                 }
-                a.type = "fixo";
+                a.type = ActionType.FIXED;
                 a.cents = fc.cents;
-                a.category = fc.cat;
+                a.setCategory(fc.cat);
                 a.description = fc.name;
             }
-            if ("fixo".equals(a.type) && fc == null) {
+            if (a.type == ActionType.FIXED && fc == null) {
                 return "Peguei o pagamento de " + a.description
                         + ", mas não achei esse custo fixo cadastrado nem um valor. "
                         + "Me fala o valor que eu lanço como gasto. Não lancei nada ainda.";
@@ -6283,21 +6404,117 @@ public class MainActivity extends Activity {
         return null;
     }
 
+
+    /** Timestamp da ação informal: data citada > deslocamento > agora. */
+    long informalActionTs(InformalFinance.Action a) {
+        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
+        if (a.explicitDay > 0) {
+            int year = a.explicitYear > 0 ? a.explicitYear
+                    : cal.get(Calendar.YEAR);
+            int month = a.explicitMonth >= 1 && a.explicitMonth <= 12
+                    ? a.explicitMonth : cal.get(Calendar.MONTH) + 1;
+            // "dia 28" falado no dia 5 com verbo passado costuma ser
+            // o mês anterior; sem mês citado, não lança no futuro.
+            if (a.explicitMonth == 0 && a.explicitYear == 0
+                    && a.explicitDay > cal.get(Calendar.DAY_OF_MONTH)) {
+                month--;
+                if (month < 1) { month = 12; year--; }
+            }
+            if (a.explicitMonth > 0 && a.explicitYear == 0
+                    && month > cal.get(Calendar.MONTH) + 1) {
+                year--; // "5 de dezembro" em janeiro é o dezembro passado
+            }
+            cal.set(Calendar.YEAR, year);
+            cal.set(Calendar.MONTH, month - 1); // dezembro: 12 -> 11
+            int maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
+            cal.set(Calendar.DAY_OF_MONTH,
+                    Math.max(1, Math.min(a.explicitDay, maxDay)));
+            cal.set(Calendar.HOUR_OF_DAY, 12);
+            cal.set(Calendar.MINUTE, 0);
+            cal.set(Calendar.SECOND, 0);
+            cal.set(Calendar.MILLISECOND, 0);
+            return cal.getTimeInMillis();
+        }
+        if (a.hasDayOffset) {
+            cal.add(Calendar.DAY_OF_MONTH, a.dayOffset);
+            // mantém a hora atual no dia alvo (ontem/anteontem/amanhã)
+            return cal.getTimeInMillis();
+        }
+        if (a.period == PeriodKind.ONTEM) {
+            cal.add(Calendar.DAY_OF_MONTH, -1);
+            return cal.getTimeInMillis();
+        }
+        return System.currentTimeMillis();
+    }
+
+    /** Rótulo curto de quando, só quando não é hoje. */
+    String informalWhenLabel(InformalFinance.Action a) {
+        if (a.explicitDay > 0) {
+            return ", dia " + a.explicitDay
+                    + (a.explicitMonth >= 1 && a.explicitMonth <= 12
+                    ? "/" + a.explicitMonth : "");
+        }
+        if (!a.hasDayOffset) {
+            return a.period == PeriodKind.ONTEM ? ", ontem" : "";
+        }
+        switch (a.dayOffset) {
+            case 0: return ", hoje";
+            case -1: return ", ontem";
+            case -2: return ", anteontem";
+            case 1: return ", amanhã";
+            case 2: return ", depois de amanhã";
+            default:
+                return a.dayOffset < 0
+                        ? ", há " + (-a.dayOffset) + " dias"
+                        : ", daqui a " + a.dayOffset + " dias";
+        }
+    }
+
+    /** Frase do que foi suprimido (nunca em silêncio). */
+    String informalSuppressedLine(InformalFinance.Result r) {
+        if (!r.hasSuppressed()) return null;
+        StringBuilder what = new StringBuilder();
+        for (int i = 0; i < r.suppressedValues.size(); i++) {
+            if (i > 0) what.append(i == r.suppressedValues.size() - 1
+                    ? " e " : ", ");
+            what.append(money(r.suppressedValues.get(i)));
+            String label = i < r.suppressedLabels.size()
+                    ? r.suppressedLabels.get(i) : "";
+            if (label != null && !label.isEmpty()) {
+                what.append(" de ").append(label);
+            }
+        }
+        if (r.alreadyRegistered) {
+            return what.length() > 0
+                    ? "Beleza, " + what + " já tá registrado então: "
+                    + "não lancei de novo pra não duplicar."
+                    : "Beleza, já tá registrado então: não lancei de novo "
+                    + "pra não duplicar.";
+        }
+        if (r.cancelled) {
+            return what.length() > 0
+                    ? "Fechado: não lancei " + what + ", como tu pediu."
+                    : "Fechado: não lancei nada, como tu pediu.";
+        }
+        return what.length() > 0
+                ? "Entendi: " + what + " não entrou, então não lancei."
+                : "Entendi: não lancei nada.";
+    }
+
     void queueInformalActions(InformalFinance.Result r) {
         pendingActionQueue.clear();
         for (InformalFinance.Action a : r.actions) {
             String ref = null;
-            if (a.type.startsWith("caixinha")) {
+            if (a.type == ActionType.BOX_SAVE
+                    || a.type == ActionType.BOX_WITHDRAW) {
                 for (Box b : boxes) {
                     if (a.description.endsWith(b.name)) ref = b.id;
                 }
-            } else if ("fixo".equals(a.type)) {
+            } else if (a.type == ActionType.FIXED) {
                 FixedCost fc = informalFixedMatch(a);
                 if (fc != null) ref = fc.id;
             }
-            long ts = "ontem".equals(a.period)
-                    ? System.currentTimeMillis() - 24L * 3600 * 1000
-                    : System.currentTimeMillis();
+            long ts = informalActionTs(a);
             pendingActionQueue.add(new Object[]{a.type, a.cents, ts,
                     a.category, a.description, ref});
         }
@@ -6307,20 +6524,23 @@ public class MainActivity extends Activity {
     }
 
     String informalActionLine(InformalFinance.Action a) {
-        if ("caixinha_guardar".equals(a.type)) {
-            return "guardar " + money(a.cents) + " — " + a.description;
+        if (a.type == ActionType.BOX_SAVE) {
+            return "guardar " + money(a.cents) + " — " + a.description
+                    + informalWhenLabel(a);
         }
-        if ("caixinha_retirar".equals(a.type)) {
-            return "retirar " + money(a.cents) + " — " + a.description;
+        if (a.type == ActionType.BOX_WITHDRAW) {
+            return "retirar " + money(a.cents) + " — " + a.description
+                    + informalWhenLabel(a);
         }
-        if ("fixo".equals(a.type)) {
-            return "marcar " + a.description + " como pago, " + money(a.cents);
+        if (a.type == ActionType.FIXED) {
+            return "marcar " + a.description + " como pago, " + money(a.cents)
+                    + informalWhenLabel(a);
         }
         return (a.income ? "entrada de " : "gasto de ") + money(a.cents)
                 + " em " + a.category
                 + (a.description != null && !a.description.equals(a.category)
                 ? " (" + a.description + ")" : "")
-                + ("ontem".equals(a.period) ? ", ontem" : "");
+                + informalWhenLabel(a);
     }
 
     /** Pergunta final respondida com projeção condicional clara. */
@@ -6329,8 +6549,8 @@ public class MainActivity extends Activity {
         String norm = AssistantBrain.normalize(q.text);
         long inActions = 0, outActions = 0, saveActions = 0, withdrawActions = 0;
         for (InformalFinance.Action a : r.actions) {
-            if ("caixinha_guardar".equals(a.type)) saveActions += a.cents;
-            else if ("caixinha_retirar".equals(a.type)) withdrawActions += a.cents;
+            if (a.type == ActionType.BOX_SAVE) saveActions += a.cents;
+            else if (a.type == ActionType.BOX_WITHDRAW) withdrawActions += a.cents;
             else if (a.income) inActions += a.cents;
             else outActions += a.cents;
         }
@@ -6368,11 +6588,12 @@ public class MainActivity extends Activity {
             List<String> empty = new ArrayList<String>();
             AssistantBrain.Entities e = brain().extract(q.text, empty, empty, empty);
             String cat = e.categories.isEmpty() ? null : e.categories.get(0);
-            Object[] range = periodRange(e.period);
+            Object[] range = periodRange(e.period, e.periodMonth);
             long base = sumFiltered(false, (Long) range[0], (Long) range[1], cat, null);
             long add = 0;
             for (InformalFinance.Action a : r.actions) {
-                if (!a.income && !a.type.startsWith("caixinha")
+                if (!a.income && a.type != ActionType.BOX_SAVE
+                        && a.type != ActionType.BOX_WITHDRAW
                         && (cat == null || cat.equals(a.category))) add += a.cents;
             }
             return "Se confirmar tudo, tu gastou " + money(base + add)
@@ -6397,7 +6618,36 @@ public class MainActivity extends Activity {
     String informalAnswer(String original, InformalFinance.Result r) {
         if (r == null || !r.handled) return null;
         if (r.hasAmbiguity()) return informalAmbiguityAnswer(original, r);
-        if (r.actions.isEmpty()) return null;
+        if (r.actions.isEmpty()) {
+            // negação/cancelamento/já registrado: responde, nunca some.
+            // Pergunta pura (ex.: saldo com vocativo) segue o caminho
+            // normal, que sabe responder o número.
+            String suppressed = informalSuppressedLine(r);
+            if (suppressed == null) return null;
+            if (!r.questions.isEmpty()) {
+                StringBuilder onlyQ = new StringBuilder();
+                for (InformalFinance.Question iq : r.questions) {
+                    if (onlyQ.length() > 0) onlyQ.append(' ');
+                    onlyQ.append(iq.text);
+                }
+                boolean wasMulti = inMultiIntent;
+                inMultiIntent = true;
+                inInformal = true;
+                try {
+                    String ans = assistantAnswer(onlyQ.toString());
+                    return ans == null ? suppressed
+                            : suppressed + "\n\n" + ans;
+                } finally {
+                    inMultiIntent = wasMulti;
+                    inInformal = false;
+                }
+            }
+            lastIntent = IntentKind.INFORMAL_FINANCEIRO;
+            lastIntentName = lastIntent.key;
+            lastQuestion = original;
+            lastAssistantAnswer = suppressed;
+            return suppressed;
+        }
         String problem = informalPrevalidate(original, r);
         if (problem != null) return problem;
         pendingInformalOriginal = null;
@@ -6405,6 +6655,8 @@ public class MainActivity extends Activity {
         queueInformalActions(r);
         List<String> lines = new ArrayList<String>();
         for (InformalFinance.Action a : r.actions) lines.add(informalActionLine(a));
+        String suppressedLine = informalSuppressedLine(r);
+        if (suppressedLine != null) lines.add(suppressedLine);
         for (InformalFinance.Question q : r.questions) {
             String ans = informalQuestionAnswer(r, q);
             if (ans != null) lines.add(ans);
@@ -6419,7 +6671,8 @@ public class MainActivity extends Activity {
             for (String line : lines) sb.append("\n\n- ").append(line);
             sb.append("\n\nConfirma um por um aqui embaixo que eu lanço na ordem.");
         }
-        lastIntent = "informal_financeiro";
+        lastIntent = IntentKind.INFORMAL_FINANCEIRO;
+        lastIntentName = lastIntent.key;
         lastQuestion = original;
         lastAssistantAnswer = sb.toString();
         return sb.toString();
@@ -6429,18 +6682,20 @@ public class MainActivity extends Activity {
     String informalClarificationFollowUp(String q, String norm) {
         if (pendingInformalOriginal == null) return null;
         String original = pendingInformalOriginal;
-        String kind = pendingInformalKind;
+        AmbiguityKind kind = pendingInformalKind;
         String t = norm.trim();
         if (t.contains("soma") || t.contains("junta") || t.equals("um so")
                 || t.equals("um lançamento") || t.equals("um lancamento")) {
             pendingInformalOriginal = null; pendingInformalKind = null;
-            return informalAnswer(original, InformalFinance.parse(original, "soma"));
+            return informalAnswer(original,
+                    InformalFinance.parse(original, ResolveMode.SUM));
         }
         if (t.contains("separado") || t.contains("dois")) {
             pendingInformalOriginal = null; pendingInformalKind = null;
-            return informalAnswer(original, InformalFinance.parse(original, "separado"));
+            return informalAnswer(original,
+                    InformalFinance.parse(original, ResolveMode.SEPARATE));
         }
-        if ("fixo_valor".equals(kind)) {
+        if (kind == AmbiguityKind.FIXO_VALOR) {
             if (t.contains("avulso") || t.contains("gasto")) {
                 pendingInformalOriginal = null; pendingInformalKind = null;
                 // força gasto avulso tirando o nome do fixo da frase
@@ -6472,7 +6727,7 @@ public class MainActivity extends Activity {
     }
 
     String multiIntentAnswer(String q) {
-        if (!dialogueStage.isEmpty()) return null;
+        if (dialogueStage != DialogueStage.NONE) return null;
         MultiIntent.Segmentation seg = MultiIntent.segment(q);
         if (seg.parts.size() < 2) return null;
         List<String> parts = new ArrayList<String>();
@@ -6524,13 +6779,18 @@ public class MainActivity extends Activity {
         return composed;
     }
 
-    boolean isSocialIntent(String intent) {
-        return intent != null && (intent.equals("saudacao") || intent.equals("como_esta")
-                || intent.equals("quem_e_voce") || intent.equals("elogio")
-                || intent.equals("frustracao") || intent.equals("motivacao")
-                || intent.equals("piada") || intent.equals("perdido")
-                || intent.equals("confirmacao") || intent.equals("negacao")
-                || intent.equals("despedida") || intent.equals("agradecimento"));
+    boolean isSocialIntent(IntentKind intent) {
+        return intent != null && (intent == IntentKind.SAUDACAO
+                || intent == IntentKind.COMO_ESTA
+                || intent == IntentKind.QUEM_E_VOCE
+                || intent == IntentKind.ELOGIO
+                || intent == IntentKind.FRUSTRACAO
+                || intent == IntentKind.MOTIVACAO
+                || intent == IntentKind.PIADA || intent == IntentKind.PERDIDO
+                || intent == IntentKind.CONFIRMACAO
+                || intent == IntentKind.NEGACAO
+                || intent == IntentKind.DESPEDIDA
+                || intent == IntentKind.AGRADECIMENTO);
     }
 
     // ---------- memória de longo prazo + diálogo de planejamento (v12) ----------
@@ -6542,7 +6802,8 @@ public class MainActivity extends Activity {
     List<MemoryItem> activeMemories() {
         List<MemoryItem> out = new ArrayList<MemoryItem>();
         for (MemoryItem mi : memories) {
-            if (!"arquivado".equals(mi.state) && !"concluido".equals(mi.state)) out.add(mi);
+            if (mi.state != MemoryState.ARCHIVED
+                    && mi.state != MemoryState.DONE) out.add(mi);
         }
         Collections.sort(out, new Comparator<MemoryItem>() {
             public int compare(MemoryItem a, MemoryItem b) {
@@ -6555,10 +6816,10 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    MemoryItem addMemory(String type, String title, String detail) {
+    MemoryItem addMemory(MemoryType type, String title, String detail) {
         // evita duplicar o mesmo plano contado de novo
         for (MemoryItem mi : memories) {
-            if (!"arquivado".equals(mi.state)
+            if (mi.state != MemoryState.ARCHIVED
                     && AssistantBrain.normalize(mi.title).equals(AssistantBrain.normalize(title))) {
                 mi.lastTs = System.currentTimeMillis();
                 save();
@@ -6567,7 +6828,7 @@ public class MainActivity extends Activity {
         }
         MemoryItem mi = new MemoryItem();
         mi.id = "m" + System.currentTimeMillis();
-        mi.type = type;
+        mi.type = type; mi.typeRaw = "";
         mi.title = title;
         mi.detail = detail == null ? "" : detail;
         mi.profileId = activeProfile().id;
@@ -6756,18 +7017,18 @@ public class MainActivity extends Activity {
     }
 
     /** Extrai destino/objeto de um plano a partir da frase original. */
-    String[] extractPlan(String q, String intent) {
+    Object[] extractPlan(String q, IntentKind intent) {
         String norm = AssistantBrain.normalize(q);
         String raw = q.trim().replaceAll("[.!?]+$", "");
         // viagem: "viajar pra Jamaica", "ir para Paris", "conhecer o Japão"
         java.util.regex.Matcher vm = java.util.regex.Pattern.compile(
                 "(?i)(?:viajar|viagem|ir|voar|conhecer|visitar|passar as f[eé]rias)\\s+(?:pra|para|pro|ao|a|o|na|no)?\\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ ]{1,30})$")
                 .matcher(raw);
-        if (("plano_viagem".equals(intent) || norm.contains("viaj") || norm.contains("viagem")) && vm.find()) {
+        if ((intent == IntentKind.PLANO_VIAGEM || norm.contains("viaj") || norm.contains("viagem")) && vm.find()) {
             String dest = vm.group(1).trim();
             dest = dest.replaceAll("(?i)\\s+(em|no|na|daqui|ano|mes|dezembro|janeiro).*$", "").trim();
             if (!dest.isEmpty() && dest.length() > 2) {
-                return new String[]{"viagem", "Viagem para " + capitalize(dest), capitalize(dest)};
+                return new Object[]{MemoryType.TRIP, "Viagem para " + capitalize(dest), capitalize(dest)};
             }
         }
         // compra: "comprar uma moto", "quero um carro novo"
@@ -6780,40 +7041,45 @@ public class MainActivity extends Activity {
         for (String obj : objects) {
             if (norm.contains(" " + obj + " ") || norm.endsWith(" " + obj)) {
                 String pretty = obj.equals("televisao") ? "TV" : obj;
-                return new String[]{"compra", "Comprar " + pretty, pretty};
+                return new Object[]{MemoryType.PURCHASE, "Comprar " + pretty, pretty};
             }
         }
-        if ("plano_compra".equals(intent) && cm.find()) {
+        if (intent == IntentKind.PLANO_COMPRA && cm.find()) {
             String obj = cm.group(1).trim();
-            if (obj.length() > 2) return new String[]{"compra", "Comprar " + obj.toLowerCase(), obj};
+            if (obj.length() > 2) return new Object[]{MemoryType.PURCHASE, "Comprar " + obj.toLowerCase(), obj};
         }
         if (norm.contains("aniversario") || norm.contains("festa") || norm.contains("casamento")
                 || norm.contains("formatura")) {
             String what = norm.contains("aniversario") ? "Aniversário"
                     : norm.contains("casamento") ? "Casamento"
                     : norm.contains("formatura") ? "Formatura" : "Festa";
-            return new String[]{"evento", what, what};
+            return new Object[]{MemoryType.EVENT, what, what};
         }
         if (norm.contains("curso") || norm.contains("faculdade") || norm.contains("estudar")) {
-            return new String[]{"sonho", "Curso", "curso"};
+            return new Object[]{MemoryType.DREAM, "Curso", "curso"};
         }
         if (norm.contains("reserva") || norm.contains("emergencia")) {
-            return new String[]{"sonho", "Reserva de emergência", "reserva"};
+            return new Object[]{MemoryType.DREAM, "Reserva de emergência", "reserva"};
         }
         if (norm.contains("mudanca") || norm.contains("mudar de casa") || norm.contains("sair de casa")) {
-            return new String[]{"sonho", "Mudança", "mudança"};
+            return new Object[]{MemoryType.DREAM, "Mudança", "mudança"};
         }
         if (norm.contains("presente")) {
-            return new String[]{"evento", "Presente", "presente"};
+            return new Object[]{MemoryType.EVENT, "Presente", "presente"};
         }
-        if ("plano_viagem".equals(intent)) return new String[]{"viagem", "Viagem", "viagem"};
-        if ("plano_evento".equals(intent)) return new String[]{"evento", "Evento", "evento"};
-        if ("plano_sonho".equals(intent)) return new String[]{"sonho", "Um sonho", "sonho"};
+        if (intent == IntentKind.PLANO_VIAGEM) return new Object[]{MemoryType.TRIP, "Viagem", "viagem"};
+        if (intent == IntentKind.PLANO_EVENTO) return new Object[]{MemoryType.EVENT, "Evento", "evento"};
+        if (intent == IntentKind.PLANO_SONHO) return new Object[]{MemoryType.DREAM, "Um sonho", "sonho"};
         return null;
     }
 
-    boolean looksLikePlan(String norm, String intent) {
-        if (intent != null && intent.startsWith("plano_")) return true;
+    boolean looksLikePlan(String norm, IntentKind intent) {
+        if (intent == IntentKind.PLANO_CAIXINHA
+                || intent == IntentKind.PLANO_COMPRA
+                || intent == IntentKind.PLANO_EVENTO
+                || intent == IntentKind.PLANO_SEGURAR
+                || intent == IntentKind.PLANO_SONHO
+                || intent == IntentKind.PLANO_VIAGEM) return true;
         return (norm.contains("quero viajar") || norm.contains("quero ir pra")
                 || norm.contains("sonho em viajar") || norm.contains("planejando uma viagem")
                 || norm.contains("quero comprar") || norm.contains("sonho em comprar")
@@ -6834,10 +7100,11 @@ public class MainActivity extends Activity {
         return (missing + months - 1) / months;
     }
 
-    String startPlanDialogue(String q, String intent, AssistantBrain.Entities e) {
-        String[] plan = extractPlan(q, intent);
+    String startPlanDialogue(String q, IntentKind intent, AssistantBrain.Entities e) {
+        Object[] plan = extractPlan(q, intent);
         if (plan == null) return null;
-        MemoryItem mi = addMemory(plan[0], plan[1], plan[2]);
+        MemoryItem mi = addMemory((MemoryType) plan[0],
+                (String) plan[1], (String) plan[2]);
         // data/orçamento podem já vir na mesma frase
         long date = parseDateNatural(q);
         if (date > 0) mi.dateTs = date;
@@ -6846,16 +7113,16 @@ public class MainActivity extends Activity {
         if (budget >= 10000) mi.budgetCents = budget;
         touchMemory(mi);
         StringBuilder sb = new StringBuilder();
-        if ("viagem".equals(mi.type)) {
+        if (mi.type == MemoryType.TRIP) {
             sb.append(pick("Que legal, " + firstName() + "! ", "Aí sim! ", "Boa demais! "))
                     .append(mi.detail).append(" tá na minha memória agora. ");
-        } else if ("compra".equals(mi.type)) {
+        } else if (mi.type == MemoryType.PURCHASE) {
             sb.append("Boa meta! Guardei aqui: ").append(mi.title.toLowerCase()).append(". ");
         } else {
             sb.append("Anotado e guardado na memória: ").append(mi.title).append(". ");
         }
         if (mi.dateTs > 0 && mi.budgetCents > 0) {
-            dialogueStage = "awaiting_box";
+            dialogueStage = DialogueStage.AWAITING_BOX;
             dialogueMemoryId = mi.id;
             save();
             sb.append("Data: ").append(memoryWhen(mi)).append(". Orçamento: ")
@@ -6863,21 +7130,21 @@ public class MainActivity extends Activity {
                     .append(money(monthlyForPlan(mi))).append(" por mês. ")
                     .append("Quer que eu crie a caixinha ").append(mi.title)
                     .append(" com esse alvo e prazo? Confirma aqui embaixo.");
-            pendingActionType = "plano_caixinha";
+            pendingActionType = ActionType.PLAN_BOX;
             pendingRef = mi.id;
             pendingCents = mi.budgetCents;
             pendingDesc = mi.title;
             return sb.toString();
         }
         if (mi.dateTs > 0) {
-            dialogueStage = "awaiting_budget";
+            dialogueStage = DialogueStage.AWAITING_BUDGET;
             dialogueMemoryId = mi.id;
             save();
             sb.append("Data guardada: ").append(memoryWhen(mi))
                     .append(". E quanto você imagina gastar no total? Pode falar tipo “uns 5 mil” — ou “sei lá” que eu guardo sem orçamento por enquanto.");
             return sb.toString();
         }
-        dialogueStage = "awaiting_date";
+        dialogueStage = DialogueStage.AWAITING_DATE;
         dialogueMemoryId = mi.id;
         save();
         sb.append("Você já tem alguma data em mente? Pode ser “em dezembro”, “daqui a 6 meses”, "
@@ -6886,10 +7153,10 @@ public class MainActivity extends Activity {
     }
 
     /** Turnos seguintes do planejamento: data, orçamento, caixinha. */
-    String handleDialogue(String q, AssistantBrain.Entities e, String intent) {
+    String handleDialogue(String q, AssistantBrain.Entities e, IntentKind intent) {
         MemoryItem mi = memoryById(dialogueMemoryId);
         if (mi == null) {
-            dialogueStage = "";
+            dialogueStage = DialogueStage.NONE;
             dialogueMemoryId = "";
             save();
             return null;
@@ -6897,41 +7164,41 @@ public class MainActivity extends Activity {
         String norm = AssistantBrain.normalize(q);
         // desistir / mudar de assunto com pergunta financeira clara encerra o fluxo
         if (norm.contains("esquece isso") || norm.contains("cancela") || norm.contains("deixa pra la")) {
-            dialogueStage = "";
+            dialogueStage = DialogueStage.NONE;
             dialogueMemoryId = "";
             save();
             return "Beleza, parei o planejamento por aqui. O plano " + mi.title
                     + " continua guardado na memória; quando quiser retomar, é só falar.";
         }
-        if ("awaiting_date".equals(dialogueStage)) {
+        if (dialogueStage == DialogueStage.AWAITING_DATE) {
             long date = parseDateNatural(q);
             if (date > 0) {
                 mi.dateTs = date;
                 touchMemory(mi);
-                dialogueStage = "awaiting_budget";
+                dialogueStage = DialogueStage.AWAITING_BUDGET;
                 save();
                 return pick("Perfeito: ", "Fechado: ") + memoryWhen(mi)
                         + ". E de orçamento, quanto você imagina? Tipo “uns 5 mil”, “2k” — ou “sei lá” que eu deixo em aberto.";
             }
             if (date == -1 || isSkip(norm)) {
-                dialogueStage = "awaiting_budget";
+                dialogueStage = DialogueStage.AWAITING_BUDGET;
                 save();
                 return "Sem problema, deixo a data em aberto e te pergunto de novo mais pra frente. "
                         + "E de valor, tem uma ideia de quanto quer juntar? Se não tiver, fala “sei lá” também.";
             }
             return "Não peguei a data. Pode falar “em dezembro”, “daqui a 6 meses”, “20 de janeiro” ou “ainda não sei”.";
         }
-        if ("awaiting_budget".equals(dialogueStage)) {
+        if (dialogueStage == DialogueStage.AWAITING_BUDGET) {
             long budget = parseMoneyNatural(q, e);
             if (budget > 0) {
                 mi.budgetCents = budget;
                 touchMemory(mi);
-                dialogueStage = "awaiting_box";
+                dialogueStage = DialogueStage.AWAITING_BOX;
                 save();
                 String monthly = mi.dateTs > 0
                         ? " Guardando uns " + money(monthlyForPlan(mi)) + " por mês, você chega lá."
                         : "";
-                pendingActionType = "plano_caixinha";
+                pendingActionType = ActionType.PLAN_BOX;
                 pendingRef = mi.id;
                 pendingCents = budget;
                 pendingDesc = mi.title;
@@ -6941,7 +7208,7 @@ public class MainActivity extends Activity {
                         + "? Confirma aqui embaixo que eu já deixo tudo ligado.";
             }
             if (isSkip(norm)) {
-                dialogueStage = "";
+                dialogueStage = DialogueStage.NONE;
                 dialogueMemoryId = "";
                 save();
                 return "Fechado, guardei o plano sem orçamento por enquanto: " + memoryLine(mi)
@@ -6950,17 +7217,17 @@ public class MainActivity extends Activity {
             }
             return "Não peguei o valor. Pode falar “uns 5 mil”, “2k”, “3000 reais” ou “sei lá”.";
         }
-        if ("awaiting_box".equals(dialogueStage)) {
+        if (dialogueStage == DialogueStage.AWAITING_BOX) {
             // a confirmação é pelo sheet; texto aqui só orienta
             if (norm.contains("sim") || norm.contains("cria") || norm.contains("pode")) {
-                pendingActionType = "plano_caixinha";
+                pendingActionType = ActionType.PLAN_BOX;
                 pendingRef = mi.id;
                 pendingCents = mi.budgetCents;
                 pendingDesc = mi.title;
                 return "Boa! Confirma aqui embaixo que eu crio a caixinha " + mi.title + ".";
             }
             if (isSkip(norm) || norm.equals("nao")) {
-                dialogueStage = "";
+                dialogueStage = DialogueStage.NONE;
                 dialogueMemoryId = "";
                 save();
                 return "Tranquilo, sem caixinha por enquanto. O plano " + mi.title
@@ -6979,8 +7246,8 @@ public class MainActivity extends Activity {
             String detail = AssistantBrain.normalize(mi.detail);
             if ((!detail.isEmpty() && norm.contains(" " + detail + " "))
                     || norm.contains(title)
-                    || ("viagem".equals(mi.type) && norm.contains(" viagem "))
-                    || ("compra".equals(mi.type) && norm.contains(" compra "))) {
+                    || (mi.type == MemoryType.TRIP && norm.contains(" viagem "))
+                    || (mi.type == MemoryType.PURCHASE && norm.contains(" compra "))) {
                 best = mi;
                 break;
             }
@@ -6994,7 +7261,7 @@ public class MainActivity extends Activity {
                 if (qv != null && qv.length > 0) {
                     double bestScore = 0.45;
                     for (MemoryItem mi : activeMemories()) {
-                        float[] mv = brain().embed(mi.title + " " + mi.detail + " " + mi.type);
+                        float[] mv = brain().embed(mi.title + " " + mi.detail + " " + mi.type.key);
                         if (mv == null || mv.length != qv.length) continue;
                         double score = AssistantBrain.cosine(qv, mv);
                         if (score > bestScore) {
@@ -7009,9 +7276,9 @@ public class MainActivity extends Activity {
         return best;
     }
 
-    String memoryAnswer(String q, String intent, AssistantBrain.Entities e) {
+    String memoryAnswer(String q, IntentKind intent, AssistantBrain.Entities e) {
         String norm = AssistantBrain.normalize(q);
-        if ("memoria_listar".equals(intent) || norm.contains("o que tu lembra")
+        if (intent == IntentKind.MEMORIA_LISTAR || norm.contains("o que tu lembra")
                 || norm.contains("o que voce lembra") || norm.contains("o que sabe de mim")
                 || norm.contains("sua memoria")) {
             List<MemoryItem> list = activeMemories();
@@ -7025,16 +7292,16 @@ public class MainActivity extends Activity {
             sb.append("Quer retomar algum deles ou me contar um plano novo?");
             return sb.toString();
         }
-        if ("memoria_esquecer".equals(intent) || norm.contains("esquece")) {
+        if (intent == IntentKind.MEMORIA_ESQUECER || norm.contains("esquece")) {
             MemoryItem mi = findMemoryMentioned(q);
             if (mi == null) return "Esquecer o quê, exatamente? Me fala o plano, tipo “esquece a viagem”.";
-            pendingActionType = "memoria_apagar";
+            pendingActionType = ActionType.MEMORY_DELETE;
             pendingRef = mi.id;
             pendingDesc = mi.title;
             pendingCents = 0;
             return "Quer que eu apague da memória o plano " + mi.title + "? Confirma aqui embaixo.";
         }
-        if ("memoria_editar".equals(intent) || norm.contains("muda a data")
+        if (intent == IntentKind.MEMORIA_EDITAR || norm.contains("muda a data")
                 || norm.contains("troca a data") || norm.contains("adiar")) {
             MemoryItem mi = findMemoryMentioned(q);
             long date = parseDateNatural(q);
@@ -7048,22 +7315,22 @@ public class MainActivity extends Activity {
                         + (mi.budgetCents > 0 ? ". O ritmo fica em uns " + money(monthlyForPlan(mi)) + " por mês." : ".");
             }
             if (mi != null) {
-                dialogueStage = "awaiting_date";
+                dialogueStage = DialogueStage.AWAITING_DATE;
                 dialogueMemoryId = mi.id;
                 save();
                 return "Pra quando você quer mudar " + mi.title + "? Pode falar “em março”, “daqui a 4 meses”...";
             }
             return "Mudar a data de qual plano? Me fala o nome dele junto.";
         }
-        if ("memoria_salvar".equals(intent) || norm.startsWith("lembra que")
+        if (intent == IntentKind.MEMORIA_SALVAR || norm.startsWith("lembra que")
                 || norm.contains("guarda isso") || norm.contains("anota isso")) {
             String fact = q.replaceAll("(?i)^(lembra que|guarda isso[: ]*|anota isso[: ]*|salva isso[: ]*)", "").trim();
             if (fact.length() < 4) return "Guardo sim. Me conta o que é que eu salvo na memória.";
-            MemoryItem mi = addMemory("fato", capitalize(fact), fact);
+            MemoryItem mi = addMemory(MemoryType.FACT, capitalize(fact), fact);
             return "Guardado na memória: “" + mi.title + "”. "
                     + "Você pode ver, editar ou apagar na aba Perfil, em Memória do Bibo.";
         }
-        if ("planejamento_retomar".equals(intent) || norm.contains("como ta o planejamento")
+        if (intent == IntentKind.PLANEJAMENTO_RETOMAR || norm.contains("como ta o planejamento")
                 || norm.contains("como esta o planejamento") || norm.contains("e a viagem")
                 || norm.contains("e o plano")) {
             MemoryItem mi = findMemoryMentioned(q);
@@ -7076,20 +7343,20 @@ public class MainActivity extends Activity {
             StringBuilder sb = new StringBuilder();
             sb.append("Vamos ao plano: ").append(memoryLine(mi)).append(". ");
             if (mi.dateTs <= 0) {
-                dialogueStage = "awaiting_date";
+                dialogueStage = DialogueStage.AWAITING_DATE;
                 dialogueMemoryId = mi.id;
                 save();
                 sb.append("Ainda falta a data. Já pensou em quando quer?");
             } else if (mi.budgetCents <= 0) {
-                dialogueStage = "awaiting_budget";
+                dialogueStage = DialogueStage.AWAITING_BUDGET;
                 dialogueMemoryId = mi.id;
                 save();
                 sb.append("Ainda falta o orçamento. Quanto você imagina gastar?");
             } else if (mi.boxId.isEmpty()) {
-                dialogueStage = "awaiting_box";
+                dialogueStage = DialogueStage.AWAITING_BOX;
                 dialogueMemoryId = mi.id;
                 save();
-                pendingActionType = "plano_caixinha";
+                pendingActionType = ActionType.PLAN_BOX;
                 pendingRef = mi.id;
                 pendingCents = mi.budgetCents;
                 pendingDesc = mi.title;
@@ -7108,27 +7375,31 @@ public class MainActivity extends Activity {
             return "Lembro sim: " + memoryLine(mi) + ". "
                     + (mi.dateTs > 0 ? "" : "Ainda sem data — quer definir agora? ");
         }
-        if ("memoria_consultar".equals(intent) || "fato_pessoal".equals(intent)) {
+        if (intent == IntentKind.MEMORIA_CONSULTAR || intent == IntentKind.FATO_PESSOAL) {
             return "Isso eu ainda não guardei. Me conta que eu salvo na memória — ou pergunta “o que tu lembra de mim?” que eu listo tudo.";
         }
         return null;
     }
 
     // ---------- check-ins e notificações consentidas ----------
-    String todayKey() {
-        return new SimpleDateFormat("yyyy-MM-dd", new Locale("pt", "BR")).format(new Date());
+    /** Hoje como inteiro AAAAMMDD; string só nas prefs/JSON. */
+    int todayKey() {
+        Calendar c = Calendar.getInstance(PluggyImport.TZ_BR);
+        return DayKeys.encode(c.get(Calendar.YEAR),
+                c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
     }
 
     /** Assunto relevante para puxar no chat, no máximo 1x/dia por tema. */
     String checkinText(boolean mark) {
-        String today = todayKey();
+        int today = todayKey();
+        String todayJson = DayKeys.keyString(today);
         // custo fixo vencendo em até 3 dias e pendente
         Calendar now = Calendar.getInstance(PluggyImport.TZ_BR);
         for (FixedCost fc : pendingFixedThisMonth()) {
             int diff = fc.day - now.get(Calendar.DAY_OF_MONTH);
-            String key = "fixed:" + fc.id + ":" + today;
-            if (diff >= 0 && diff <= 3 && !today.equals(prefs.getString("checkin_" + fc.id, ""))) {
-                if (mark) prefs.edit().putString("checkin_" + fc.id, today).apply();
+            String key = "fixed:" + fc.id + ":" + todayJson;
+            if (diff >= 0 && diff <= 3 && DayKeys.parseKey(prefs.getString("checkin_" + fc.id, "")) != today) {
+                if (mark) prefs.edit().putString("checkin_" + fc.id, todayJson).apply();
                 return "Passando pra avisar: " + fc.name + " (" + money(fc.cents) + ") vence "
                         + (diff == 0 ? "hoje" : diff == 1 ? "amanhã" : "em " + diff + " dias")
                         + " e ainda tá pendente. Quer que eu marque quando pagar? É só falar “paguei "
@@ -7136,7 +7407,7 @@ public class MainActivity extends Activity {
             }
         }
         for (MemoryItem mi : activeMemories()) {
-            if (today.equals(mi.lastCheckinDay)) continue;
+            if (today == mi.lastCheckinDay) continue;
             long staleDays = (System.currentTimeMillis() - mi.lastTs) / (24L * 3600 * 1000);
             boolean nearDate = mi.dateTs > 0
                     && mi.dateTs - System.currentTimeMillis() < 60L * 24 * 3600 * 1000
@@ -7169,14 +7440,14 @@ public class MainActivity extends Activity {
         for (Box b : boxes) {
             long saved = boxSaved(b);
             int pct = b.target > 0 ? (int) (saved * 100 / b.target) : 0;
-            if (pct >= 80 && pct < 100 && !today.equals(prefs.getString("checkin_box_" + b.id, ""))) {
-                if (mark) prefs.edit().putString("checkin_box_" + b.id, today).apply();
+            if (pct >= 80 && pct < 100 && DayKeys.parseKey(prefs.getString("checkin_box_" + b.id, "")) != today) {
+                if (mark) prefs.edit().putString("checkin_box_" + b.id, todayJson).apply();
                 return "Olha só: a caixinha " + b.name + " tá em " + pct + "% ("
                         + money(saved) + " de " + money(b.target) + "). Falta pouquinho!";
             }
         }
         // v13: categoria subindo forte vs. mês passado, com sugestão concreta
-        if (!today.equals(prefs.getString("checkin_insight_day", ""))) {
+        if (DayKeys.parseKey(prefs.getString("checkin_insight_day", "")) != today) {
             Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             Map<String, Long> cur = monthOutByCat();
             cal.add(Calendar.MONTH, -1);
@@ -7194,7 +7465,7 @@ public class MainActivity extends Activity {
                 }
             }
             if (grewCat != null) {
-                if (mark) prefs.edit().putString("checkin_insight_day", today).apply();
+                if (mark) prefs.edit().putString("checkin_insight_day", todayJson).apply();
                 long cut = Math.round((grewPrev + grewBy) * 0.20);
                 return "Reparei uma coisa: " + grewCat + " subiu " + money(grewBy)
                         + " vs. o mês passado (de " + money(grewPrev) + " para "
@@ -7213,7 +7484,7 @@ public class MainActivity extends Activity {
                             (mi.dateTs - System.currentTimeMillis()) / (30.0 * 24 * 3600 * 1000)));
                     long needed = missing / monthsLeft;
                     if (needed >= 10000 && saved * 100 < mi.budgetCents * 40) {
-                        if (mark) prefs.edit().putString("checkin_insight_day", today).apply();
+                        if (mark) prefs.edit().putString("checkin_insight_day", todayJson).apply();
                         return "Sobre " + mi.title + ": faltam " + money(missing) + " e o prazo é "
                                 + memoryWhen(mi) + ". Pra chegar lá são uns " + money(needed)
                                 + " por mês a partir de agora. Quer que eu monte esse ritmo com você?";
@@ -7247,7 +7518,7 @@ public class MainActivity extends Activity {
     }
 
     void maybeDeliverCheckin() {
-        if ("assistant".equals(currentTab)) maybeAssistantCheckin();
+        if (currentTab == TabKind.ASSISTANT) maybeAssistantCheckin();
     }
 
     boolean notificationPermissionGranted() {
@@ -7269,7 +7540,7 @@ public class MainActivity extends Activity {
                             remindersOn = true;
                             prefs.edit().putBoolean("reminders_on", true).apply();
                             scheduleReminders();
-                            dirty.add("profile");
+                            dirty.add(TabKind.PROFILE);
                             refreshVisible();
                             snack("Lembretes do Bibo ligados");
                         }
@@ -7294,9 +7565,9 @@ public class MainActivity extends Activity {
             cal.set(Calendar.SECOND, 0);
             cal.set(Calendar.MILLISECOND, 0);
             if (cal.getTimeInMillis() <= System.currentTimeMillis()) cal.add(Calendar.DAY_OF_MONTH, 1);
-            if ("semanal".equals(reminderFreq)) {
+            if (reminderFreq == ReminderFreq.WEEKLY) {
                 while (cal.get(Calendar.DAY_OF_WEEK) != Calendar.THURSDAY) cal.add(Calendar.DAY_OF_MONTH, 1);
-            } else if ("2x".equals(reminderFreq)) {
+            } else if (reminderFreq == ReminderFreq.TWICE_WEEK) {
                 while (cal.get(Calendar.DAY_OF_WEEK) != Calendar.MONDAY
                         && cal.get(Calendar.DAY_OF_WEEK) != Calendar.THURSDAY) {
                     cal.add(Calendar.DAY_OF_MONTH, 1);
@@ -7324,7 +7595,7 @@ public class MainActivity extends Activity {
         add.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 closeOverlay();
-                selectTab("assistant");
+                selectTab(TabKind.ASSISTANT);
                 snack("Me conta no chat, tipo: quero viajar pra Jamaica");
             }
         });
@@ -7356,11 +7627,11 @@ public class MainActivity extends Activity {
             first = false;
             LinearLayout row = row();
             row.setPadding(dp(4), dp(13), dp(4), dp(13));
-            int icon = "viagem".equals(mi.type) ? R.drawable.ic_arrow_up
-                    : "compra".equals(mi.type) ? R.drawable.ic_cart
-                    : "evento".equals(mi.type) ? R.drawable.ic_play
-                    : "sonho".equals(mi.type) ? R.drawable.ic_spark
-                    : "compromisso".equals(mi.type) ? R.drawable.ic_bell
+            int icon = mi.type == MemoryType.TRIP ? R.drawable.ic_arrow_up
+                    : mi.type == MemoryType.PURCHASE ? R.drawable.ic_cart
+                    : mi.type == MemoryType.EVENT ? R.drawable.ic_play
+                    : mi.type == MemoryType.DREAM ? R.drawable.ic_spark
+                    : mi.type == MemoryType.COMMITMENT ? R.drawable.ic_bell
                     : R.drawable.ic_info;
             row.addView(iconBadge(icon, MINT_SOFT, PRIMARY, 44, 21));
             LinearLayout mid = col();
@@ -7368,9 +7639,9 @@ public class MainActivity extends Activity {
             mid.addView(tvW(mi.title, 15.5f, INK, 700));
             addSpace(mid, 3);
             StringBuilder sub = new StringBuilder();
-            sub.append("arquivado".equals(mi.state) ? "Arquivado • "
-                    : "concluido".equals(mi.state) ? "Concluído • "
-                    : "guardando".equals(mi.state) ? "Guardando • " : "Planejando • ");
+            sub.append(mi.state == MemoryState.ARCHIVED ? "Arquivado • "
+                    : mi.state == MemoryState.DONE ? "Concluído • "
+                    : mi.state == MemoryState.SAVING ? "Guardando • " : "Planejando • ");
             sub.append(mi.dateTs > 0 ? memoryWhen(mi) : "sem data");
             if (mi.budgetCents > 0) sub.append(" • ").append(money(mi.budgetCents));
             sub.append(" • ").append(mi.profileName);
@@ -7398,7 +7669,7 @@ public class MainActivity extends Activity {
                         "Apagar memória", true, new Runnable() {
                             public void run() {
                                 memories.clear();
-                                dialogueStage = "";
+                                dialogueStage = DialogueStage.NONE;
                                 dialogueMemoryId = "";
                                 save();
                                 fillMemoryList();
@@ -7468,13 +7739,15 @@ public class MainActivity extends Activity {
                 sheet.addView(saveBtn, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 addSpace(sheet, 8);
                 LinearLayout actions = row();
-                TextView archive = tvW("arquivado".equals(mi.state) ? "Desarquivar" : "Arquivar", 15, PRIMARY, 700);
+                TextView archive = tvW(mi.state == MemoryState.ARCHIVED ? "Desarquivar" : "Arquivar", 15, PRIMARY, 700);
                 archive.setGravity(Gravity.CENTER);
                 archive.setPadding(0, dp(10), 0, dp(10));
                 pressEffect(archive);
                 archive.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
-                        mi.state = "arquivado".equals(mi.state) ? "planejando" : "arquivado";
+                        mi.state = mi.state == MemoryState.ARCHIVED
+                                ? MemoryState.PLANNING : MemoryState.ARCHIVED;
+                        mi.stateRaw = "";
                         touchMemory(mi);
                         closeSheet(new Runnable() {
                             public void run() { fillMemoryList(); }
@@ -7488,7 +7761,7 @@ public class MainActivity extends Activity {
                 pressEffect(done);
                 done.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
-                        mi.state = "concluido";
+                        mi.state = MemoryState.DONE; mi.stateRaw = "";
                         touchMemory(mi);
                         closeSheet(new Runnable() {
                             public void run() { fillMemoryList(); }
@@ -7525,29 +7798,42 @@ public class MainActivity extends Activity {
     }
 
     // ---------- v13: camada de autonomia sobre o roteador factual ----------
-    String intentLabel(String intent) {
+    String intentLabel(IntentKind intent) {
         if (intent == null) return "outra coisa";
-        if (intent.equals("gastos_categoria") || intent.equals("comparar_categorias"))
-            return "quanto pesa uma categoria";
-        if (intent.equals("gastos_total")) return "total de gastos";
-        if (intent.equals("saldo")) return "seu saldo";
-        if (intent.equals("dia_semana")) return "dia da semana que mais gasta";
-        if (intent.equals("caixinha_status") || intent.equals("caixinha_simulacao"))
-            return "caixinha e quanto guardar";
-        if (intent.equals("fixos_status") || intent.equals("fixos_vencimento"))
-            return "custos fixos e vencimentos";
-        if (intent.equals("resumo")) return "resumo do mês";
-        if (intent.equals("cartao_fatura")) return "fatura e limite do cartão";
-        if (intent.equals("orcamento_categoria")) return "orçamento por categoria";
-        if (intent.equals("contas_saldo")) return "saldo por conta";
-        if (intent.equals("fluxo_caixa")) return "fluxo de caixa futuro";
-        if (intent.equals("economizar")) return "onde economizar";
-        if (intent.startsWith("memoria_") || intent.startsWith("plano_")
-                || intent.equals("planejamento_retomar")) return "seus planos e memória";
-        if (intent.equals("posso_gastar")) return "se cabe gastar um valor";
-        if (intent.equals("entradas")) return "entradas e renda";
-        if (intent.equals("maior_gasto")) return "maior gasto";
-        return intent.replace('_', ' ');
+        switch (intent) {
+            case GASTOS_CATEGORIA:
+            case COMPARAR_CATEGORIAS: return "quanto pesa uma categoria";
+            case GASTOS_TOTAL: return "total de gastos";
+            case SALDO: return "seu saldo";
+            case DIA_SEMANA: return "dia da semana que mais gasta";
+            case CAIXINHA_STATUS:
+            case CAIXINHA_SIMULACAO: return "caixinha e quanto guardar";
+            case FIXOS_STATUS:
+            case FIXOS_VENCIMENTO: return "custos fixos e vencimentos";
+            case RESUMO: return "resumo do mês";
+            case CARTAO_FATURA: return "fatura e limite do cartão";
+            case ORCAMENTO_CATEGORIA: return "orçamento por categoria";
+            case CONTAS_SALDO: return "saldo por conta";
+            case FLUXO_CAIXA: return "fluxo de caixa futuro";
+            case ECONOMIZAR: return "onde economizar";
+            case MEMORIA_APAGAR:
+            case MEMORIA_CONSULTAR:
+            case MEMORIA_EDITAR:
+            case MEMORIA_ESQUECER:
+            case MEMORIA_LISTAR:
+            case MEMORIA_SALVAR:
+            case PLANO_CAIXINHA:
+            case PLANO_COMPRA:
+            case PLANO_EVENTO:
+            case PLANO_SEGURAR:
+            case PLANO_SONHO:
+            case PLANO_VIAGEM:
+            case PLANEJAMENTO_RETOMAR: return "seus planos e memória";
+            case POSSO_GASTAR: return "se cabe gastar um valor";
+            case ENTRADAS: return "entradas e renda";
+            case MAIOR_GASTO: return "maior gasto";
+            default: return intent.key.replace('_', ' ');
+        }
     }
 
     /** Pergunta composta: decompõe em caixinha/plano + fixos + saldo. */
@@ -7630,12 +7916,12 @@ public class MainActivity extends Activity {
             sb.append("Seu saldo atual é ").append(money(balance()))
                     .append("; quando entrarem os próximos valores eu confirmo se o ritmo cabe sem apertar os fixos.");
         }
-        lastIntent = "caixinha_simulacao";
+        lastIntent = IntentKind.CAIXINHA_SIMULACAO;
         return sb.toString();
     }
 
     // ---------- v15: ofertas do assistente executam na confirmação ----------
-    String detectOffer(String answer) {
+    OfferKind detectOffer(String answer) {
         return AssistantBrain.detectOffer(answer);
     }
 
@@ -7706,18 +7992,18 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    String executeOffer(String offer, String norm) {
-        if ("plano_segurar".equals(offer)) {
-            pendingOffer = "acompanhar_ritmo";
+    String executeOffer(OfferKind offer, String norm) {
+        if (offer == OfferKind.PLANO_SEGURAR) {
+            pendingOffer = OfferKind.ACOMPANHAR_RITMO;
             return savingsPlanAnswer();
         }
-        if ("acompanhar_ritmo".equals(offer)) {
+        if (offer == OfferKind.ACOMPANHAR_RITMO) {
             return "Fechado: quando você abrir o chat eu confiro o ritmo do dia contra o plano "
                     + "e te aviso se estiver gastando acima do seguro. E os lembretes em Perfil, "
                     + "Bibo, chamam você de vez em quando sem spam.";
         }
-        if ("resumo_mes".equals(offer)) return monthSummaryAnswer();
-        if ("detalhe_fixos".equals(offer)) {
+        if (offer == OfferKind.RESUMO_MES) return monthSummaryAnswer();
+        if (offer == OfferKind.DETALHE_FIXOS) {
             if (norm.contains("resumo")) return monthSummaryAnswer();
             List<FixedCost> pend = pendingFixedThisMonth();
             if (pend.isEmpty()) return "Fixos do mês: tudo pago. Total fixo de "
@@ -7733,7 +8019,7 @@ public class MainActivity extends Activity {
                     .append("” que eu marco.");
             return sb.toString();
         }
-        if ("onde_foi".equals(offer) || "detalhe_categoria".equals(offer)) {
+        if (offer == OfferKind.ONDE_FOI || offer == OfferKind.DETALHE_CATEGORIA) {
             Map<String, Long> byCat = monthOutByCat();
             long out = monthOut();
             if (byCat.isEmpty() || out <= 0) return "Neste mês ainda não saiu nada lançado, "
@@ -7747,10 +8033,10 @@ public class MainActivity extends Activity {
                         .append(" (").append(Math.round(en.getValue() * 100.0 / out)).append("%)\n");
             }
             sb.append("Quer que eu monte um plano rápido de onde dá pra segurar até o fim do mês?");
-            pendingOffer = "plano_segurar";
+            pendingOffer = OfferKind.PLANO_SEGURAR;
             return sb.toString();
         }
-        if ("ritmo_plano".equals(offer)) {
+        if (offer == OfferKind.RITMO_PLANO) {
             for (MemoryItem mi : activeMemories()) {
                 if (mi.budgetCents <= 0 || mi.boxId.isEmpty()
                         || mi.dateTs <= System.currentTimeMillis()) continue;
@@ -7767,27 +8053,27 @@ public class MainActivity extends Activity {
                             + " na caixinha " + b.name + "” quando for guardar que eu lanço.";
                 }
             }
-            pendingOffer = "acompanhar_ritmo";
+            pendingOffer = OfferKind.ACOMPANHAR_RITMO;
             return savingsPlanAnswer();
         }
-        if ("retomar_plano".equals(offer)) {
-            forcedIntent = "planejamento_retomar";
+        if (offer == OfferKind.RETOMAR_PLANO) {
+            forcedIntent = IntentKind.PLANEJAMENTO_RETOMAR;
             String ans = assistantAnswerInner("como tá o planejamento");
             forcedIntent = null;
             return ans;
         }
-        if ("sugestoes".equals(offer)) {
+        if (offer == OfferKind.SUGESTOES) {
             // v16: confirmação após a mensagem de capacidades entrega algo
             // concreto (onde pesa + plano), nunca encerra genérico
             Map<String, Long> byCat = monthOutByCat();
             if (byCat.isEmpty()) return monthSummaryAnswer();
             Map.Entry<String, Long> top = byCat.entrySet().iterator().next();
-            pendingOffer = "plano_segurar";
+            pendingOffer = OfferKind.PLANO_SEGURAR;
             return "Então bora pelo que mais pesa: " + top.getKey() + " levou "
                     + money(top.getValue()) + " neste mês. Quer que eu monte um plano "
                     + "rápido de onde dá pra segurar até o fim do mês?";
         }
-        if ("lembrete_pagar".equals(offer)) {
+        if (offer == OfferKind.LEMBRETE_PAGAR) {
             return "Combinado: quando pagar, fala aqui “paguei o aluguel” (ou o nome do custo) "
                     + "que eu marco como pago e lanço no extrato na hora.";
         }
@@ -7843,7 +8129,7 @@ public class MainActivity extends Activity {
                 long lastDep = 0;
                 long lastTs = 0;
                 for (Tx t : txs) {
-                    if ("box".equals(t.kind) && citedBox.id.equals(t.refId)
+                    if (t.kind == TxKind.BOX && citedBox.id.equals(t.refId)
                             && !t.income) {
                         deposits++;
                         if (t.ts >= lastTs) { lastTs = t.ts; lastDep = t.cents; }
@@ -7855,7 +8141,7 @@ public class MainActivity extends Activity {
                             (citedBox.deadlineTs - System.currentTimeMillis())
                                     / (30.0 * 24 * 3600 * 1000)));
                 }
-                lastIntent = "caixinha_status";
+                lastIntent = IntentKind.CAIXINHA_STATUS;
                 return ComparativeBrain.whyBox(citedBox.name, boxSaved(citedBox),
                         citedBox.target, deposits, lastDep, monthsLeft);
             }
@@ -7867,7 +8153,7 @@ public class MainActivity extends Activity {
             for (Map.Entry<String, Long> en : monthOutByCat().entrySet()) {
                 cats.add(new ComparativeBrain.Item(en.getKey(), en.getValue()));
             }
-            lastIntent = "saldo";
+            lastIntent = IntentKind.SALDO;
             return ComparativeBrain.whyBalance(balance(), monthIn(), monthOut(),
                     pendingFixedTotal(), cats);
         }
@@ -7906,7 +8192,7 @@ public class MainActivity extends Activity {
                         topPerson = en.getKey();
                     }
                 }
-                lastIntent = "comparar_categorias";
+                lastIntent = IntentKind.COMPARAR_CATEGORIAS;
                 return ComparativeBrain.whyCategory(citedCat, total, monthOut(),
                         count, biggest == null ? null : biggest.desc,
                         biggest == null ? 0 : biggest.cents, topPerson, topCents);
@@ -7954,9 +8240,9 @@ public class MainActivity extends Activity {
                     return prefix + whyPersonText(subject, dir);
                 }
             }
-            lastIntent = "comparar_pessoas";
+            lastIntent = IntentKind.COMPARAR_PESSOAS;
             if (dir != ComparativeBrain.NONE) {
-                lastCompFamily = "pessoa";
+                lastCompFamily = ComparativeFamily.PESSOA;
                 lastCompDir = dir;
                 lastCompIncome = false;
             }
@@ -7989,7 +8275,7 @@ public class MainActivity extends Activity {
             for (Map.Entry<String, Long> en : monthOutByCat().entrySet()) {
                 cats.add(new ComparativeBrain.Item(en.getKey(), en.getValue()));
             }
-            lastIntent = "mes_mais_caro";
+            lastIntent = IntentKind.MES_MAIS_CARO;
             return ComparativeBrain.whyMonth(monthOut(), prevOut, cats,
                     biggest == null ? null : biggest.desc,
                     biggest == null ? 0 : biggest.cents);
@@ -8060,7 +8346,7 @@ public class MainActivity extends Activity {
         }
         boolean personConfirm = dir != ComparativeBrain.NONE && personMetric
                 && cited != null && !norm.contains("quem");
-        if ((personAsk || personConfirm || (pronoun && "pessoa".equals(lastCompFamily)))
+        if ((personAsk || personConfirm || (pronoun && lastCompFamily == ComparativeFamily.PESSOA))
                 && profiles.size() >= 2) {
             boolean income = (norm.contains("trouxe") || norm.contains("entr")
                     || norm.contains("receb") || norm.contains("ganh"))
@@ -8095,10 +8381,10 @@ public class MainActivity extends Activity {
                         profileBrought(), income, useDir);
             }
             if (ans != null) {
-                lastCompFamily = "pessoa";
+                lastCompFamily = ComparativeFamily.PESSOA;
                 lastCompDir = useDir;
                 lastCompIncome = income;
-                lastIntent = "comparar_pessoas";
+                lastIntent = IntentKind.COMPARAR_PESSOAS;
                 return ans;
             }
         }
@@ -8111,7 +8397,7 @@ public class MainActivity extends Activity {
                 || norm.contains("gast") || norm.contains("dinheiro"))
                 && !norm.contains("quem") && !norm.contains("dia")
                 && !norm.contains("semana") && !norm.contains("mes ");
-        if (categoryAsk || (opposite && "categoria".equals(lastCompFamily))) {
+        if (categoryAsk || (opposite && lastCompFamily == ComparativeFamily.CATEGORIA)) {
             Map<String, Long> byCat = monthOutByCat();
             if (!byCat.isEmpty()) {
                 List<ComparativeBrain.Item> items = new ArrayList<ComparativeBrain.Item>();
@@ -8119,9 +8405,9 @@ public class MainActivity extends Activity {
                     items.add(new ComparativeBrain.Item(en.getKey(), en.getValue()));
                 }
                 int useDir = dir == ComparativeBrain.NONE ? ComparativeBrain.MORE : dir;
-                lastCompFamily = "categoria";
+                lastCompFamily = ComparativeFamily.CATEGORIA;
                 lastCompDir = useDir;
-                lastIntent = "comparar_categorias";
+                lastIntent = IntentKind.COMPARAR_CATEGORIAS;
                 return ComparativeBrain.rankingAnswer("Categoria", items, useDir, false,
                         "A categoria que mais pesa neste mês",
                         "A categoria que menos pesa neste mês");
@@ -8132,12 +8418,12 @@ public class MainActivity extends Activity {
         if (dir != ComparativeBrain.NONE && (norm.contains("dia") || norm.contains("semana"))
                 && (norm.contains("gast") || norm.contains("caro") || norm.contains("barato")
                 || norm.contains("economico") || norm.contains("leve"))) {
-            lastCompFamily = "dia";
+            lastCompFamily = ComparativeFamily.DIA;
             lastCompDir = dir;
-            lastIntent = "dia_semana";
+            lastIntent = IntentKind.DIA_SEMANA;
             return weekdayAnswer(dir);
         }
-        if (opposite && "dia".equals(lastCompFamily)) {
+        if (opposite && lastCompFamily == ComparativeFamily.DIA) {
             lastCompDir = dir;
             return weekdayAnswer(dir);
         }
@@ -8146,12 +8432,12 @@ public class MainActivity extends Activity {
         if (dir != ComparativeBrain.NONE && norm.contains("mes")
                 && (norm.contains("caro") || norm.contains("barato")
                 || norm.contains("gast") || norm.contains("sobr"))) {
-            lastCompFamily = "mes";
+            lastCompFamily = ComparativeFamily.MES;
             lastCompDir = dir;
-            lastIntent = "mes_mais_caro";
+            lastIntent = IntentKind.MES_MAIS_CARO;
             return monthRecordAnswer(dir, norm.contains("sobr"));
         }
-        if (opposite && "mes".equals(lastCompFamily)) {
+        if (opposite && lastCompFamily == ComparativeFamily.MES) {
             lastCompDir = dir;
             return monthRecordAnswer(dir, false);
         }
@@ -8167,9 +8453,9 @@ public class MainActivity extends Activity {
                 long pct = bx.target > 0 ? Math.min(100, boxSaved(bx) * 100 / bx.target) : 0;
                 items.add(new ComparativeBrain.Item(bx.name, pct));
             }
-            lastCompFamily = "caixinha";
+            lastCompFamily = ComparativeFamily.CAIXINHA;
             lastCompDir = dir;
-            lastIntent = "caixinha_status";
+            lastIntent = IntentKind.CAIXINHA_STATUS;
             return ComparativeBrain.rankingAnswer("Caixinha", items, dir, true,
                     "A caixinha mais perto da meta", "A caixinha mais longe da meta");
         }
@@ -8182,9 +8468,9 @@ public class MainActivity extends Activity {
             for (BolsoFeatures.Account ac : features().accounts) {
                 items.add(new ComparativeBrain.Item(ac.name, features().accountBalance(ac.id)));
             }
-            lastCompFamily = "conta";
+            lastCompFamily = ComparativeFamily.CONTA;
             lastCompDir = dir;
-            lastIntent = "contas_saldo";
+            lastIntent = IntentKind.CONTAS_SALDO;
             return ComparativeBrain.rankingAnswer("Conta", items, dir, false,
                     "A conta com maior saldo", "A conta com menor saldo");
         }
@@ -8194,10 +8480,10 @@ public class MainActivity extends Activity {
     String assistantAnswer(String q) {
         String norm = AssistantBrain.normalize(q);
         // v15: confirmação de oferta pendente executa a ação oferecida
-        if (pendingOffer != null && dialogueStage.isEmpty()
+        if (pendingOffer != null && dialogueStage == DialogueStage.NONE
                 && (pendingClarifyIntents == null || pendingClarifyIntents.isEmpty())) {
             if (isConfirmation(norm)) {
-                String offer = pendingOffer;
+                OfferKind offer = pendingOffer;
                 pendingOffer = null;
                 String ans = executeOffer(offer, norm);
                 if (pendingOffer == null) pendingOffer = detectOffer(ans);
@@ -8222,7 +8508,7 @@ public class MainActivity extends Activity {
                 }
             }
             if (choice >= 0 && choice < pendingClarifyIntents.size()) {
-                String chosen = pendingClarifyIntents.get(choice);
+                IntentKind chosen = pendingClarifyIntents.get(choice);
                 String original = pendingClarifyQuestion;
                 pendingClarifyIntents = null;
                 pendingClarifyQuestion = null;
@@ -8244,7 +8530,8 @@ public class MainActivity extends Activity {
         if (explicitCorrection && lastQuestion != null) {
             List<String> empty = new ArrayList<String>();
             AssistantBrain.Entities ce = brain().extract(q, empty, empty, empty);
-            String corrected = !ce.categories.isEmpty() ? "comparar_categorias" : lastIntent;
+            IntentKind corrected = !ce.categories.isEmpty()
+                    ? IntentKind.COMPARAR_CATEGORIAS : lastIntent;
             if (corrected != null) {
                 brain().learnPersonal(lastQuestion, corrected);
                 savePersonalLearning();
@@ -8269,7 +8556,7 @@ public class MainActivity extends Activity {
         // 1.8.0: linguagem informal — abreviações expandidas, ações sem
         // conector, verbo implícito e ambiguidade que pergunta em vez
         // de ignorar valor. Diálogo de plano em curso não é roubado.
-        if (!inMultiIntent && !inInformal && dialogueStage.isEmpty()) {
+        if (!inMultiIntent && !inInformal && dialogueStage == DialogueStage.NONE) {
             String follow = informalClarificationFollowUp(q, norm);
             if (follow != null) return follow;
             InformalFinance.Result informal = InformalFinance.parse(q);
@@ -8372,18 +8659,18 @@ public class MainActivity extends Activity {
         boolean biggestTx = norm.contains("maior gasto") || norm.contains("maior despesa")
                 || norm.contains("compra mais cara") || norm.contains("gasto mais caro")
                 || norm.contains("maior valor que saiu");
-        if (biggestTx && !categoryRanking) forcedIntent = "maior_gasto";
-        if (categoryComparative || categoryRanking) forcedIntent = "comparar_categorias";
+        if (biggestTx && !categoryRanking) forcedIntent = IntentKind.MAIOR_GASTO;
+        if (categoryComparative || categoryRanking) forcedIntent = IntentKind.COMPARAR_CATEGORIAS;
         // guardas da rodada de estresse: esquecer plano e dia da semana
         if ((norm.contains("esquec") || norm.contains("apaga"))
                 && (norm.contains("viagem") || norm.contains("plano")
                 || norm.contains("memoria") || norm.contains("isso"))) {
-            forcedIntent = "memoria_esquecer";
+            forcedIntent = IntentKind.MEMORIA_ESQUECER;
         }
         if ((norm.contains("que dia") || norm.contains("qual dia"))
                 && (norm.contains("gast") || norm.contains("sai")
                 || norm.contains("dinheiro") || norm.contains("caro"))) {
-            forcedIntent = "dia_semana";
+            forcedIntent = IntentKind.DIA_SEMANA;
         }
 
         String answer = assistantAnswerInner(q);
@@ -8393,12 +8680,14 @@ public class MainActivity extends Activity {
         if (answer != null && answer.startsWith("__CLARIFY__")) {
             String[] parts = answer.split("\\|");
             pendingClarifyQuestion = q;
-            pendingClarifyIntents = new ArrayList<String>();
+            pendingClarifyIntents = new ArrayList<IntentKind>();
             StringBuilder sb = new StringBuilder(
                     "Quero acertar em vez de chutar. Você quis dizer:");
             for (int i = 1; i < parts.length && i <= 3; i++) {
-                pendingClarifyIntents.add(parts[i]);
-                sb.append("\n").append(i).append(") ").append(intentLabel(parts[i]));
+                IntentKind clarifyKind = IntentKind.fromKey(parts[i]);
+                pendingClarifyIntents.add(clarifyKind);
+                sb.append("\n").append(i).append(") ")
+                        .append(intentLabel(clarifyKind));
             }
             sb.append("\nToca numa opção aqui embaixo ou responde o número — eu aprendo com a escolha.");
             answer = sb.toString();
@@ -8424,20 +8713,27 @@ public class MainActivity extends Activity {
     /** Acrescenta uma frase gerada pelo GRU em respostas sociais/conceituais. */
     String enrichGenerative(String answer, String q) {
         if (answer == null || lastIntent == null) return answer;
-        String topic = null;
-        if (lastIntent.equals("saudacao") || lastIntent.equals("como_esta")
-                || lastIntent.equals("elogio") || lastIntent.equals("agradecimento"))
-            topic = "social";
-        else if (lastIntent.equals("motivacao") || lastIntent.equals("frustracao"))
-            topic = "motivacao";
-        else if (lastIntent.startsWith("conceito_") || lastIntent.equals("economizar"))
-            topic = "financas";
-        else if (lastIntent.equals("ajuda") || lastIntent.equals("quem_e_voce")
-                || lastIntent.equals("perdido"))
-            topic = "explicacao";
+        GenerativeTopic topic = null;
+        if (lastIntent == IntentKind.SAUDACAO
+                || lastIntent == IntentKind.COMO_ESTA
+                || lastIntent == IntentKind.ELOGIO
+                || lastIntent == IntentKind.AGRADECIMENTO)
+            topic = GenerativeTopic.SOCIAL;
+        else if (lastIntent == IntentKind.MOTIVACAO
+                || lastIntent == IntentKind.FRUSTRACAO)
+            topic = GenerativeTopic.MOTIVACAO;
+        else if (lastIntent == IntentKind.CONCEITO_CAIXINHA
+                || lastIntent == IntentKind.CONCEITO_FIXO
+                || lastIntent == IntentKind.CONCEITO_META
+                || lastIntent == IntentKind.ECONOMIZAR)
+            topic = GenerativeTopic.FINANCAS;
+        else if (lastIntent == IntentKind.AJUDA
+                || lastIntent == IntentKind.QUEM_E_VOCE
+                || lastIntent == IntentKind.PERDIDO)
+            topic = GenerativeTopic.EXPLICACAO;
         if (topic == null) return answer;
         // nem sempre: variação natural, determinística por pergunta+dia
-        long seed = (q + todayKey()).hashCode();
+        long seed = (q + DayKeys.keyString(todayKey())).hashCode();
         if (Math.abs(seed % 10) >= 7) return answer;
         try {
             String gen = generative().generate(topic, null, seed);
@@ -8463,23 +8759,29 @@ public class MainActivity extends Activity {
         AssistantBrain.Result r = b.classify(q);
         if (forcedIntent != null) {
             r.intent = forcedIntent;
+            r.intentName = forcedIntent.key;
             r.confidence = 0.95;
         }
 
         String norm = AssistantBrain.normalize(q);
         // v12: diálogo de planejamento em andamento tem prioridade
-        if (!dialogueStage.isEmpty()) {
+        if (dialogueStage != DialogueStage.NONE) {
             String dlg = handleDialogue(q, e, r.intent);
             if (dlg != null) {
-                lastIntent = "planejamento";
+                lastIntent = IntentKind.PLANEJAMENTO;
                 lastEntities = e;
                 return dlg;
             }
         }
         // v12: memória de longo prazo e planos novos
-        if (r.intent != null && (r.intent.startsWith("memoria_")
-                || "planejamento_retomar".equals(r.intent)
-                || "fato_pessoal".equals(r.intent))) {
+        if (r.intent == IntentKind.MEMORIA_APAGAR
+                || r.intent == IntentKind.MEMORIA_CONSULTAR
+                || r.intent == IntentKind.MEMORIA_EDITAR
+                || r.intent == IntentKind.MEMORIA_ESQUECER
+                || r.intent == IntentKind.MEMORIA_LISTAR
+                || r.intent == IntentKind.MEMORIA_SALVAR
+                || r.intent == IntentKind.PLANEJAMENTO_RETOMAR
+                || r.intent == IntentKind.FATO_PESSOAL) {
             String mem = memoryAnswer(q, r.intent, e);
             if (mem != null) {
                 lastIntent = r.intent;
@@ -8490,64 +8792,70 @@ public class MainActivity extends Activity {
         if (looksLikePlan(norm, r.intent)) {
             String plan = startPlanDialogue(q, r.intent, e);
             if (plan != null) {
-                lastIntent = "planejamento";
+                lastIntent = IntentKind.PLANEJAMENTO;
                 lastEntities = e;
                 return plan;
             }
         }
-        if ("lembrete_config".equals(r.intent)) {
+        if (r.intent == IntentKind.LEMBRETE_CONFIG) {
             lastIntent = r.intent;
             lastEntities = e;
             return remindersOn
-                    ? "Os lembretes estão ligados (" + ("diario".equals(reminderFreq) ? "todo dia"
-                    : "semanal".equals(reminderFreq) ? "1x por semana" : "2x por semana")
+                    ? "Os lembretes estão ligados (" + (reminderFreq == ReminderFreq.DAILY ? "todo dia"
+                    : reminderFreq == ReminderFreq.WEEKLY ? "1x por semana" : "2x por semana")
                     + ", no fim da tarde). Dá pra mudar na aba Perfil, em Bibo."
                     : "Os lembretes estão desligados. Se ligar na aba Perfil, em Bibo, eu te chamo de vez em quando "
                     + "pra saber como tá o planejamento dos seus planos. Sem spam, prometo.";
         }
         boolean continuation = norm.startsWith("e ") || norm.split("\\s+").length <= 4;
-        String intent = r.intent;
+        IntentKind intent = r.intent;
         double conf = r.confidence;
         // correção: "não, foi mês passado" / "na verdade foi em lazer"
         boolean correction = (norm.startsWith("nao ") || norm.startsWith("na verdade")
                 || norm.startsWith("quis dizer") || norm.startsWith("corrige"))
                 && lastIntent != null
-                && (e.period != null || e.person != null || !e.categories.isEmpty() || e.box != null);
+                && (e.period != PeriodKind.NONE || e.person != null || !e.categories.isEmpty() || e.box != null);
         if (correction) {
             intent = lastIntent;
             conf = 0.9;
         }
         // memória de conversa: continuação curta reaproveita intenção e entidades
         if (!correction && lastIntent != null && (conf < 0.55 || continuation)
-                && (e.period != null || e.person != null || !e.categories.isEmpty()
+                && (e.period != PeriodKind.NONE || e.person != null || !e.categories.isEmpty()
                 || e.box != null || e.moneyCents >= 0)
                 && !isSocialIntent(intent)) {
             // só reaproveita se a pergunta nova não é claramente outra intenção forte
             if (conf < 0.50) intent = lastIntent;
         }
         // v13: ambiguidade real (confiança baixa e 2ª intenção colada) -> pergunta
-        if (forcedIntent == null && intent != null && intent.equals(r.intent)
+        if (forcedIntent == null && intent == r.intent
                 && conf >= 0.10 && conf < 0.35 && r.secondIntent != null
                 && r.secondConfidence > conf - 0.15
-                && e.categories.isEmpty() && e.moneyCents < 0 && e.period == null
+                && e.categories.isEmpty() && e.moneyCents < 0 && e.period == PeriodKind.NONE
                 && norm.split("\\s+").length >= 4) {
             StringBuilder sig = new StringBuilder("__CLARIFY__|")
-                    .append(r.intent).append('|').append(r.secondIntent);
-            if (r.thirdIntent != null && !r.thirdIntent.equals(r.intent)
-                    && !r.thirdIntent.equals(r.secondIntent)) {
-                sig.append('|').append(r.thirdIntent);
+                    .append(r.intent.key).append('|')
+                            .append(r.secondIntent.key);
+            if (r.thirdIntent != IntentKind.UNKNOWN
+                    && r.thirdIntent != r.intent
+                    && r.thirdIntent != r.secondIntent) {
+                sig.append('|').append(r.thirdIntent.key);
             }
             return sig.toString();
         }
-        if (intent == null || (conf < 0.10 && intent.equals(r.intent))) {
+        if (intent == IntentKind.UNKNOWN
+                || (conf < 0.10 && intent == r.intent)) {
             // v13: em vez de fallback seco, oferece as interpretações prováveis
-            if (r.intent != null && r.secondIntent != null
-                    && !r.intent.equals(r.secondIntent)) {
+            if (r.intent != IntentKind.UNKNOWN
+                    && r.secondIntent != IntentKind.UNKNOWN
+                    && r.intent != r.secondIntent) {
                 StringBuilder sig = new StringBuilder("__CLARIFY__|")
-                        .append(r.intent).append('|').append(r.secondIntent);
-                if (r.thirdIntent != null && !r.thirdIntent.equals(r.intent)
-                        && !r.thirdIntent.equals(r.secondIntent)) {
-                    sig.append('|').append(r.thirdIntent);
+                        .append(r.intent.key).append('|')
+                            .append(r.secondIntent.key);
+                if (r.thirdIntent != IntentKind.UNKNOWN
+                        && r.thirdIntent != r.intent
+                        && r.thirdIntent != r.secondIntent) {
+                    sig.append('|').append(r.thirdIntent.key);
                 }
                 return sig.toString();
             }
@@ -8557,23 +8865,30 @@ public class MainActivity extends Activity {
                     "Essa passou batida por aqui. Quer tentar “quem gastou mais?”, “qual dia eu mais gasto?” ou “como tá minha meta?”");
         }
         // mescla entidades com o contexto anterior
-        if (lastEntities != null && intent.equals(lastIntent)) {
-            if (e.period == null) e.period = lastEntities.period;
+        if (lastEntities != null && intent == lastIntent) {
+            if (e.period == PeriodKind.NONE) {
+                e.period = lastEntities.period;
+                e.periodMonth = lastEntities.periodMonth;
+            }
             if (e.person == null) e.person = lastEntities.person;
-            if (e.categories.isEmpty()) e.categories = lastEntities.categories;
+            if (e.categories.isEmpty()) {
+                e.categories = lastEntities.categories;
+                e.categoryKinds = lastEntities.categoryKinds;
+            }
             if (e.box == null) e.box = lastEntities.box;
         }
         lastIntent = intent;
+        lastIntentName = intent == r.intent ? r.intentName : intent.key;
         lastEntities = e;
 
-        Object[] range = periodRange(e.period);
+        Object[] range = periodRange(e.period, e.periodMonth);
         long from = (Long) range[0], to = (Long) range[1];
         String pLabel = (String) range[2];
         Profile person = profileByName(e.person);
         String cat = e.categories.isEmpty() ? null : e.categories.get(0);
         long in = monthIn(), out = monthOut();
 
-        if ("saudacao".equals(intent)) {
+        if (intent == IntentKind.SAUDACAO) {
             String greet = pick("Oi, " + firstName() + "!", "E aí, " + firstName() + "!",
                     "Opa, " + firstName() + "!", "Fala, " + firstName() + "!");
             long pend = pendingFixedTotal();
@@ -8585,22 +8900,22 @@ public class MainActivity extends Activity {
                     " Tudo certo por aqui, saldo de " + money(balance()) + ". Me pergunta qualquer coisa dos seus gastos.",
                     " Como posso ajudar? Posso resumir o mês, simular uma compra ou lançar um gasto pra você.");
         }
-        if ("como_esta".equals(intent)) {
+        if (intent == IntentKind.COMO_ESTA) {
             return pick("Tô bem, obrigado por perguntar! Rodando aqui no seu aparelho, de olho nos números.",
                     "Tudo certo por aqui, " + firstName() + ". E você, como tá o bolso hoje?",
                     "Na paz. Saldo de " + money(balance()) + " e nenhuma conta vencida me tirando o sono. E aí, o que manda?");
         }
-        if ("quem_e_voce".equals(intent)) {
+        if (intent == IntentKind.QUEM_E_VOCE) {
             return "Sou o Bibo, o urso do bolso.: um modelo local que roda só aqui no seu celular, treinado com dados públicos em português e com o domínio das suas finanças. "
                     + "Tenho memória dos seus planos, aprendo com suas correções aqui no aparelho e gero parte das respostas com uma rede neural pequena — mas número eu só falo se vier dos seus lançamentos. "
                     + "Não uso internet e seus dados não saem do aparelho.";
         }
-        if ("elogio".equals(intent)) {
+        if (intent == IntentKind.ELOGIO) {
             return pick("Valeu, " + firstName() + "! Fico feliz que tá curtindo. A ideia é essa: seu dinheiro organizado sem complicação.",
                     "Boa! Obrigado. Se quiser deixar ainda melhor, me fala o que falta que a gente evolui junto.",
                     "Show! E olha que eu ainda tô aprendendo com seus lançamentos. Bora cuidar desse saldo?");
         }
-        if ("frustracao".equals(intent)) {
+        if (intent == IntentKind.FRUSTRACAO) {
             StringBuilder sb = new StringBuilder();
             sb.append(pick("Respira, " + firstName() + ". ", "Eu sei, mês apertado pesa. ", "Calma que a gente resolve junto. "));
             if (out > 0) {
@@ -8617,7 +8932,7 @@ public class MainActivity extends Activity {
             sb.append("Quer que eu monte um plano rápido de onde dá pra segurar até o fim do mês?");
             return sb.toString();
         }
-        if ("motivacao".equals(intent)) {
+        if (intent == IntentKind.MOTIVACAO) {
             long inBoxes = 0;
             for (Box bx : boxes) inBoxes += boxSaved(bx);
             if (inBoxes > 0) return "Olha o que você já fez: " + money(inBoxes)
@@ -8626,64 +8941,64 @@ public class MainActivity extends Activity {
             return "Guardar dinheiro é maratona, não corrida de 100 metros, " + firstName()
                     + ". Começa pequeno: cria uma caixinha e guarda o que der, nem que sejam 10 reais. O hábito vale mais que o valor.";
         }
-        if ("piada".equals(intent)) {
+        if (intent == IntentKind.PIADA) {
             return pick("Por que o dinheiro foi ao médico? Porque ele andava muito curto no fim do mês.",
                     "Qual é o cúmulo da economia? Comprar uma passagem só de ida pra fugir das contas. Brincadeira à parte, quer ver onde dá pra economizar de verdade?",
                     "Meu salário e eu temos uma relação à distância: ele chega e some no mesmo dia. Quer que eu te ajude a fazer ele ficar mais tempo?");
         }
-        if ("perdido".equals(intent)) {
+        if (intent == IntentKind.PERDIDO) {
             return "Sem problema, " + firstName() + ", a gente começa do básico: primeiro define quanto você tem hoje na tela inicial (atalho Ajustar). "
                     + "Depois lança entradas e gastos conforme acontecem — pode até falar aqui comigo: “gastei 50 no mercado”. "
                     + "Em uma semana eu já consigo te mostrar onde o dinheiro tá indo. Quer que eu resuma o que já tem lançado?";
         }
-        if ("confirmacao".equals(intent)) {
+        if (intent == IntentKind.CONFIRMACAO) {
             return "Beleza. Quer que eu monte um plano rápido de onde dá pra "
                     + "segurar até o fim do mês?";
         }
-        if ("negacao".equals(intent)) {
+        if (intent == IntentKind.NEGACAO) {
             return pick("Tranquilo, deixo pra lá. Se mudar de ideia, tô aqui.",
                     "Sem problema. Quer ver outra coisa do seu dinheiro?",
                     "Beleza, nada feito então.");
         }
-        if ("conceito_fixo".equals(intent)) {
+        if (intent == IntentKind.CONCEITO_FIXO) {
             return "Custo fixo é o que se repete todo mês com valor parecido: aluguel, água, luz, internet. "
                     + "No bolso. você cadastra uma vez e todo mês ele aparece como pendente; quando paga, o lançamento entra sozinho no extrato. "
                     + (fixedCosts.isEmpty() ? "Você ainda não cadastrou nenhum — fica no atalho Fixos da tela inicial."
                     : "Os seus somam " + money(fixedMonthlyTotal()) + " por mês.");
         }
-        if ("conceito_caixinha".equals(intent)) {
+        if (intent == IntentKind.CONCEITO_CAIXINHA) {
             return "A caixinha é um cofrinho com objetivo: você cria, por exemplo, Viagem com alvo de 3.000, e vai guardando de pouquinho. "
                     + "O dinheiro sai do saldo principal e fica separado, sem contar como gasto nas estatísticas. "
                     + "Diferente da meta mensal, que é quanto você quer que sobre no mês.";
         }
-        if ("conceito_meta".equals(intent)) {
+        if (intent == IntentKind.CONCEITO_META) {
             long goal = prefs.getLong("goal_cents", 0);
             return "A meta mensal é quanto você quer que sobre no fim do mês (entradas menos gastos). "
                     + (goal > 0 ? "A sua é de " + money(goal) + " e até agora sobraram " + money(in - out) + "."
                     : "Você ainda não definiu uma — fica na aba Perfil, e eu acompanho o progresso pra você.");
         }
-        if ("ajuda_lancar".equals(intent)) {
+        if (intent == IntentKind.AJUDA_LANCAR) {
             return "Três jeitos: pelos atalhos Entrada e Gasto na tela inicial, pelo + no Extrato, ou falando aqui comigo — "
                     + "“gastei 50 no mercado” ou “recebi 600 de freela” que eu monto o lançamento e você só confirma. "
                     + "Toque num lançamento no Extrato para ver o detalhe, recategorizar ou excluir. Se você mandar lembrar do destinatário, eu aprendo a categoria aqui no aparelho. Pra acertar o saldo, use o atalho Ajustar.";
         }
-        if ("ajuda_perfil".equals(intent)) {
+        if (intent == IntentKind.AJUDA_PERFIL) {
             return "Na aba Perfil, em Perfis da casa, você adiciona outra pessoa com nome e cor. "
                     + "Pra trocar quem está usando, toque no avatar na tela inicial. Cada lançamento guarda quem fez, "
                     + "o saldo é da casa em conjunto e nas Estatísticas dá pra ver quem gastou mais.";
         }
-        if ("ajuda_tema".equals(intent)) {
+        if (intent == IntentKind.AJUDA_TEMA) {
             return "Na aba Perfil, em Aparência, você escolhe Claro, Escuro ou Sistema (segue o modo noturno do celular). "
                     + "Troca na hora, sem perder nada. Você está no tema " + (darkTheme ? "escuro" : "claro") + " agora.";
         }
-        if ("despedida".equals(intent)) {
+        if (intent == IntentKind.DESPEDIDA) {
             return pick("Até mais, " + firstName() + "! Saldo em " + money(balance()) + ", qualquer coisa chama.",
                     "Falou! Cuida do bolso aí que eu cuido dos números aqui.");
         }
-        if ("agradecimento".equals(intent)) return pick("Por nada!", "Imagina!", "Tamo junto!")
+        if (intent == IntentKind.AGRADECIMENTO) return pick("Por nada!", "Imagina!", "Tamo junto!")
                 + pick(" Se quiser, pergunta quanto gastou, quem gastou mais ou se dá pra gastar um valor.",
                         " Precisando de outro número, é só falar.");
-        if ("ajuda".equals(intent)) {
+        if (intent == IntentKind.AJUDA) {
             return "Eu converso sobre o seu dinheiro e respondo com os dados lançados, sem internet. "
                     + "Posso resumir o mês, comparar com o mês passado, dizer qual dia você mais gasta, simular se cabe uma compra, "
                     + "acompanhar caixinhas e custos fixos — e lanço pra você pela conversa: “gastei 80 de gasolina ontem”. "
@@ -8691,27 +9006,27 @@ public class MainActivity extends Activity {
         }
 
         // ---------- ações pela conversa (propõe, confirma em sheet) ----------
-        if ("acao_gasto".equals(intent) || "acao_entrada".equals(intent)) {
-            boolean income = "acao_entrada".equals(intent);
+        if (intent == IntentKind.ACAO_GASTO || intent == IntentKind.ACAO_ENTRADA) {
+            boolean income = intent == IntentKind.ACAO_ENTRADA;
             if (e.moneyCents < 0) {
                 return income ? "Recebeu quanto? Me fala o valor que eu lanço, tipo “recebi 600 de freela”."
                         : "Gastou quanto? Me fala o valor que eu lanço, tipo “gastei 50 no mercado”.";
             }
             String useCat = cat != null ? cat : (income ? "Salário/Freela" : "Outros");
-            pendingActionType = income ? "entrada" : "gasto";
+            pendingActionType = income ? ActionType.INCOME : ActionType.EXPENSE;
             pendingCents = e.moneyCents;
             pendingCat = useCat;
             pendingDesc = descFromChat(q, useCat, income);
-            pendingTs = "ontem".equals(e.period)
+            pendingTs = e.period == PeriodKind.ONTEM
                     ? System.currentTimeMillis() - 24L * 3600 * 1000
                     : System.currentTimeMillis();
             pendingRef = null;
             return pick("Entendi: ", "Beleza, anotei aqui: ")
                     + (income ? "entrada" : "gasto") + " de " + money(pendingCents)
-                    + " em " + useCat + ("ontem".equals(e.period) ? ", ontem" : "")
+                    + " em " + useCat + (e.period == PeriodKind.ONTEM ? ", ontem" : "")
                     + ", no nome de " + activeProfile().name + ". Confirma aqui embaixo que eu lanço.";
         }
-        if ("acao_pagar_fixo".equals(intent)) {
+        if (intent == IntentKind.ACAO_PAGAR_FIXO) {
             FixedCost fc = null;
             for (FixedCost f : fixedCosts) if (f.name.equals(e.fixed)) fc = f;
             if (fc == null && e.fixed == null) {
@@ -8722,7 +9037,7 @@ public class MainActivity extends Activity {
             }
             if (fc == null) {
                 if (e.moneyCents > 0) {
-                    pendingActionType = "gasto";
+                    pendingActionType = ActionType.EXPENSE;
                     pendingCents = e.moneyCents;
                     pendingCat = cat != null ? cat : "Contas";
                     pendingDesc = descFromChat(q, pendingCat, false);
@@ -8738,7 +9053,7 @@ public class MainActivity extends Activity {
             if (fixedPaidThisMonth(fc)) {
                 return fc.name + " já está marcado como pago neste mês (" + money(fc.cents) + "). Nada a fazer.";
             }
-            pendingActionType = "fixo";
+            pendingActionType = ActionType.FIXED;
             pendingCents = fc.cents;
             pendingCat = fc.cat;
             pendingDesc = fc.name;
@@ -8747,7 +9062,7 @@ public class MainActivity extends Activity {
             return "Boa, " + fc.name + " de " + money(fc.cents) + " (" + fixedResponsible(fc)
                     + "). Confirma aqui embaixo que eu marco como pago e lanço no extrato.";
         }
-        if ("acao_guardar".equals(intent)) {
+        if (intent == IntentKind.ACAO_GUARDAR) {
             boolean withdraw = norm.contains("tira") || norm.contains("retira")
                     || norm.contains("saca") || norm.contains("pega");
             if (boxes.isEmpty()) {
@@ -8766,7 +9081,8 @@ public class MainActivity extends Activity {
             if (!withdraw && e.moneyCents > balance()) {
                 return "Seu saldo principal é " + money(balance()) + ", não cabe guardar " + money(e.moneyCents) + " agora.";
             }
-            pendingActionType = withdraw ? "caixinha_retirar" : "caixinha_guardar";
+            pendingActionType = withdraw ? ActionType.BOX_WITHDRAW
+                        : ActionType.BOX_SAVE;
             pendingCents = e.moneyCents;
             pendingCat = "Caixinha";
             pendingDesc = (withdraw ? "Retirada da caixinha " : "Guardado na caixinha ") + bx.name;
@@ -8777,13 +9093,13 @@ public class MainActivity extends Activity {
         }
 
         // ---------- análises de tempo ----------
-        if ("dia_semana".equals(intent)) return weekdayAnswer(ComparativeBrain.direction(norm, lastCompDir));
-        if ("mes_mais_caro".equals(intent)) return monthRecordAnswer(ComparativeBrain.direction(norm, lastCompDir), norm.contains("sobr"));
-        if ("dias_sem_gastar".equals(intent)) return noSpendAnswer();
-        if ("melhor_dia_compras".equals(intent)) return bestShoppingAnswer();
-        if ("semana_gasto".equals(intent)) return weekOfMonthAnswer();
+        if (intent == IntentKind.DIA_SEMANA) return weekdayAnswer(ComparativeBrain.direction(norm, lastCompDir));
+        if (intent == IntentKind.MES_MAIS_CARO) return monthRecordAnswer(ComparativeBrain.direction(norm, lastCompDir), norm.contains("sobr"));
+        if (intent == IntentKind.DIAS_SEM_GASTAR) return noSpendAnswer();
+        if (intent == IntentKind.MELHOR_DIA_COMPRAS) return bestShoppingAnswer();
+        if (intent == IntentKind.SEMANA_GASTO) return weekOfMonthAnswer();
 
-        if ("saldo".equals(intent)) {
+        if (intent == IntentKind.SALDO) {
             StringBuilder sb = new StringBuilder();
             sb.append(pick("Hoje você tem ", "Teu saldo agora é ",
                     "Olhei aqui: você tem ")).append(money(balance())).append(".");
@@ -8799,7 +9115,7 @@ public class MainActivity extends Activity {
             if (pend > 0) sb.append("\n\n*Ainda faltam ").append(money(pend)).append(" de custos fixos neste mês.*");
             return sb.toString();
         }
-        if ("gastos_total".equals(intent) || "gastos_categoria".equals(intent) || "gastos_pessoa".equals(intent)) {
+        if (intent == IntentKind.GASTOS_TOTAL || intent == IntentKind.GASTOS_CATEGORIA || intent == IntentKind.GASTOS_PESSOA) {
             long total = sumFiltered(false, from, to, cat, person != null ? person.id : null);
             if (total == 0) {
                 return "Nenhum gasto " + (cat != null ? "em " + cat + " " : "")
@@ -8833,14 +9149,14 @@ public class MainActivity extends Activity {
             }
             return sb.toString();
         }
-        if ("entradas".equals(intent)) {
+        if (intent == IntentKind.ENTRADAS) {
             long total = sumFiltered(true, from, to, cat, person != null ? person.id : null);
             if (total == 0) return "Nenhuma entrada " + pLabel + " nos lançamentos.";
             return "Entraram " + money(total) + " " + pLabel
                     + (person != null ? " no nome de " + person.name : "")
                     + (cat != null ? " em " + cat : "") + ".";
         }
-        if ("maior_gasto".equals(intent)) {
+        if (intent == IntentKind.MAIOR_GASTO) {
             Tx best = null;
             for (Tx t : txs) {
                 if (!t.income && countable(t) && t.ts >= from && t.ts < to
@@ -8853,7 +9169,7 @@ public class MainActivity extends Activity {
                     + money(best.cents) + " em " + dateStr(best.ts)
                     + ", lançado por " + authorName(best) + ".";
         }
-        if ("comparar_meses".equals(intent)) {
+        if (intent == IntentKind.COMPARAR_MESES) {
             Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             long cur = totalForMonth(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), false);
             cal.add(Calendar.MONTH, -1);
@@ -8866,20 +9182,20 @@ public class MainActivity extends Activity {
                     : diff < 0 ? "São " + money(-diff) + " a menos (" + pct + "% abaixo). Bom caminho."
                     : "Exatamente o mesmo total.");
         }
-        if ("comparar_pessoas".equals(intent)) {
+        if (intent == IntentKind.COMPARAR_PESSOAS) {
             if (profiles.size() < 2) return "Por enquanto só há um perfil na casa. Adicione outra pessoa na aba Perfil para comparar.";
             int dir = ComparativeBrain.direction(norm, lastCompDir);
             if (dir == ComparativeBrain.NONE) dir = ComparativeBrain.MORE;
             boolean income = (norm.contains("trouxe") || norm.contains("entr")
                     || norm.contains("receb") || norm.contains("ganh"))
                     && !norm.contains("gast");
-            lastCompFamily = "pessoa";
+            lastCompFamily = ComparativeFamily.PESSOA;
             lastCompDir = dir;
             lastCompIncome = income;
             return ComparativeBrain.personAnswer(profileNames(), profileSpent(),
                     profileBrought(), income, dir);
         }
-        if ("comparar_categorias".equals(intent)) {
+        if (intent == IntentKind.COMPARAR_CATEGORIAS) {
             if (e.categories.size() < 2) {
                 // ranking do período pedido, com posição/% da categoria citada
                 Map<String, Long> byCat = new HashMap<String, Long>();
@@ -8952,7 +9268,7 @@ public class MainActivity extends Activity {
             return c1 + ": " + money(v1) + ". " + c2 + ": " + money(v2) + " " + pLabel
                     + ". Pesa mais " + bigger + ", por " + money(Math.abs(v1 - v2)) + ".";
         }
-        if ("meta".equals(intent)) {
+        if (intent == IntentKind.META) {
             long goal = prefs.getLong("goal_cents", 0);
             if (goal <= 0) return "Você ainda não definiu uma meta mensal. Dá pra definir na aba Perfil.";
             long saved = in - out;
@@ -8962,11 +9278,11 @@ public class MainActivity extends Activity {
                     + (saved >= goal ? "\n\nMeta batida, comemora comigo!"
                                      : "\n\nFaltam " + money(goal - saved) + " pra fechar.");
         }
-        if ("caixinha_status".equals(intent) || "caixinha_simulacao".equals(intent)) {
+        if (intent == IntentKind.CAIXINHA_STATUS || intent == IntentKind.CAIXINHA_SIMULACAO) {
             if (boxes.isEmpty()) return "Você ainda não tem caixinhas. Crie uma na tela inicial, por exemplo Viagem, e guarde de pouquinho.";
             Box bx = boxByName(e.box);
             if (bx == null && boxes.size() == 1) bx = boxes.get(0);
-            if ("caixinha_simulacao".equals(intent)) {
+            if (intent == IntentKind.CAIXINHA_SIMULACAO) {
                 if (bx == null) return "De qual caixinha? Você tem: " + boxNamesList() + ".";
                 long saved = boxSaved(bx);
                 long missing = Math.max(0, bx.target - saved);
@@ -9004,7 +9320,7 @@ public class MainActivity extends Activity {
             }
             return sb.toString();
         }
-        if ("fixos_status".equals(intent) || "fixos_vencimento".equals(intent)) {
+        if (intent == IntentKind.FIXOS_STATUS || intent == IntentKind.FIXOS_VENCIMENTO) {
             if (fixedCosts.isEmpty()) return "Você ainda não cadastrou custos fixos. Dá pra cadastrar aluguel, água e luz no atalho Fixos da tela inicial.";
             List<FixedCost> pend = pendingFixedThisMonth();
             StringBuilder sb = new StringBuilder();
@@ -9022,7 +9338,7 @@ public class MainActivity extends Activity {
             }
             return sb.toString();
         }
-        if ("posso_gastar".equals(intent)) {
+        if (intent == IntentKind.POSSO_GASTAR) {
             if (e.moneyCents < 0) return "Quanto você quer gastar? Me fala o valor, tipo “posso gastar 200 reais?”.";
             long bal = balance();
             long pend = pendingFixedTotal();
@@ -9046,8 +9362,8 @@ public class MainActivity extends Activity {
             }
             return sb.toString();
         }
-        if ("resumo".equals(intent)) return assistantSummary();
-        if ("economizar".equals(intent)) {
+        if (intent == IntentKind.RESUMO) return assistantSummary();
+        if (intent == IntentKind.ECONOMIZAR) {
             List<String> insights = buildInsights(monthOutByCat(), in, out);
             if (insights.isEmpty()) return "Ainda há poucos dados neste mês para apontar onde economizar. Lance os gastos por categoria que eu analiso.";
             StringBuilder sb = new StringBuilder();
@@ -9057,7 +9373,7 @@ public class MainActivity extends Activity {
             }
             return sb.toString();
         }
-        if ("projecao".equals(intent)) {
+        if (intent == IntentKind.PROJECAO) {
             Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
             int day = cal.get(Calendar.DAY_OF_MONTH);
             int daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
@@ -9071,13 +9387,13 @@ public class MainActivity extends Activity {
                     ? "sobrariam cerca de " + money(projectedLeft) + ". Respira, tá no caminho."
                     : "faltariam cerca de " + money(-projectedLeft) + ". *Vale segurar um pouco daqui pra frente.*");
         }
-        if ("media".equals(intent)) {
+        if (intent == IntentKind.MEDIA) {
             int day = Calendar.getInstance(PluggyImport.TZ_BR).get(Calendar.DAY_OF_MONTH);
             long avgDay = day == 0 ? 0 : out / day;
             return "Tua média está em " + money(avgDay) + " de gasto por dia "
                     + "neste mês — " + money(out) + " em " + day + " dias.";
         }
-        if ("ultimos".equals(intent)) {
+        if (intent == IntentKind.ULTIMOS) {
             if (txs.isEmpty()) return "Ainda não há lançamentos.";
             StringBuilder sb = new StringBuilder("Os últimos movimentos foram estes:");
             int n = Math.min(5, txs.size());
@@ -9123,18 +9439,19 @@ public class MainActivity extends Activity {
     /** Sheet de confirmação da ação proposta na conversa. Só salva após confirmar. */
     void showPendingActionSheet() {
         if (pendingActionType == null) return;
-        final String type = pendingActionType;
+        final ActionType type = pendingActionType;
         final long cents = pendingCents;
         final String useCat = pendingCat;
         final String desc = pendingDesc;
         final long ts = pendingTs;
         final String ref = pendingRef;
         clearPendingAction();
-        final boolean income = "entrada".equals(type) || "caixinha_retirar".equals(type);
-        if ("plano_caixinha".equals(type) || "memoria_apagar".equals(type)) {
+        final boolean income = type == ActionType.INCOME
+                || type == ActionType.BOX_WITHDRAW;
+        if (type == ActionType.PLAN_BOX || type == ActionType.MEMORY_DELETE) {
             final MemoryItem mi = memoryById(ref);
             if (mi == null) return;
-            if ("memoria_apagar".equals(type)) {
+            if (type == ActionType.MEMORY_DELETE) {
                 confirmSheet(R.drawable.ic_trash, "Apagar da memória?",
                         mi.title + " sai da memória do Bibo. Caixinha e lançamentos ficam.",
                         "Apagar", true, new Runnable() {
@@ -9160,14 +9477,16 @@ public class MainActivity extends Activity {
                             b.name = mi.title;
                             b.target = mi.budgetCents;
                             b.colorIdx = 1;
-                            b.icon = "viagem".equals(mi.type) ? "plane"
-                                    : "compra".equals(mi.type) ? "cart"
-                                    : "evento".equals(mi.type) ? "play" : "spark";
+                            b.icon = mi.type == MemoryType.TRIP ? BoxIcon.PLANE
+                                    : mi.type == MemoryType.PURCHASE ? BoxIcon.CART
+                                    : mi.type == MemoryType.EVENT ? BoxIcon.PLAY
+                                    : BoxIcon.SPARK;
+                            b.iconRaw = "";
                             b.deadlineTs = mi.dateTs;
                             boxes.add(b);
                             mi.boxId = b.id;
-                            mi.state = "guardando";
-                            dialogueStage = "";
+                            mi.state = MemoryState.SAVING; mi.stateRaw = "";
+                            dialogueStage = DialogueStage.NONE;
                             dialogueMemoryId = "";
                             touchMemory(mi);
                             save();
@@ -9190,16 +9509,18 @@ public class MainActivity extends Activity {
         String title;
         String detail;
         int iconRes;
-        if ("fixo".equals(type)) {
+        if (type == ActionType.FIXED) {
             title = "Marcar como pago?";
             iconRes = R.drawable.ic_receipt;
             detail = desc + " • " + money(cents) + " • " + useCat
                     + "\nEntra no extrato como gasto de custo fixo.";
-        } else if (type.startsWith("caixinha")) {
-            title = "caixinha_guardar".equals(type) ? "Guardar na caixinha?" : "Retirar da caixinha?";
+        } else if (type == ActionType.BOX_SAVE
+                || type == ActionType.BOX_WITHDRAW) {
+            title = type == ActionType.BOX_SAVE
+                    ? "Guardar na caixinha?" : "Retirar da caixinha?";
             iconRes = R.drawable.ic_target;
             detail = desc + "\n" + money(cents)
-                    + ("caixinha_guardar".equals(type)
+                    + (type == ActionType.BOX_SAVE
                     ? " sai do saldo principal e fica separado."
                     : " volta para o saldo principal.");
         } else {
@@ -9210,7 +9531,7 @@ public class MainActivity extends Activity {
         }
         confirmSheet(iconRes, title, detail, "Confirmar", false, new Runnable() {
             public void run() {
-                if ("fixo".equals(type)) {
+                if (type == ActionType.FIXED) {
                     for (FixedCost fc : fixedCosts) {
                         if (fc.id.equals(ref)) { payFixed(fc); break; }
                     }
@@ -9218,18 +9539,23 @@ public class MainActivity extends Activity {
                     return;
                 }
                 final Tx t;
-                if (type.startsWith("caixinha")) {
-                    t = addTx(income, cents, desc, "Caixinha", ts, activeProfile(), "box", ref);
+                if (type == ActionType.BOX_SAVE
+                        || type == ActionType.BOX_WITHDRAW) {
+                    t = addTx(income, cents, desc, "Caixinha", ts,
+                            activeProfile(), TxKind.BOX, ref);
                 } else {
                     t = addTx(income, cents, desc, useCat, ts);
                 }
                 onDataChanged();
                 if (overlayOpen) fillBoxList();
-                reactAction(type.startsWith("caixinha")
-                        ? ("caixinha_guardar".equals(type) ? "caixinha" : "retirada")
-                        : income ? "entrada" : "gasto");
-                snack(income && !type.startsWith("caixinha") ? "Entrada lançada"
-                        : type.startsWith("caixinha") ? "Feito na caixinha" : "Gasto lançado",
+                boolean boxAction = type == ActionType.BOX_SAVE
+                        || type == ActionType.BOX_WITHDRAW;
+                reactAction(boxAction
+                        ? (type == ActionType.BOX_SAVE
+                        ? ReactionKind.CAIXINHA : ReactionKind.RETIRADA)
+                        : income ? ReactionKind.ENTRADA : ReactionKind.GASTO);
+                snack(income && !boxAction ? "Entrada lançada"
+                        : boxAction ? "Feito na caixinha" : "Gasto lançado",
                         "Desfazer", new Runnable() {
                             public void run() {
                                 txs.remove(t);
@@ -9823,7 +10149,7 @@ public class MainActivity extends Activity {
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout rowChips = row();
         rowChips.setPadding(dp(38), dp(6), dp(4), dp(8));
-        List<String> options = new ArrayList<String>(pendingClarifyIntents);
+        List<IntentKind> options = new ArrayList<IntentKind>(pendingClarifyIntents);
         for (int i = 0; i < options.size(); i++) {
             final int idx = i;
             Button b = chip((i + 1) + ") " + intentLabel(options.get(i)), false, 0);
@@ -10121,11 +10447,11 @@ public class MainActivity extends Activity {
         profileDynamic = col();
         c.addView(profileDynamic);
         fillProfile();
-        dirty.remove("profile");
+        dirty.remove(TabKind.PROFILE);
     }
 
     void refreshProfile() {
-        dirty.remove("profile");
+        dirty.remove(TabKind.PROFILE);
         if (profileDynamic == null) return;
         fillProfile();
     }
@@ -10225,20 +10551,21 @@ public class MainActivity extends Activity {
         LinearLayout themeSeg = row();
         themeSeg.setBackground(rounded(TONAL, 999));
         themeSeg.setPadding(dp(4), dp(4), dp(4), dp(4));
-        final String[][] themeOpts = {{"Claro", "light"}, {"Escuro", "dark"}, {"Sistema", "system"}};
-        for (final String[] opt : themeOpts) {
+        final Object[][] themeOpts = {{"Claro", ThemeMode.LIGHT},
+                {"Escuro", ThemeMode.DARK}, {"Sistema", ThemeMode.SYSTEM}};
+        for (final Object[] opt : themeOpts) {
             Button b = new Button(this);
             flatButton(b);
-            b.setText(opt[0]);
+            b.setText((String) opt[0]);
             b.setAllCaps(false);
             b.setTextSize(14);
-            styleSegment(b, opt[1].equals(themeMode));
+            styleSegment(b, opt[1] == themeMode);
             pressEffect(b);
             b.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    if (!opt[1].equals(themeMode)) {
-                        setThemeMode(opt[1]);
-                        selectTab("profile");
+                    if (opt[1] != themeMode) {
+                        setThemeMode((ThemeMode) opt[1]);
+                        selectTab(TabKind.PROFILE);
                     }
                 }
             });
@@ -10446,7 +10773,7 @@ public class MainActivity extends Activity {
                     prefs.edit().putBoolean("reminders_on", false).apply();
                     scheduleReminders();
                     snack("Lembretes desligados");
-                    dirty.add("profile");
+                    dirty.add(TabKind.PROFILE);
                     refreshVisible();
                 }
             }
@@ -10491,21 +10818,25 @@ public class MainActivity extends Activity {
             LinearLayout freqSeg = row();
             freqSeg.setBackground(rounded(TONAL, 999));
             freqSeg.setPadding(dp(4), dp(4), dp(4), dp(4));
-            final String[][] freqOpts = {{"2x/semana", "2x"}, {"Semanal", "semanal"}, {"Diário", "diario"}};
-            for (final String[] opt : freqOpts) {
+            final Object[][] freqOpts = {{"2x/semana", ReminderFreq.TWICE_WEEK},
+                    {"Semanal", ReminderFreq.WEEKLY},
+                    {"Diário", ReminderFreq.DAILY}};
+            for (final Object[] opt : freqOpts) {
                 Button b = new Button(this);
                 flatButton(b);
-                b.setText(opt[0]);
+                b.setText((String) opt[0]);
                 b.setAllCaps(false);
                 b.setTextSize(13.5f);
-                styleSegment(b, opt[1].equals(reminderFreq));
+                styleSegment(b, opt[1] == reminderFreq);
                 pressEffect(b);
                 b.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
-                        reminderFreq = opt[1];
-                        prefs.edit().putString("reminder_freq", reminderFreq).apply();
+                        reminderFreq = (ReminderFreq) opt[1];
+                        reminderFreqRaw = "";
+                        prefs.edit().putString("reminder_freq",
+                                reminderFreq.key).apply();
                         scheduleReminders();
-                        dirty.add("profile");
+                        dirty.add(TabKind.PROFILE);
                         refreshVisible();
                     }
                 });
@@ -10539,7 +10870,7 @@ public class MainActivity extends Activity {
                                 brain().resetPersonal();
                                 savePersonalLearning();
                                 snack("Aprendizado pessoal resetado");
-                                dirty.add("profile");
+                                dirty.add(TabKind.PROFILE);
                                 refreshVisible();
                             }
                         });
@@ -10581,7 +10912,7 @@ public class MainActivity extends Activity {
                             public void run() {
                                 loadExamples();
                                 onDataChanged();
-                                selectTab("home");
+                                selectTab(TabKind.HOME);
                                 snack("Exemplos carregados");
                             }
                         });
@@ -10611,7 +10942,7 @@ public class MainActivity extends Activity {
                                 fixedCosts.clear();
                                 boxes.clear();
                                 memories.clear();
-                                dialogueStage = "";
+                                dialogueStage = DialogueStage.NONE;
                                 dialogueMemoryId = "";
                                 chatLog.clear();
                                 chatRenderedFrom = 0;
@@ -10624,7 +10955,7 @@ public class MainActivity extends Activity {
                                     chatContainer.addView(chatBubble(assistantSummary(), false));
                                 }
                                 onDataChanged();
-                                selectTab("home");
+                                selectTab(TabKind.HOME);
                                 snack("Dados apagados");
                             }
                         });
@@ -10662,9 +10993,9 @@ public class MainActivity extends Activity {
 
     // ---------- perfis da casa ----------
     void invalidateAssistantPage() {
-        View page = pages.remove("assistant");
+        View page = pages.remove(TabKind.ASSISTANT);
         if (page != null && pageHost != null) pageHost.removeView(page);
-        View hist = pages.remove("history");
+        View hist = pages.remove(TabKind.HISTORY);
         if (hist != null && pageHost != null) pageHost.removeView(hist);
         historyList = null;
     }
@@ -10871,10 +11202,10 @@ public class MainActivity extends Activity {
                             return;
                         }
                         prefs.edit().putLong("goal_cents", cents).apply();
-                        dirty.add("home");
+                        dirty.add(TabKind.HOME);
                         refreshProfile();
                         closeSheet(null);
-                        if (cents > 0) reactAction("meta");
+                        if (cents > 0) reactAction(ReactionKind.META);
                         snack(cents > 0 ? "Meta salva" : "Meta removida");
                     }
                 });
@@ -10925,23 +11256,24 @@ public class MainActivity extends Activity {
     }
 
     void payFixed(final FixedCost fc) {
-        String key = monthKey(System.currentTimeMillis());
+        int key = monthKey(System.currentTimeMillis());
         if (fc.paidTxByMonth.containsKey(key)) return;
         Profile author = "casa".equals(fc.profileId) ? activeProfile() : profileById(fc.profileId);
         if (author == null) author = activeProfile();
         Tx t = addTx(false, fc.cents, fc.name, fc.cat, System.currentTimeMillis(),
-                author, "fixed", fc.id + ":" + key);
+                author, TxKind.FIXED,
+                fc.id + ":" + MonthKeys.keyString(key));
         fc.paidTxByMonth.put(key, t.id);
         save();
         onDataChanged();
-        reactAction("gasto");
+        reactAction(ReactionKind.GASTO);
         snack(fc.name + " pago", "Desfazer", new Runnable() {
             public void run() { unpayFixed(fc); }
         });
     }
 
     void unpayFixed(FixedCost fc) {
-        String key = monthKey(System.currentTimeMillis());
+        int key = monthKey(System.currentTimeMillis());
         Long txId = fc.paidTxByMonth.remove(key);
         if (txId != null) {
             for (int i = txs.size() - 1; i >= 0; i--) {
@@ -10959,7 +11291,7 @@ public class MainActivity extends Activity {
         r.setLayoutParams(rowLp());
         r.setMinimumHeight(dp(70));
         r.setPadding(0, dp(13), 0, dp(13));
-        r.addView(iconBadge(iconFor(fc.cat), paid ? MINT_SOFT : TONAL, paid ? GREEN : PRIMARY, 44, 21));
+        r.addView(iconBadge(iconFor(fc.catKind), paid ? MINT_SOFT : TONAL, paid ? GREEN : PRIMARY, 44, 21));
         LinearLayout mid = col();
         mid.setPadding(dp(13), 0, dp(10), 0);
         mid.addView(oneLine(tvW(fc.name == null || fc.name.trim().isEmpty()
@@ -11170,14 +11502,14 @@ public class MainActivity extends Activity {
                             fc.id = "f" + System.currentTimeMillis();
                             fc.name = nm;
                             fc.cents = cents;
-                            fc.cat = selCat[0];
+                            fc.setCat(selCat[0]);
                             fc.day = d;
                             fc.profileId = selResp[0];
                             fixedCosts.add(fc);
                         } else {
                             existing.name = nm;
                             existing.cents = cents;
-                            existing.cat = selCat[0];
+                            existing.setCat(selCat[0]);
                             existing.day = d;
                             existing.profileId = selResp[0];
                         }
@@ -11227,21 +11559,23 @@ public class MainActivity extends Activity {
     long boxSaved(Box b) {
         long s = 0;
         for (Tx t : txs) {
-            if ("box".equals(t.kind) && b.id.equals(t.refId)) {
+            if (t.kind == TxKind.BOX && b.id.equals(t.refId)) {
                 s += t.income ? -t.cents : t.cents;
             }
         }
         return s;
     }
 
-    int boxIconRes(String key) {
-        if ("plane".equals(key)) return R.drawable.ic_arrow_up;
-        if ("house".equals(key)) return R.drawable.ic_house;
-        if ("cart".equals(key)) return R.drawable.ic_cart;
-        if ("play".equals(key)) return R.drawable.ic_play;
-        if ("wallet".equals(key)) return R.drawable.ic_wallet;
-        if ("spark".equals(key)) return R.drawable.ic_spark;
-        return R.drawable.ic_target;
+    int boxIconRes(BoxIcon key) {
+        switch (key) {
+            case PLANE: return R.drawable.ic_arrow_up;
+            case HOUSE: return R.drawable.ic_house;
+            case CART: return R.drawable.ic_cart;
+            case PLAY: return R.drawable.ic_play;
+            case WALLET: return R.drawable.ic_wallet;
+            case SPARK: return R.drawable.ic_spark;
+            default: return R.drawable.ic_target;
+        }
     }
 
     View boxRow(final Box b) {
@@ -11423,7 +11757,7 @@ public class MainActivity extends Activity {
                                                 if (sv2 > 0) {
                                                     addTx(true, sv2, "Retirada da caixinha " + b.name,
                                                             "Caixinha", System.currentTimeMillis(),
-                                                            activeProfile(), "box", b.id);
+                                                            activeProfile(), TxKind.BOX, b.id);
                                                 }
                                                 boxes.remove(b);
                                                 save();
@@ -11480,7 +11814,7 @@ public class MainActivity extends Activity {
                         boolean wasBelow = boxSaved(b) < b.target;
                         addTx(!deposit, cents,
                                 (deposit ? "Guardado na caixinha " : "Retirada da caixinha ") + b.name,
-                                "Caixinha", System.currentTimeMillis(), activeProfile(), "box", b.id);
+                                "Caixinha", System.currentTimeMillis(), activeProfile(), TxKind.BOX, b.id);
                         onDataChanged();
                         final boolean reached = deposit && wasBelow && boxSaved(b) >= b.target;
                         closeSheet(new Runnable() {
@@ -11488,7 +11822,8 @@ public class MainActivity extends Activity {
                                 if (overlayOpen) fillBoxList();
                                 if (reached) celebrateBox(b);
                                 else {
-                                    reactAction(deposit ? "caixinha" : "retirada");
+                                    reactAction(deposit ? ReactionKind.CAIXINHA
+                                            : ReactionKind.RETIRADA);
                                     snack(deposit ? "Guardado na caixinha" : "Valor retirado");
                                 }
                             }
@@ -11603,18 +11938,22 @@ public class MainActivity extends Activity {
                 addSpace(sheet, 16);
                 sheet.addView(eyebrow("Ícone", MUTED));
                 addSpace(sheet, 10);
-                final String[][] iconOpts = {
-                        {"target", "Objetivo"}, {"plane", "Viagem"}, {"house", "Casa"},
-                        {"cart", "Compra"}, {"play", "Lazer"}, {"wallet", "Reserva"}, {"spark", "Sonho"}
+                final Object[][] iconOpts = {
+                        {BoxIcon.TARGET, "Objetivo"}, {BoxIcon.PLANE, "Viagem"},
+                        {BoxIcon.HOUSE, "Casa"}, {BoxIcon.CART, "Compra"},
+                        {BoxIcon.PLAY, "Lazer"}, {BoxIcon.WALLET, "Reserva"},
+                        {BoxIcon.SPARK, "Sonho"}
                 };
-                final String[] selIcon = {existing != null ? existing.icon : "target"};
+                final BoxIcon[] selIcon = {existing != null
+                        ? existing.icon : BoxIcon.TARGET};
                 HorizontalScrollView iconScroll = new HorizontalScrollView(MainActivity.this);
                 iconScroll.setHorizontalScrollBarEnabled(false);
                 iconScroll.setClipToPadding(false);
                 final LinearLayout iconRow = row();
                 final List<Button> iconChips = new ArrayList<Button>();
-                for (final String[] opt : iconOpts) {
-                    final Button b = chip(opt[1], opt[0].equals(selIcon[0]), boxIconRes(opt[0]));
+                for (final Object[] opt : iconOpts) {
+                    final Button b = chip((String) opt[1], opt[0] == selIcon[0],
+                            boxIconRes((BoxIcon) opt[0]));
                     b.setTextSize(13);
                     b.setMinHeight(dp(40));
                     LinearLayout.LayoutParams bp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
@@ -11623,10 +11962,11 @@ public class MainActivity extends Activity {
                     iconChips.add(b);
                     b.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) {
-                            selIcon[0] = opt[0];
+                            selIcon[0] = (BoxIcon) opt[0];
                             for (int j = 0; j < iconOpts.length; j++) {
-                                styleChip(iconChips.get(j), iconOpts[j][0].equals(selIcon[0]),
-                                        boxIconRes(iconOpts[j][0]));
+                                styleChip(iconChips.get(j),
+                                        iconOpts[j][0] == selIcon[0],
+                                        boxIconRes((BoxIcon) iconOpts[j][0]));
                             }
                         }
                     });
@@ -11656,14 +11996,14 @@ public class MainActivity extends Activity {
                             b.name = nm;
                             b.target = tgt;
                             b.colorIdx = selColor[0];
-                            b.icon = selIcon[0];
+                            b.icon = selIcon[0]; b.iconRaw = "";
                             b.deadlineTs = deadline;
                             boxes.add(b);
                         } else {
                             existing.name = nm;
                             existing.target = tgt;
                             existing.colorIdx = selColor[0];
-                            existing.icon = selIcon[0];
+                            existing.icon = selIcon[0]; existing.iconRaw = "";
                             existing.deadlineTs = deadline;
                         }
                         save();
