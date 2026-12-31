@@ -6164,6 +6164,313 @@ public class MainActivity extends Activity {
      * daquela parte, sem derrubar o resto. Devolve null quando não é
      * multi-intenção segura, e aí o caminho único segue intacto.
      */
+    // 1.8.0: esclarecimento financeiro pendente. Valor ambíguo nunca é
+    // lançado nem descartado: o Bibo pergunta e a resposta curta retoma
+    // a frase original ("soma", "separado", "foi entrada", "mercado").
+    String pendingInformalOriginal = null;
+    String pendingInformalKind = null;
+    boolean inInformal = false;
+
+    String informalAmbiguityAnswer(String original, InformalFinance.Result r) {
+        pendingInformalOriginal = original;
+        pendingInformalKind = r.ambiguityKind;
+        StringBuilder values = new StringBuilder();
+        for (int i = 0; i < r.ambiguityValues.size(); i++) {
+            if (i > 0) values.append(i == r.ambiguityValues.size() - 1 ? " e " : ", ");
+            values.append(money(r.ambiguityValues.get(i)));
+        }
+        if ("valores_mesma_categoria".equals(r.ambiguityKind)) {
+            long sum = 0;
+            for (Long v : r.ambiguityValues) sum += v;
+            return "Peguei " + values + " em " + r.ambiguityDetail
+                    + ", mas não vou chutar: tu quer que eu **some** num lançamento só de "
+                    + money(sum) + " ou lance **separado**? Não lancei nada ainda.";
+        }
+        if ("direcao".equals(r.ambiguityKind)) {
+            return "Peguei " + values + ", mas não sei se **entrou** ou **saiu**. "
+                    + "Foi entrada ou gasto? Não lancei nada ainda.";
+        }
+        return "Peguei " + values + " solto, sem contexto seguro. "
+                + "Foi entrada ou gasto, e de quê? Não lancei nada ainda, "
+                + "pra nenhum valor sumir em silêncio.";
+    }
+
+    FixedCost informalFixedMatch(InformalFinance.Action a) {
+        String desc = AssistantBrain.normalize(a.description);
+        for (FixedCost fc : fixedCosts) {
+            String name = AssistantBrain.normalize(fc.name);
+            if (!name.isEmpty() && (desc.contains(name) || name.contains(desc)
+                    || AssistantBrain.normalize(a.category).equals(
+                            AssistantBrain.normalize(fc.cat))
+                    && desc.contains(name))) return fc;
+        }
+        // "conta de luz" casa com fixo chamado Luz, e vice-versa
+        for (FixedCost fc : fixedCosts) {
+            String name = AssistantBrain.normalize(fc.name);
+            if (desc.endsWith(name) || name.endsWith(desc)) return fc;
+        }
+        return null;
+    }
+
+    /**
+     * Valida todas as ações antes de enfileirar qualquer confirmação:
+     * ambiguidade no meio não lança metade da frase.
+     * Devolve texto de esclarecimento ou null se está tudo certo.
+     */
+    String informalPrevalidate(String original, InformalFinance.Result r) {
+        long projectedBalance = balance();
+        for (InformalFinance.Action a : r.actions) {
+            if ("caixinha_guardar".equals(a.type)
+                    || "caixinha_retirar".equals(a.type)) {
+                Box bx = null;
+                String norm = AssistantBrain.normalize(original);
+                for (Box b : boxes) {
+                    if (norm.contains(AssistantBrain.normalize(b.name))) bx = b;
+                }
+                if (bx == null && boxes.size() == 1) bx = boxes.get(0);
+                if (bx == null) {
+                    pendingInformalOriginal = original;
+                    pendingInformalKind = "caixinha";
+                    return boxes.isEmpty()
+                            ? "Peguei " + money(a.cents) + " pra caixinha, mas tu ainda não tem caixinha criada. Cria uma na tela inicial que eu guardo. Não lancei nada ainda."
+                            : "Peguei " + money(a.cents) + " pra caixinha, mas de qual? Tu tem: "
+                            + boxNamesList() + ". Não lancei nada ainda.";
+                }
+                a.description = ("caixinha_guardar".equals(a.type)
+                        ? "Guardado na caixinha " : "Retirada da caixinha ") + bx.name;
+                a.category = "Caixinha";
+                // guarda a caixinha escolhida na descrição; o id vai no
+                // slot de confirmação pela busca do nome ao enfileirar
+                if ("caixinha_guardar".equals(a.type) && a.cents > projectedBalance) {
+                    return "Teu saldo projetado é " + money(projectedBalance)
+                            + ", não cabe guardar " + money(a.cents)
+                            + " agora. Não lancei nada ainda.";
+                }
+                if ("caixinha_retirar".equals(a.type) && a.cents > boxSaved(bx)) {
+                    return "Em " + bx.name + " só há " + money(boxSaved(bx))
+                            + " guardado. Não lancei nada ainda.";
+                }
+                projectedBalance += "caixinha_retirar".equals(a.type) ? a.cents : -a.cents;
+                continue;
+            }
+            FixedCost fc = informalFixedMatch(a);
+            if (fc != null && !a.income) {
+                if (fixedPaidThisMonth(fc)) {
+                    return fc.name + " já está marcado como pago neste mês ("
+                            + money(fc.cents) + "). Não lancei de novo pra não duplicar.";
+                }
+                if (a.cents > 0 && a.cents != fc.cents) {
+                    pendingInformalOriginal = original;
+                    pendingInformalKind = "fixo_valor";
+                    return "Peguei " + money(a.cents) + " em " + a.description
+                            + ", mas teu custo fixo " + fc.name + " é de "
+                            + money(fc.cents) + ". Lanço como gasto avulso de "
+                            + money(a.cents) + " ou marco o fixo como pago? "
+                            + "Não lancei nada ainda.";
+                }
+                a.type = "fixo";
+                a.cents = fc.cents;
+                a.category = fc.cat;
+                a.description = fc.name;
+            }
+            if ("fixo".equals(a.type) && fc == null) {
+                return "Peguei o pagamento de " + a.description
+                        + ", mas não achei esse custo fixo cadastrado nem um valor. "
+                        + "Me fala o valor que eu lanço como gasto. Não lancei nada ainda.";
+            }
+            projectedBalance += a.income ? a.cents : -a.cents;
+        }
+        return null;
+    }
+
+    void queueInformalActions(InformalFinance.Result r) {
+        pendingActionQueue.clear();
+        for (InformalFinance.Action a : r.actions) {
+            String ref = null;
+            if (a.type.startsWith("caixinha")) {
+                for (Box b : boxes) {
+                    if (a.description.endsWith(b.name)) ref = b.id;
+                }
+            } else if ("fixo".equals(a.type)) {
+                FixedCost fc = informalFixedMatch(a);
+                if (fc != null) ref = fc.id;
+            }
+            long ts = "ontem".equals(a.period)
+                    ? System.currentTimeMillis() - 24L * 3600 * 1000
+                    : System.currentTimeMillis();
+            pendingActionQueue.add(new Object[]{a.type, a.cents, ts,
+                    a.category, a.description, ref});
+        }
+        if (!pendingActionQueue.isEmpty()) {
+            restorePendingAction(pendingActionQueue.remove(0));
+        }
+    }
+
+    String informalActionLine(InformalFinance.Action a) {
+        if ("caixinha_guardar".equals(a.type)) {
+            return "guardar " + money(a.cents) + " — " + a.description;
+        }
+        if ("caixinha_retirar".equals(a.type)) {
+            return "retirar " + money(a.cents) + " — " + a.description;
+        }
+        if ("fixo".equals(a.type)) {
+            return "marcar " + a.description + " como pago, " + money(a.cents);
+        }
+        return (a.income ? "entrada de " : "gasto de ") + money(a.cents)
+                + " em " + a.category
+                + (a.description != null && !a.description.equals(a.category)
+                ? " (" + a.description + ")" : "")
+                + ("ontem".equals(a.period) ? ", ontem" : "");
+    }
+
+    /** Pergunta final respondida com projeção condicional clara. */
+    String informalQuestionAnswer(InformalFinance.Result r,
+            InformalFinance.Question q) {
+        String norm = AssistantBrain.normalize(q.text);
+        long inActions = 0, outActions = 0, saveActions = 0, withdrawActions = 0;
+        for (InformalFinance.Action a : r.actions) {
+            if ("caixinha_guardar".equals(a.type)) saveActions += a.cents;
+            else if ("caixinha_retirar".equals(a.type)) withdrawActions += a.cents;
+            else if (a.income) inActions += a.cents;
+            else outActions += a.cents;
+        }
+        boolean asksLeft = norm.contains("sobr") || norm.contains("restou");
+        if (asksLeft) {
+            if (r.statedBalanceCents >= 0) {
+                long projected = r.statedBalanceCents + inActions - outActions
+                        - saveActions + withdrawActions;
+                return "Pelos valores que tu citou, se confirmar tudo, "
+                        + (projected >= 0 ? "sobram " + money(projected)
+                        : "faltam " + money(-projected))
+                        + " — tu partiu de " + money(r.statedBalanceCents)
+                        + " e eu não lancei esse saldo inicial.";
+            }
+            long projectedIn = monthIn() + inActions;
+            long projectedOut = monthOut() + outActions;
+            long left = projectedIn - projectedOut;
+            return "Se confirmar tudo, neste mês "
+                    + (left >= 0 ? "sobram " + money(left)
+                    : "faltam " + money(-left))
+                    + " — entrariam " + money(projectedIn) + " e sairiam "
+                    + money(projectedOut) + " contando esses lançamentos.";
+        }
+        if (norm.contains("saldo") || norm.contains("quanto tenho")) {
+            long projected = balance() + inActions - outActions
+                    - saveActions + withdrawActions;
+            return "Se confirmar tudo, teu saldo fica em " + money(projected) + ".";
+        }
+        if (norm.contains("quanto entr") || norm.contains("quanto receb")
+                || norm.contains("quanto ganh")) {
+            return "Se confirmar tudo, neste mês entram "
+                    + money(monthIn() + inActions) + " no total.";
+        }
+        if (norm.contains("quanto gast") || norm.contains("quanto saiu")) {
+            List<String> empty = new ArrayList<String>();
+            AssistantBrain.Entities e = brain().extract(q.text, empty, empty, empty);
+            String cat = e.categories.isEmpty() ? null : e.categories.get(0);
+            Object[] range = periodRange(e.period);
+            long base = sumFiltered(false, (Long) range[0], (Long) range[1], cat, null);
+            long add = 0;
+            for (InformalFinance.Action a : r.actions) {
+                if (!a.income && !a.type.startsWith("caixinha")
+                        && (cat == null || cat.equals(a.category))) add += a.cents;
+            }
+            return "Se confirmar tudo, tu gastou " + money(base + add)
+                    + (cat != null ? " com " + cat : "") + " " + range[2] + ".";
+        }
+        boolean wasMulti = inMultiIntent;
+        inMultiIntent = true;
+        inInformal = true;
+        try {
+            String ans = assistantAnswer(q.text);
+            if (pendingActionType != null) {
+                pendingActionQueue.add(snapshotPendingAction());
+                clearPendingAction();
+            }
+            return ans;
+        } finally {
+            inMultiIntent = wasMulti;
+            inInformal = false;
+        }
+    }
+
+    String informalAnswer(String original, InformalFinance.Result r) {
+        if (r == null || !r.handled) return null;
+        if (r.hasAmbiguity()) return informalAmbiguityAnswer(original, r);
+        if (r.actions.isEmpty()) return null;
+        String problem = informalPrevalidate(original, r);
+        if (problem != null) return problem;
+        pendingInformalOriginal = null;
+        pendingInformalKind = null;
+        queueInformalActions(r);
+        List<String> lines = new ArrayList<String>();
+        for (InformalFinance.Action a : r.actions) lines.add(informalActionLine(a));
+        for (InformalFinance.Question q : r.questions) {
+            String ans = informalQuestionAnswer(r, q);
+            if (ans != null) lines.add(ans);
+        }
+        StringBuilder sb = new StringBuilder();
+        if (r.thanks) sb.append("Imagina! ");
+        if (lines.size() == 1) {
+            sb.append("Entendi: ").append(lines.get(0))
+                    .append(". Confirma aqui embaixo que eu lanço.");
+        } else {
+            sb.append("Peguei tudo, confere comigo:");
+            for (String line : lines) sb.append("\n\n- ").append(line);
+            sb.append("\n\nConfirma um por um aqui embaixo que eu lanço na ordem.");
+        }
+        lastIntent = "informal_financeiro";
+        lastQuestion = original;
+        lastAssistantAnswer = sb.toString();
+        return sb.toString();
+    }
+
+    /** Resposta curta ao esclarecimento retoma a frase original. */
+    String informalClarificationFollowUp(String q, String norm) {
+        if (pendingInformalOriginal == null) return null;
+        String original = pendingInformalOriginal;
+        String kind = pendingInformalKind;
+        String t = norm.trim();
+        if (t.contains("soma") || t.contains("junta") || t.equals("um so")
+                || t.equals("um lançamento") || t.equals("um lancamento")) {
+            pendingInformalOriginal = null; pendingInformalKind = null;
+            return informalAnswer(original, InformalFinance.parse(original, "soma"));
+        }
+        if (t.contains("separado") || t.contains("dois")) {
+            pendingInformalOriginal = null; pendingInformalKind = null;
+            return informalAnswer(original, InformalFinance.parse(original, "separado"));
+        }
+        if ("fixo_valor".equals(kind)) {
+            if (t.contains("avulso") || t.contains("gasto")) {
+                pendingInformalOriginal = null; pendingInformalKind = null;
+                // força gasto avulso tirando o nome do fixo da frase
+                InformalFinance.Result r = InformalFinance.parse(original);
+                for (InformalFinance.Action a : r.actions) a.description = a.category;
+                return informalAnswer(original, r);
+            }
+            if (t.contains("fixo") || t.contains("pago")) {
+                pendingInformalOriginal = null; pendingInformalKind = null;
+                InformalFinance.Result r = InformalFinance.parse(original);
+                for (InformalFinance.Action a : r.actions) a.cents = -1;
+                return informalAnswer(original, r);
+            }
+            return null;
+        }
+        if (t.split("\\s+").length <= 4) {
+            String combined = original + " " + q;
+            InformalFinance.Result r = InformalFinance.parse(combined);
+            if (r.handled && !r.hasAmbiguity()) {
+                pendingInformalOriginal = null; pendingInformalKind = null;
+                return informalAnswer(combined, r);
+            }
+            if (r.hasAmbiguity()) return informalAmbiguityAnswer(combined, r);
+        }
+        // assunto novo: o esclarecimento expira sem lançar nada
+        pendingInformalOriginal = null;
+        pendingInformalKind = null;
+        return null;
+    }
+
     String multiIntentAnswer(String q) {
         if (!dialogueStage.isEmpty()) return null;
         MultiIntent.Segmentation seg = MultiIntent.segment(q);
@@ -7958,6 +8265,30 @@ public class MainActivity extends Activity {
             lastQuestion = q;
             lastAssistantAnswer = ans;
             return ans;
+        }
+        // 1.8.0: linguagem informal — abreviações expandidas, ações sem
+        // conector, verbo implícito e ambiguidade que pergunta em vez
+        // de ignorar valor. Diálogo de plano em curso não é roubado.
+        if (!inMultiIntent && !inInformal && dialogueStage.isEmpty()) {
+            String follow = informalClarificationFollowUp(q, norm);
+            if (follow != null) return follow;
+            InformalFinance.Result informal = InformalFinance.parse(q);
+            String informalAns = informalAnswer(q, informal);
+            if (informalAns != null) return informalAns;
+            // cortesia/abreviação não rouba a pergunta: "obrigado bibo
+            // qnt sobrou" segue como "quanto sobrou" no caminho normal
+            if (informal.courtesy && !informal.questions.isEmpty()) {
+                StringBuilder onlyQ = new StringBuilder();
+                for (InformalFinance.Question iq : informal.questions) {
+                    if (onlyQ.length() > 0) onlyQ.append(' ');
+                    onlyQ.append(iq.text);
+                }
+                q = onlyQ.toString();
+                norm = AssistantBrain.normalize(q);
+            } else {
+                q = InformalFinance.expandAbbreviations(q);
+                norm = AssistantBrain.normalize(q);
+            }
         }
         // 1.6.0: múltiplas intenções numa mensagem só. Segmenta e
         // responde parte por parte pelo caminho normal; intenção única
