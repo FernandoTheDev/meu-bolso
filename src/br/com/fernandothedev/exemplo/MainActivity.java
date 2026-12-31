@@ -33,7 +33,16 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.Spannable;
+import android.text.SpannableStringBuilder;
+import android.text.TextPaint;
 import android.text.TextWatcher;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.LeadingMarginSpan;
+import android.text.style.MetricAffectingSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -5877,6 +5886,11 @@ public class MainActivity extends Activity {
     String expansionAnswer(String q, String norm) {
         BiboIntentEngine.Intent hit = biboIntents().classify(q);
         if (hit == null || hit.margin < 0.35 || hit.score < 1.2) return null;
+        // 1.7.0: recorte do Pix só quando a pessoa fala Pix. Sem a
+        // palavra, "quanto entrou/saiu" é o fluxo do mês inteiro.
+        if ((hit.handler.equals("power:pix_entrada")
+                || hit.handler.equals("power:pix_saida"))
+                && !norm.contains("pix")) return null;
         // conceito x calculadora: número na pergunta pede conta,
         // "o que é" pede explicação.
         boolean hasNumber = q.matches(".*\\d.*");
@@ -5889,10 +5903,40 @@ public class MainActivity extends Activity {
             ans = BiboCalc.answer(hit.handler.substring(5), q);
         } else if (hit.answer != null && !hit.answer.isEmpty()) {
             ans = hit.answer;
+            // educação/ajuda/social: resposta longa ganha respiro
+            // depois da primeira frase, sem mudar uma palavra do texto.
+            if (ans.length() > 180 && !ans.contains("\n")) {
+                int cut = ans.indexOf(". ");
+                if (cut > 30 && cut < ans.length() - 40) {
+                    ans = ans.substring(0, cut + 1) + "\n\n"
+                            + ans.substring(cut + 2);
+                }
+            }
         }
         if (ans == null) return null;
         lastIntent = hit.name;
         return ans;
+    }
+
+    /**
+     * 1.7.0: fluxo genérico do mês. "Quanto entrou?", "quanto saiu?"
+     * e "quanto sobrou?" sem recorte respondem o mês inteiro, nunca o
+     * Pix. Correção do print do Fernando na 1.6.0.
+     */
+    String flowAnswer(String q) {
+        String flow = BiboPowers.genericFlow(q);
+        if (flow == null) return null;
+        BiboPowers.Context ctx = biboContext();
+        ctx.accountsBalance = balance();
+        String key = flow.equals("in") ? "fluxo_entrada"
+                : flow.equals("out") ? "fluxo_saida" : "fluxo_sobra";
+        String ans = BiboPowers.answer(key, ctx, q);
+        if (ans == null) return null;
+        lastIntent = key;
+        if (inMultiIntent) return ans;
+        return pick("Olhei aqui pra ti: ", "Confere comigo: ",
+                "Fechei a conta aqui: ")
+                + Character.toLowerCase(ans.charAt(0)) + ans.substring(1);
     }
 
     BiboPowers.Context biboContext() {
@@ -7922,6 +7966,14 @@ public class MainActivity extends Activity {
             String multi = multiIntentAnswer(q);
             if (multi != null) return multi;
         }
+        // 1.7.0: fluxo genérico do mês antes de qualquer recorte
+        String flow = flowAnswer(q);
+        if (flow != null) {
+            pendingOffer = detectOffer(flow);
+            lastQuestion = q;
+            lastAssistantAnswer = flow;
+            return flow;
+        }
         // 1.0.2: pergunta de motivo ("pq X gastou mais?") responde a
         // causa nos lançamentos, nunca confirmação — antes do
         // comparativo, que via nome + direção e confirmava.
@@ -8402,13 +8454,18 @@ public class MainActivity extends Activity {
 
         if ("saldo".equals(intent)) {
             StringBuilder sb = new StringBuilder();
-            sb.append(pick("Seu saldo atual é ", "Hoje você tem ")).append(money(balance())).append(".");
-            sb.append(" Neste mês entraram ").append(money(in)).append(" e saíram ").append(money(out)).append(".");
+            sb.append(pick("Hoje você tem ", "Teu saldo agora é ",
+                    "Olhei aqui: você tem ")).append(money(balance())).append(".");
+            sb.append("\n\nNeste mês entraram ").append(money(in))
+              .append(" e saíram ").append(money(out)).append(", então ")
+              .append(in - out >= 0 ? "sobraram " + money(in - out)
+                                    : "faltaram " + money(out - in))
+              .append(".");
             long inBoxes = 0;
             for (Box bx : boxes) inBoxes += boxSaved(bx);
-            if (inBoxes > 0) sb.append(" Fora isso, há ").append(money(inBoxes)).append(" guardado nas caixinhas.");
+            if (inBoxes > 0) sb.append(" Fora isso, tem ").append(money(inBoxes)).append(" guardado nas caixinhas.");
             long pend = pendingFixedTotal();
-            if (pend > 0) sb.append(" Ainda faltam ").append(money(pend)).append(" de custos fixos neste mês.");
+            if (pend > 0) sb.append("\n\n*Ainda faltam ").append(money(pend)).append(" de custos fixos neste mês.*");
             return sb.toString();
         }
         if ("gastos_total".equals(intent) || "gastos_categoria".equals(intent) || "gastos_pessoa".equals(intent)) {
@@ -8439,8 +8496,9 @@ public class MainActivity extends Activity {
                 for (Map.Entry<String, Long> en : byCat.entrySet()) {
                     if (en.getValue() > topVal) { topVal = en.getValue(); topCat = en.getKey(); }
                 }
-                if (topCat != null) sb.append(" Maior categoria: ").append(topCat)
-                        .append(" (").append(money(topVal)).append(").");
+                if (topCat != null) sb.append("\n\nQuem mais pesou foi **")
+                        .append(topCat).append("**, com ").append(money(topVal))
+                        .append(".");
             }
             return sb.toString();
         }
@@ -8544,14 +8602,15 @@ public class MainActivity extends Activity {
                             .append("% dos gastos).");
                 }
                 if (ranking.size() > 1) {
-                    sb.append(" Ranking: ");
-                    int shown = Math.min(3, ranking.size());
+                    int shown = Math.min(5, ranking.size());
                     for (int i = 0; i < shown; i++) {
-                        if (i > 0) sb.append(", ");
-                        sb.append(ranking.get(i).getKey()).append(" ")
-                                .append(money(ranking.get(i).getValue()));
+                        sb.append("\n- **").append(ranking.get(i).getKey())
+                          .append("** — ").append(money(ranking.get(i).getValue()))
+                          .append(" (").append(Math.round(
+                                  ranking.get(i).getValue() * 100.0
+                                          / Math.max(1, totalOut)))
+                          .append("%)");
                     }
-                    sb.append(".");
                 }
                 return sb.toString();
             }
@@ -8567,9 +8626,10 @@ public class MainActivity extends Activity {
             if (goal <= 0) return "Você ainda não definiu uma meta mensal. Dá pra definir na aba Perfil.";
             long saved = in - out;
             int pct = (int) Math.max(0, Math.min(100, saved * 100 / goal));
-            return "Meta de economizar " + money(goal) + " no mês: até agora sobraram "
-                    + money(saved) + " (" + pct + "%)."
-                    + (saved >= goal ? " Meta batida!" : " Faltam " + money(goal - saved) + ".");
+            return "Tua meta é guardar " + money(goal) + " no mês e até agora "
+                    + "sobraram " + money(saved) + " — **" + pct + "%** do caminho."
+                    + (saved >= goal ? "\n\nMeta batida, comemora comigo!"
+                                     : "\n\nFaltam " + money(goal - saved) + " pra fechar.");
         }
         if ("caixinha_status".equals(intent) || "caixinha_simulacao".equals(intent)) {
             if (boxes.isEmpty()) return "Você ainda não tem caixinhas. Crie uma na tela inicial, por exemplo Viagem, e guarde de pouquinho.";
@@ -8603,13 +8663,13 @@ public class MainActivity extends Activity {
                 return bx.name + ": " + money(saved) + " de " + money(bx.target) + " (" + pct + "%)."
                         + (saved >= bx.target ? " Objetivo batido!" : " Faltam " + money(bx.target - saved) + ".");
             }
-            StringBuilder sb = new StringBuilder();
+            StringBuilder sb = new StringBuilder("Tuas caixinhas estão assim:");
             for (Box b2 : boxes) {
-                if (sb.length() > 0) sb.append(" ");
                 long sv = boxSaved(b2);
                 int pct = b2.target > 0 ? (int) Math.min(100, sv * 100 / b2.target) : 0;
-                sb.append(b2.name).append(": ").append(money(sv)).append(" de ")
-                        .append(money(b2.target)).append(" (").append(pct).append("%).");
+                sb.append("\n- **").append(b2.name).append("** — ").append(money(sv))
+                  .append(" de ").append(money(b2.target))
+                  .append(" (").append(pct).append("%)");
             }
             return sb.toString();
         }
@@ -8621,13 +8681,13 @@ public class MainActivity extends Activity {
             if (pend.isEmpty()) {
                 sb.append(" Neste mês está tudo pago.");
             } else {
-                sb.append(" Ainda faltam ").append(money(pendingFixedTotal())).append(": ");
+                sb.append("\n\nAinda faltam ").append(money(pendingFixedTotal()))
+                  .append(" pra pagar:");
                 for (int i = 0; i < pend.size(); i++) {
-                    if (i > 0) sb.append(", ");
-                    sb.append(pend.get(i).name).append(" (").append(money(pend.get(i).cents))
-                            .append(", dia ").append(pend.get(i).day).append(")");
+                    sb.append("\n- **").append(pend.get(i).name).append("** — ")
+                      .append(money(pend.get(i).cents))
+                      .append(", dia ").append(pend.get(i).day);
                 }
-                sb.append(".");
             }
             return sb.toString();
         }
@@ -8673,29 +8733,29 @@ public class MainActivity extends Activity {
             long avgDay = day == 0 ? 0 : out / day;
             long projected = avgDay * daysInMonth;
             long projectedLeft = in - projected;
-            return "No ritmo atual (" + money(avgDay) + " por dia), os gastos do mês devem fechar perto de "
-                    + money(projected) + ". Com as entradas de " + money(in) + " até aqui, "
+            return "No teu ritmo de " + money(avgDay) + " por dia, os gastos do "
+                    + "mês fecham perto de " + money(projected) + ".\n\n"
+                    + "Com as entradas de " + money(in) + " até aqui, "
                     + (projectedLeft >= 0
-                    ? "sobrariam cerca de " + money(projectedLeft) + "."
-                    : "faltariam cerca de " + money(-projectedLeft) + " — vale segurar um pouco.");
+                    ? "sobrariam cerca de " + money(projectedLeft) + ". Respira, tá no caminho."
+                    : "faltariam cerca de " + money(-projectedLeft) + ". *Vale segurar um pouco daqui pra frente.*");
         }
         if ("media".equals(intent)) {
             int day = Calendar.getInstance(PluggyImport.TZ_BR).get(Calendar.DAY_OF_MONTH);
             long avgDay = day == 0 ? 0 : out / day;
-            return "Sua média é de " + money(avgDay) + " de gasto por dia neste mês ("
-                    + money(out) + " em " + day + " dias).";
+            return "Tua média está em " + money(avgDay) + " de gasto por dia "
+                    + "neste mês — " + money(out) + " em " + day + " dias.";
         }
         if ("ultimos".equals(intent)) {
             if (txs.isEmpty()) return "Ainda não há lançamentos.";
-            StringBuilder sb = new StringBuilder("Últimos lançamentos: ");
-            int n = Math.min(4, txs.size());
+            StringBuilder sb = new StringBuilder("Os últimos movimentos foram estes:");
+            int n = Math.min(5, txs.size());
             for (int i = 0; i < n; i++) {
                 Tx t = txs.get(i);
-                if (i > 0) sb.append("; ");
-                sb.append(t.desc).append(" ").append(t.income ? "+" : "−").append(money(t.cents))
-                        .append(" (").append(authorName(t)).append(")");
+                sb.append("\n- **").append(t.desc).append("** — ")
+                  .append(t.income ? "+" : "−").append(money(t.cents))
+                  .append(" *(").append(authorName(t)).append(")*");
             }
-            sb.append(".");
             return sb.toString();
         }
         return assistantSummary();
@@ -9099,14 +9159,18 @@ public class MainActivity extends Activity {
             return "Oi, " + activeProfile().name + "! Sou o Bibo, seu urso das finanças. Ainda não há lançamentos por aqui: define quanto você tem hoje na tela inicial, lança seus gastos e eu fico de olho em tudo pra você.";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("Oi! Sou o Bibo. Resumo do mês: entraram ").append(money(in))
-                .append(", saíram ").append(money(out))
-                .append(" e seu saldo é ").append(money(balance())).append(".");
+        sb.append("Oi! Sou o Bibo, teu urso das finanças. Olhei o mês pra ti:")
+                .append("\n\n- Entraram ").append(money(in))
+                .append("\n- Saíram ").append(money(out))
+                .append("\n- ").append(in - out >= 0
+                        ? "Sobraram " + money(in - out)
+                        : "Faltaram " + money(out - in))
+                .append(", e teu saldo está em ").append(money(balance()));
         Map<String, Long> byCat = monthOutByCat();
         if (!byCat.isEmpty()) {
             Map.Entry<String, Long> top = byCat.entrySet().iterator().next();
-            sb.append(" Maior categoria de gasto: ").append(top.getKey())
-                    .append(" (").append(money(top.getValue())).append(").");
+            sb.append("\n\nQuem mais pesou foi **").append(top.getKey())
+                    .append("**, com ").append(money(top.getValue())).append(".");
         }
         if (profiles.size() > 1 && out > 0) {
             Profile topP = null;
@@ -9116,16 +9180,92 @@ public class MainActivity extends Activity {
                 if (v > topV) { topV = v; topP = pr; }
             }
             if (topP != null && topV > 0) {
-                sb.append(" Quem mais gastou foi ").append(topP.name)
-                        .append(" (").append(money(topV)).append(").");
+                sb.append(" Quem mais gastou foi **").append(topP.name)
+                        .append("**, com ").append(money(topV)).append(".");
             }
         }
         if (out > in && in > 0) {
-            sb.append(" Atenção, e falo como seu urso de guarda: neste mês você gastou mais do que entrou.");
+            sb.append("\n\n*Atenção, e falo como teu urso de guarda: neste mês saiu mais do que entrou.*");
         } else if (in > out) {
-            sb.append(" Boa! Você está no positivo neste mês, e eu tô comemorando daqui.");
+            sb.append("\n\nBoa! Tu está no positivo neste mês, e eu tô comemorando daqui.");
         }
         return sb.toString();
+    }
+
+    /**
+     * 1.7.0: texto rico da bolha do Bibo. O parser puro
+     * (BiboRichText) entrega segmentos; aqui viram spans do Android:
+     * negrito na Sora Bold, itálico, monospace discreto, valor em
+     * reais em negrito na cor da marca, item de lista com recuo
+     * pendurado e separador fino. Só a bolha do Bibo passa por aqui;
+     * texto do usuário é sempre puro, sem formatação injetada.
+     */
+    CharSequence richBiboText(String text) {
+        SpannableStringBuilder sb = new SpannableStringBuilder();
+        int bulletStart = -1;
+        for (BiboRichText.Segment seg : BiboRichText.parse(text)) {
+            if (seg.separator) {
+                if (bulletStart >= 0) {
+                    sb.setSpan(new LeadingMarginSpan.Standard(0, dp(14)),
+                            bulletStart, sb.length(),
+                            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    bulletStart = -1;
+                }
+                int start = sb.length();
+                sb.append("\n────────────────\n");
+                sb.setSpan(new ForegroundColorSpan(LINE), start, sb.length(),
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new RelativeSizeSpan(0.65f), start, sb.length(),
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                continue;
+            }
+            boolean isBreak = seg.text.equals("\n") || seg.text.equals("\n\n");
+            if (isBreak && bulletStart >= 0) {
+                sb.setSpan(new LeadingMarginSpan.Standard(0, dp(14)),
+                        bulletStart, sb.length(),
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                bulletStart = -1;
+            }
+            int start = sb.length();
+            sb.append(seg.text);
+            int end = sb.length();
+            if (seg.bullet && bulletStart < 0) bulletStart = start;
+            if (end <= start) continue;
+            if (seg.bold || seg.money) {
+                sb.setSpan(new SoraSpan(fontBold), start, end,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (seg.italic) {
+                sb.setSpan(new StyleSpan(Typeface.ITALIC), start, end,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (seg.mono) {
+                sb.setSpan(new SoraSpan(Typeface.MONOSPACE), start, end,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new BackgroundColorSpan(TONAL_SOFT), start, end,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                sb.setSpan(new RelativeSizeSpan(0.92f), start, end,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if (seg.money) {
+                sb.setSpan(new ForegroundColorSpan(PRIMARY), start, end,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        if (bulletStart >= 0) {
+            sb.setSpan(new LeadingMarginSpan.Standard(0, dp(14)),
+                    bulletStart, sb.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb.length() == 0 ? text : sb;
+    }
+
+    /** Span de fonte própria: negrito continua Sora, não a do sistema. */
+    static class SoraSpan extends MetricAffectingSpan {
+        final Typeface typeface;
+        SoraSpan(Typeface typeface) { this.typeface = typeface; }
+        public void updateDrawState(TextPaint ds) { ds.setTypeface(typeface); }
+        public void updateMeasureState(TextPaint ds) { ds.setTypeface(typeface); }
     }
 
     GradientDrawable bubbleBg(boolean user) {
@@ -9171,7 +9311,8 @@ public class MainActivity extends Activity {
         bubble.setBackground(bubbleBg(user));
         bubble.setPadding(dp(14), dp(10), dp(14), dp(7));
         TextView body = tvW(text, 14.5f, user ? Color.WHITE : INK, 500);
-        body.setLineSpacing(dp(3), 1f);
+        if (!user) body.setText(richBiboText(text));
+        body.setLineSpacing(dp(4), 1f);
         bubble.addView(body);
         TextView time = tvW(timeStr(ts > 0 ? ts : System.currentTimeMillis()), 10,
                 user ? Color.rgb(170, 205, 195) : MUTED, 500);
