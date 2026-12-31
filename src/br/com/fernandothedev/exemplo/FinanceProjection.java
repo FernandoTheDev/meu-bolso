@@ -87,6 +87,9 @@ public final class FinanceProjection {
             String profileId, String accountId, boolean countableFlow,
             Nature nature, boolean pending, Criteria c) {
         if (pending && !c.includePending) return false;
+        // data imprecisa/inválida não entra em projeção nenhuma,
+        // nem no saldo: quem chama pergunta a data antes
+        if (ts == FinanceTime.INVALID) return false;
         if (ts < c.from || ts >= c.toExclusive) return false;
         if (c.income != null && income != c.income.booleanValue()) return false;
         if (c.category != null && !c.category.equals(category)) return false;
@@ -134,7 +137,7 @@ public final class FinanceProjection {
             String profileId, String accountId) {
         long s = 0;
         for (Entry e : entries) {
-            if (!e.pending) continue;
+            if (!e.pending || e.ts == FinanceTime.INVALID) continue;
             if (profileId != null && !profileId.equals(e.profileId)) continue;
             if (accountId != null && !accountId.equals(e.accountId)) continue;
             s += e.balanceDelta();

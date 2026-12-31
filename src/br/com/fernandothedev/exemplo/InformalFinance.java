@@ -610,6 +610,39 @@ public class InformalFinance {
         return best;
     }
 
+    /**
+     * Identidade semântica de uma ação: o rótulo textual citado
+     * ("padaria") é a identidade; a categoria normalizada
+     * ("Mercado", onde padaria e mercado caem juntos) é só o
+     * agrupamento. Exclusividade, negação e exceção resolvem pelo
+     * rótulo quando algum candidato tem esse rótulo exato, e só
+     * caem para a categoria quando nenhum tem ("só registra o
+     * supermercado" casando com a ação dita "mercado"). Comparar
+     * só categoria fazia "só a padaria" manter mercado+padaria e
+     * "não lança o mercado" suprimir justamente a padaria.
+     */
+    static boolean identityMatches(CatHit candCat, String targetLabel,
+            String targetCategory, boolean exactLabelExists) {
+        if (candCat == null) return false;
+        if (exactLabelExists) {
+            return targetLabel != null
+                    && targetLabel.equalsIgnoreCase(candCat.label);
+        }
+        return targetCategory != null
+                && targetCategory.equals(candCat.category);
+    }
+
+    static boolean exactLabelExists(List<CatHit> assigned,
+            String targetLabel) {
+        if (targetLabel == null || targetLabel.isEmpty()) return false;
+        for (CatHit c : assigned) {
+            if (c != null && targetLabel.equalsIgnoreCase(c.label)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static int catDistance(String text, CatHit c, MoneyHit money) {
         if (c.end <= money.start) return tokenDistance(text, c.end, money.start);
         if (c.start >= money.end) return tokenDistance(text, money.end, c.start);
@@ -640,45 +673,83 @@ public class InformalFinance {
         for (int i = 0; i < monies.size(); i++) best.add(null);
         if (monies.isEmpty() || cats.isEmpty()) return best;
         // DP sobre as duas listas ordenadas por posição: atribuição
-        // ótima sem cruzamento em O(valores x categorias). O
-        // backtracking antigo era exponencial e travava com lista
-        // de ~12 gastos numa mensagem só.
+        // ótima sem cruzamento. Complexidade de TEMPO O(n x m), com
+        // n valores e m categorias — não é linear: cada célula da
+        // tabela é visitada uma vez. O que ela substituiu era
+        // exponencial (backtracking), que travava com lista de ~12
+        // gastos numa mensagem só. Memória O(n x m) bytes para a
+        // escolha de cada célula (necessária ao backtracking) mais
+        // O(m) das duas linhas rolantes de atribuídos/custo.
+        // A distância valor-categoria de cada célula é O(1): os
+        // tokens do texto são indexados uma vez e cada valor/
+        // categoria vira índice de token, em vez de substring+split
+        // por célula (que tornava a DP O(n x m x comprimento)).
         int n = monies.size(), m = cats.size();
-        int[][] assigned = new int[n + 1][m + 1];
-        int[][] cost = new int[n + 1][m + 1];
+        List<Span> tokens = new ArrayList<Span>();
+        Matcher tm = Pattern.compile("\\S+").matcher(text);
+        while (tm.find()) {
+            Span sp = new Span();
+            sp.start = tm.start(); sp.end = tm.end(); sp.text = tm.group();
+            tokens.add(sp);
+        }
+        // índice do primeiro token com início >= posição, e do
+        // último token com fim <= posição, por busca binária
+        int[] moneyTok = new int[n], moneyTokEnd = new int[n];
+        int[] catTok = new int[m], catTokEnd = new int[m];
+        for (int i = 0; i < n; i++) {
+            moneyTok[i] = tokenIndexAt(tokens, monies.get(i).start);
+            moneyTokEnd[i] = tokenIndexAt(tokens, monies.get(i).end - 1);
+        }
+        for (int j = 0; j < m; j++) {
+            catTok[j] = tokenIndexAt(tokens, cats.get(j).start);
+            catTokEnd[j] = tokenIndexAt(tokens, cats.get(j).end - 1);
+        }
         byte[][] choice = new byte[n + 1][m + 1]; // 1 pula valor, 2 pula cat, 3 casa
         for (int i = 1; i <= n; i++) choice[i][0] = 1;
         for (int j = 1; j <= m; j++) choice[0][j] = 2;
+        int[] prevA = new int[m + 1], prevC = new int[m + 1];
+        int[] curA = new int[m + 1], curC = new int[m + 1];
         for (int i = 1; i <= n; i++) {
+            curA[0] = 0; curC[0] = 0;
             for (int j = 1; j <= m; j++) {
-                int bestA = assigned[i - 1][j];
-                int bestC = cost[i - 1][j];
+                int bestA = prevA[j];
+                int bestC = prevC[j];
                 byte bestChoice = 1;
-                if (assigned[i][j - 1] > bestA
-                        || (assigned[i][j - 1] == bestA
-                        && cost[i][j - 1] < bestC)) {
-                    bestA = assigned[i][j - 1];
-                    bestC = cost[i][j - 1];
+                if (curA[j - 1] > bestA
+                        || (curA[j - 1] == bestA && curC[j - 1] < bestC)) {
+                    bestA = curA[j - 1];
+                    bestC = curC[j - 1];
                     bestChoice = 2;
                 }
                 CatHit cat = cats.get(j - 1);
                 MoneyHit money = monies.get(i - 1);
-                int dist = catDistance(text, cat, money);
+                // tokens estritamente entre valor e categoria,
+                // igual ao catDistance antigo, mas em O(1)
+                int dist;
+                if (cat.end <= money.start) {
+                    dist = Math.max(0, moneyTok[i - 1] - catTokEnd[j - 1] - 1);
+                } else if (cat.start >= money.end) {
+                    dist = Math.max(0, catTok[j - 1] - moneyTokEnd[i - 1] - 1);
+                } else {
+                    dist = 0;
+                }
                 if (dist <= 4
                         && !crossesBarrier(barriers, cat.start, money.start)
                         && !crossesBarrier(barriers, cat.end, money.end)) {
-                    int a = assigned[i - 1][j - 1] + 1;
-                    int c = cost[i - 1][j - 1] + dist;
+                    int a = prevA[j - 1] + 1;
+                    int c = prevC[j - 1] + dist;
                     if (a > bestA || (a == bestA && c <= bestC)) {
                         bestA = a;
                         bestC = c;
                         bestChoice = 3;
                     }
                 }
-                assigned[i][j] = bestA;
-                cost[i][j] = bestC;
+                curA[j] = bestA;
+                curC[j] = bestC;
                 choice[i][j] = bestChoice;
             }
+            int[] tmpA = prevA; prevA = curA; curA = tmpA;
+            int[] tmpC = prevC; prevC = curC; curC = tmpC;
         }
         int i = n, j = m;
         while (i > 0 && j > 0) {
@@ -692,6 +763,17 @@ public class InformalFinance {
             }
         }
         return best;
+    }
+
+    /** Índice do token que contém a posição (ou do próximo token). */
+    static int tokenIndexAt(List<Span> tokens, int pos) {
+        int lo = 0, hi = tokens.size() - 1, ans = tokens.size();
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (tokens.get(mid).end > pos) { ans = mid; hi = mid - 1; }
+            else lo = mid + 1;
+        }
+        return ans;
     }
 
     static boolean crossesBarrier(List<Span> barriers, int a, int b) {
@@ -992,8 +1074,11 @@ public class InformalFinance {
         for (int i = 0; i + 1 < monies.size(); i++) {
             int from = monies.get(i).end;
             int to = monies.get(i + 1).start;
+            int nextEnd = monies.get(i + 1).end;
+            int afterNext = i + 2 < monies.size()
+                    ? monies.get(i + 2).start : Integer.MAX_VALUE;
             boundary[i] = clauseBoundary(text, tokens, hits, from, to,
-                    i == 0 ? 0 : boundary[i - 1]);
+                    i == 0 ? 0 : boundary[i - 1], nextEnd, afterNext);
         }
         for (int i = 0; i < monies.size(); i++) {
             int territoryStart = i == 0 ? 0 : boundary[i - 1];
@@ -1022,95 +1107,107 @@ public class InformalFinance {
     }
 
     /**
-     * Fronteira semântica entre duas ações vizinhas, sem depender de
-     * conector: o marcador temporal colado ANTES do verbo da ação
-     * seguinte abre a cláusula dela ("ontem recebi 500 hoje paguei
-     * 200", com vírgula ou sem nada), enquanto marcador DEPOIS do
-     * valor/categoria fecha a cláusula anterior ("mercado ontem e
-     * gastei 40 hoje"). Sem verbo (par implícito), marcador no vão
-     * abre a seguinte só quando a anterior já tem tempo próprio;
-     * senão fecha a anterior ("mercado 50 ontem farmácia 30 hoje").
+     * Fronteira semântica entre duas ações vizinhas, associação
+     * temporal BIDIRECIONAL: marcador pode abrir a cláusula
+     * seguinte ("ontem recebi 500 hoje paguei 200") ou fechar a
+     * anterior ("recebi 500 ontem e paguei 200 hoje"), com vírgula,
+     * conector ou nada no meio. Quem decide não é a posição
+     * isolada do marcador, e sim o conjunto:
+     * - ação anterior já tem tempo próprio antes do vão: o último
+     *   marcador antes do verbo seguinte abre a seguinte;
+     * - dois marcadores no vão: o primeiro fecha a anterior e o
+     *   último abre a seguinte ("recebi 500 ontem hoje paguei 200");
+     * - um marcador só no vão e a ação seguinte já tem marcador
+     *   próprio depois do valor/categoria dela: o do vão fecha a
+     *   anterior ("recebi 500 ontem e paguei 200 hoje",
+     *   "recebi 1000 ontem paguei 250 de aluguel hoje");
+     * - um marcador só, depois de conector e colado no verbo
+     *   seguinte, sem tempo próprio da seguinte: abre a seguinte
+     *   ("recebi 500 e hoje paguei 200");
+     * - nos demais casos o marcador colado depois do valor/
+     *   categoria anterior fecha a anterior.
+     * Sem verbo (par implícito) vale a mesma leitura: marcador no
+     * vão fecha a anterior, salvo se ela já tem tempo próprio ou
+     * há dois marcadores, quando o último abre a seguinte
+     * ("mercado 50 ontem farmácia 30 hoje").
      */
     static int clauseBoundary(String text, List<Span> tokens,
-            List<TimeHit> hits, int from, int to, int prevTerritoryStart) {
+            List<TimeHit> hits, int from, int to, int prevTerritoryStart,
+            int nextMoneyEnd, int afterNextMoneyStart) {
         // verbo que governa o próximo valor: último verbo do vão
         Span verb = null;
         for (Span tok : tokens) {
             if (tok.start < from || tok.end > to) continue;
             if (isPositiveVerbToken(tok.text)) verb = tok;
         }
-        if (verb != null) {
-            // marcador temporal imediatamente antes do verbo (só
-            // conector/cortesia no meio) pertence a esta ação
-            TimeHit opener = null;
-            for (TimeHit h : hits) {
-                if (h.start < from || h.end > verb.start) continue;
-                String between = text.substring(h.end, verb.start).trim();
-                // marcador abrindo cláusula vem logo depois do valor
-                // anterior (ou de conector); marcador depois de
-                // categoria ("mercado ontem e gastei") fecha a anterior
-                String before = text.substring(from, h.start).trim();
-                boolean clauseStart = before.isEmpty()
-                        || before.equals("e") || before.equals("mas")
-                        || before.equals("ai") || before.equals("depois");
-                // "ontem recebi 500 no mercado hoje paguei 200": a
-                // anterior já tem tempo próprio e o marcador está
-                // colado no verbo seguinte, então abre a seguinte
-                // mesmo depois da categoria. Sem tempo anterior
-                // ("paguei 20 no mercado ontem gastei 40"), o
-                // marcador fecha a anterior.
-                boolean prevHasTime = false;
-                for (TimeHit other : hits) {
-                    if (other.start >= prevTerritoryStart
-                            && other.end <= from) prevHasTime = true;
-                }
-                if ((clauseStart || (prevHasTime && between.isEmpty()))
-                        && (between.isEmpty()
-                        || between.equals("e") || between.equals("mas")
-                        || between.equals("ai"))) {
-                    opener = h;
-                }
+        boolean prevHasTime = false;
+        for (TimeHit h : hits) {
+            if (h.start >= prevTerritoryStart && h.end <= from) {
+                prevHasTime = true;
             }
-            if (opener != null) {
+        }
+        boolean nextHasOwnTime = false;
+        for (TimeHit h : hits) {
+            if (h.start >= nextMoneyEnd && h.start < afterNextMoneyStart) {
+                nextHasOwnTime = true;
+            }
+        }
+        int gapLimit = verb != null ? verb.start : to;
+        List<TimeHit> gap = new ArrayList<TimeHit>();
+        for (TimeHit h : hits) {
+            if (h.start >= from && h.end <= gapLimit) gap.add(h);
+        }
+        if (!gap.isEmpty()) {
+            TimeHit last = gap.get(gap.size() - 1);
+            boolean opensNext;
+            if (prevHasTime || gap.size() >= 2) {
+                opensNext = true;
+            } else if (nextHasOwnTime) {
+                opensNext = false;
+            } else {
+                // abre a seguinte só se vem depois de conector e
+                // colado no verbo dela; colado no valor/categoria
+                // anterior, fecha a anterior
+                String before = text.substring(from, last.start).trim();
+                String between = verb != null
+                        ? text.substring(last.end, verb.start).trim() : "";
+                opensNext = verb != null
+                        && (before.equals("e") || before.equals("mas")
+                            || before.equals("ai") || before.equals("depois"))
+                        && (between.isEmpty() || between.equals("e")
+                            || between.equals("mas") || between.equals("ai"));
+            }
+            if (opensNext) {
                 // conector colado antes do marcador também abre
-                int b = opener.start;
+                int b = last.start;
                 for (Span tok : tokens) {
-                    if (tok.end <= opener.start && tok.start >= from
+                    if (tok.end <= last.start && tok.start >= from
                             && (tok.text.equals("e") || tok.text.equals("mas"))) {
-                        if (text.substring(tok.end, opener.start)
+                        if (text.substring(tok.end, last.start)
                                 .trim().isEmpty()) b = tok.start;
                     }
                 }
                 return b;
             }
-            // sem marcador abrindo: conector antes do verbo, ou o verbo
+            // fecha a anterior: fronteira no conector/verbo depois
+            // do marcador, para o marcador ficar no território dela
+            for (Span tok : tokens) {
+                if (tok.start >= last.end && tok.end <= to
+                        && (tok.text.equals("e") || tok.text.equals("mas")
+                            || tok.text.equals("porem")
+                            || isPositiveVerbToken(tok.text))) {
+                    return tok.start;
+                }
+            }
+            return verb != null ? verb.start : last.end;
+        }
+        if (verb != null) {
             for (Span tok : tokens) {
                 if (tok.start < from || tok.end > verb.start) continue;
                 if (tok.text.equals("e") || tok.text.equals("mas")
                         || tok.text.equals("porem")) return tok.start;
             }
             return verb.start;
-        }
-        // par implícito sem verbo: tempo no vão
-        TimeHit gapTime = null;
-        for (TimeHit h : hits) {
-            if (h.start >= from && h.end <= to) { gapTime = h; break; }
-        }
-        if (gapTime != null) {
-            boolean prevHasTime = false;
-            for (TimeHit h : hits) {
-                if (h.start >= prevTerritoryStart && h.end <= from) {
-                    prevHasTime = true;
-                }
-            }
-            if (prevHasTime) return gapTime.start;
-            // fecha a anterior: fronteira depois do marcador
-            for (Span tok : tokens) {
-                if (tok.start >= gapTime.end && tok.end <= to) {
-                    return tok.start;
-                }
-            }
-            return gapTime.end;
         }
         for (Span tok : tokens) {
             if (tok.start < from || tok.end > to) continue;
@@ -1350,6 +1447,8 @@ public class InformalFinance {
         int parcelPos = -1;
         long correctionCents = -1;
         int correctionPos = -1;
+        String correctionLabel = null;
+        String correctionCategory = null;
         java.util.List<Long> correctionChain =
                 new java.util.ArrayList<Long>();
         boolean globalCancel = false;
@@ -1366,6 +1465,7 @@ public class InformalFinance {
         boolean zeroValue = false;
         int cancelIndex = -2;     // -1 último, 0 primeiro, 1 segundo...
         String exceptCategory = null; // "tudo menos aluguel"
+        String exceptLabel = null;
         boolean alreadyFirst = false; // "já lancei o primeiro"
     }
 
@@ -1455,6 +1555,7 @@ public class InformalFinance {
             List<CatHit> exceptCats = categoryHits(fm.group(1));
             if (!exceptCats.isEmpty()) {
                 scan.exceptCategory = exceptCats.get(0).category;
+                scan.exceptLabel = exceptCats.get(0).label;
             }
             t = maskRange(t, fm.start(), fm.end());
         }
@@ -1544,6 +1645,17 @@ public class InformalFinance {
                 // primeiro "não, 90": intermediário da cadeia
             }
             long v = parseMoneyToken(m.group(1));
+            // "quer dizer 50 no mercado": o rótulo depois do valor
+            // identifica QUAL ação corrigir, não a última citada
+            String after = t.substring(m.end(),
+                    Math.min(t.length(), m.end() + 28));
+            List<CatHit> corrCats = categoryHits(after);
+            if (!corrCats.isEmpty() && corrCats.get(0).start <= 4) {
+                scan.correctionLabel = corrCats.get(0).label;
+                scan.correctionCategory = corrCats.get(0).category;
+                correctionSpans.add(new int[]{m.end(),
+                        m.end() + corrCats.get(0).end});
+            }
             if (scan.correctionCents > 0) {
                 scan.correctionChain.add(scan.correctionCents);
             }
@@ -1557,12 +1669,15 @@ public class InformalFinance {
         m = Pattern.compile(
                 "\\b(?:so|somente|apenas)\\s+(?:registra|registre|lanca|lance"
                 + "|anota|adiciona|coloca)\\s+(?:a\\s+|o\\s+|as\\s+|os\\s+)?"
-                + "([a-z ]{3,30})"
+                + "([a-z0-9 ]{3,30})"
                 + "|\\b(?:registra|registre|lanca|lance|anota|adiciona|coloca)"
                 + "\\s+(?:so|somente|apenas)\\s+(?:a\\s+|o\\s+|as\\s+|os\\s+)?"
-                + "([a-z ]{3,30})").matcher(t);
+                + "([a-z0-9 ]{3,30})"
+                + "|\\b(?:mas|porem)\\s+(?:so|somente|apenas)\\s+"
+                + "(?:a\\s+|o\\s+|as\\s+|os\\s+)([a-z ]{3,30})").matcher(t);
         if (m.find()) {
-            String target = m.group(1) != null ? m.group(1) : m.group(2);
+            String target = m.group(1) != null ? m.group(1)
+                    : m.group(2) != null ? m.group(2) : m.group(3);
             List<CatHit> targetCats = categoryHits(target);
             scan.exclusive = true;
             if (!targetCats.isEmpty()) {
@@ -1755,6 +1870,20 @@ public class InformalFinance {
 
         List<CatHit> cats = categoryHits(masked2);
         List<VerbHit> verbs = verbHits(masked2);
+        // identidade de cada valor resolvida UMA vez pela
+        // atribuição global, antes de negação/exclusividade/
+        // exceção: cada ação carrega seu CatHit (rótulo textual +
+        // categoria), e as resoluções abaixo comparam identidade,
+        // não só categoria normalizada
+        List<CatHit> mainAssigned = assignCategories(masked2, mainMonies,
+                cats, barriers);
+        java.util.Map<MoneyHit, CatHit> catOf =
+                new java.util.IdentityHashMap<MoneyHit, CatHit>();
+        for (int i = 0; i < mainMonies.size(); i++) {
+            CatHit assigned = mainAssigned.get(i);
+            catOf.put(mainMonies.get(i), assigned != null ? assigned
+                    : nearestCat(masked2, cats, mainMonies.get(i)));
+        }
 
         // resolve o alvo de cada cláusula de supressão
         List<MoneyHit> suppressedMain = new ArrayList<MoneyHit>();
@@ -1787,10 +1916,11 @@ public class InformalFinance {
                             if (cand.start >= clause.start
                                     || cand.cents != ref.cents
                                     || suppressedMain.contains(cand)) continue;
-                            CatHit candCat = nearestCat(masked2, cats, cand);
-                            boolean sameCat = candCat != null
-                                    && clauseCategory != null
-                                    && candCat.category.equals(clauseCategory);
+                            CatHit candCat = catOf.get(cand);
+                            boolean sameCat = identityMatches(candCat,
+                                    clauseLabel, clauseCategory,
+                                    exactLabelExists(mainAssigned,
+                                            clauseLabel));
                             boolean noCat = candCat == null
                                     || clauseCategory == null;
                             if (pass == 0 ? !sameCat : !noCat) continue;
@@ -1801,7 +1931,7 @@ public class InformalFinance {
                     }
                     if (target != null) {
                         suppressedMain.add(target);
-                        CatHit targetCat = nearestCat(masked2, cats, target);
+                        CatHit targetCat = catOf.get(target);
                         r.suppressedValues.add(target.cents);
                         r.suppressedLabels.add(!clauseLabel.isEmpty()
                                 ? clauseLabel
@@ -1818,7 +1948,7 @@ public class InformalFinance {
                     if (cand.start < clause.start
                             && !suppressedMain.contains(cand)) {
                         suppressedMain.add(cand);
-                        CatHit candCat = nearestCat(masked2, cats, cand);
+                        CatHit candCat = catOf.get(cand);
                         r.suppressedValues.add(cand.cents);
                         r.suppressedLabels.add(candCat != null
                                 ? candCat.label : clauseLabel);
@@ -1829,9 +1959,10 @@ public class InformalFinance {
                 for (MoneyHit cand : mainMonies) {
                     if (cand.start >= clause.start
                             || suppressedMain.contains(cand)) continue;
-                    CatHit candCat = nearestCat(masked2, cats, cand);
-                    if (candCat != null
-                            && candCat.category.equals(clauseCategory)
+                    CatHit candCat = catOf.get(cand);
+                    if (identityMatches(candCat, clauseLabel,
+                            clauseCategory,
+                            exactLabelExists(mainAssigned, clauseLabel))
                             && (target == null || cand.start > target.start)) {
                         target = cand;
                     }
@@ -1854,7 +1985,7 @@ public class InformalFinance {
                 }
                 if (target != null) {
                     suppressedMain.add(target);
-                    CatHit targetCat = nearestCat(masked2, cats, target);
+                    CatHit targetCat = catOf.get(target);
                     r.suppressedValues.add(target.cents);
                     r.suppressedLabels.add(targetCat != null
                             ? targetCat.label : "");
@@ -1867,7 +1998,7 @@ public class InformalFinance {
             for (MoneyHit cand : mainMonies) {
                 if (suppressedMain.contains(cand)) continue;
                 suppressedMain.add(cand);
-                CatHit candCat = nearestCat(masked2, cats, cand);
+                CatHit candCat = catOf.get(cand);
                 r.suppressedValues.add(cand.cents);
                 r.suppressedLabels.add(candCat != null ? candCat.label : "");
             }
@@ -1901,7 +2032,7 @@ public class InformalFinance {
             int idx = scan.cancelIndex < 0 ? monies.size() - 1
                     : Math.min(scan.cancelIndex, monies.size() - 1);
             MoneyHit target = monies.remove(idx);
-            CatHit targetCat = nearestCat(masked2, cats, target);
+            CatHit targetCat = catOf.get(target);
             r.suppressedValues.add(target.cents);
             r.suppressedLabels.add(targetCat != null ? targetCat.label : "");
             r.cancelled = true;
@@ -1909,7 +2040,7 @@ public class InformalFinance {
         }
         if (scan.alreadyFirst && monies.size() > 1) {
             MoneyHit target = monies.remove(0);
-            CatHit targetCat = nearestCat(masked2, cats, target);
+            CatHit targetCat = catOf.get(target);
             r.suppressedValues.add(target.cents);
             r.suppressedLabels.add(targetCat != null ? targetCat.label : "");
             r.alreadyRegistered = true;
@@ -1918,9 +2049,10 @@ public class InformalFinance {
         if (scan.exceptCategory != null) {
             List<MoneyHit> keptExcept = new ArrayList<MoneyHit>();
             for (MoneyHit cand : monies) {
-                CatHit candCat = nearestCat(masked2, cats, cand);
-                if (candCat != null
-                        && scan.exceptCategory.equals(candCat.category)) {
+                CatHit candCat = catOf.get(cand);
+                if (identityMatches(candCat, scan.exceptLabel,
+                        scan.exceptCategory,
+                        exactLabelExists(mainAssigned, scan.exceptLabel))) {
                     r.suppressedValues.add(cand.cents);
                     r.suppressedLabels.add(candCat.label);
                 } else {
@@ -1936,10 +2068,11 @@ public class InformalFinance {
             // resto é suprimido com sinal explícito
             List<MoneyHit> kept = new ArrayList<MoneyHit>();
             for (MoneyHit cand : monies) {
-                CatHit candCat = nearestCat(masked2, cats, cand);
-                boolean match = (scan.exclusiveCategory != null
-                        && candCat != null
-                        && scan.exclusiveCategory.equals(candCat.category))
+                CatHit candCat = catOf.get(cand);
+                boolean match = identityMatches(candCat,
+                        scan.exclusiveLabel, scan.exclusiveCategory,
+                        exactLabelExists(mainAssigned,
+                                scan.exclusiveLabel))
                         || (scan.exclusiveCents > 0
                         && cand.cents == scan.exclusiveCents
                         && scan.exclusiveCategory == null);
@@ -2231,10 +2364,29 @@ public class InformalFinance {
         // categoria e direção preservadas, valor antigo nomeado
         if (scan.correctionCents > 0 && !r.actions.isEmpty()) {
             Action target = null;
-            for (Action a : r.actions) {
-                if (a.position < scan.correctionPos
-                        && (target == null
-                        || a.position > target.position)) target = a;
+            if (scan.correctionLabel != null) {
+                boolean exact = false;
+                for (Action a : r.actions) {
+                    if (scan.correctionLabel.equalsIgnoreCase(
+                            a.description)) exact = true;
+                }
+                for (Action a : r.actions) {
+                    boolean match = exact
+                            ? scan.correctionLabel.equalsIgnoreCase(
+                                    a.description)
+                            : scan.correctionCategory != null
+                                    && scan.correctionCategory
+                                            .equals(a.category);
+                    if (match && (target == null
+                            || a.position > target.position)) target = a;
+                }
+            }
+            if (target == null) {
+                for (Action a : r.actions) {
+                    if (a.position < scan.correctionPos
+                            && (target == null
+                            || a.position > target.position)) target = a;
+                }
             }
             if (target == null) target = r.actions.get(r.actions.size() - 1);
             for (Long intermediate : scan.correctionChain) {
