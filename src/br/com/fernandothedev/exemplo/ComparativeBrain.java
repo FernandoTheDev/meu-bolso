@@ -37,10 +37,7 @@ public final class ComparativeBrain {
     }
 
     static String money(long cents) {
-        long abs = Math.abs(cents);
-        String reais = String.format(Locale.US, "%,d", abs / 100).replace(',', '.');
-        return (cents < 0 ? "-R$ " : "R$ ") + reais
-                + String.format(Locale.US, ",%02d", abs % 100);
+        return Money.format(cents);
     }
 
     /**

@@ -323,7 +323,7 @@ public class OpenFinance {
         statusViews.clear();
 
         boolean anyReady = false;
-        for (MainActivity.Profile profile : a.profiles) {
+        for (Profile profile : a.profiles) {
             if (configFor(profile.id).ready()) anyReady = true;
         }
         if (!anyReady) {
@@ -355,7 +355,7 @@ public class OpenFinance {
             panelBody.addView(steps);
         }
 
-        for (MainActivity.Profile profile : a.profiles) {
+        for (Profile profile : a.profiles) {
             a.addSpace(panelBody, anyReady ? 18 : 26);
             panelBody.addView(profileCard(profile));
         }
@@ -370,7 +370,7 @@ public class OpenFinance {
         a.addSpace(panelBody, 8);
     }
 
-    LinearLayout profileCard(final MainActivity.Profile profile) {
+    LinearLayout profileCard(final Profile profile) {
         final Config cfg = configFor(profile.id);
         LinearLayout wrap = a.col();
         LinearLayout head = a.row();
@@ -526,18 +526,18 @@ public class OpenFinance {
      * maiores lançamentos em Outros, tocáveis para recategorizar ou
      * marcar como movimentação interna. Mês pela data do lançamento.
      */
-    LinearLayout monthCheckCard(final MainActivity.Profile profile) {
+    LinearLayout monthCheckCard(final Profile profile) {
         long now = System.currentTimeMillis();
         String[] months = {"janeiro", "fevereiro", "março", "abril", "maio",
                 "junho", "julho", "agosto", "setembro", "outubro",
                 "novembro", "dezembro"};
         int monthIdx = PluggyImport.monthIndex(now) % 12;
         long flowOut = 0, flowIn = 0, excludedIn = 0, excludedOut = 0;
-        final List<MainActivity.Tx> month = new ArrayList<MainActivity.Tx>();
-        final List<MainActivity.Tx> outros = new ArrayList<MainActivity.Tx>();
+        final List<Tx> month = new ArrayList<Tx>();
+        final List<Tx> outros = new ArrayList<Tx>();
         Map<String, Long> excludedReasons =
                 new LinkedHashMap<String, Long>();
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             if (!profile.id.equals(t.profileId)) continue;
             if (!PluggyImport.sameMonth(t.ts, now)) continue;
             month.add(t);
@@ -552,14 +552,14 @@ public class OpenFinance {
                 excludedReasons.put(reason, (v == null ? 0 : v) + t.cents);
             }
         }
-        Collections.sort(month, new Comparator<MainActivity.Tx>() {
-            public int compare(MainActivity.Tx x, MainActivity.Tx y) {
+        Collections.sort(month, new Comparator<Tx>() {
+            public int compare(Tx x, Tx y) {
                 if (y.ts != x.ts) return y.ts > x.ts ? 1 : -1;
                 return y.cents > x.cents ? 1 : (y.cents < x.cents ? -1 : 0);
             }
         });
-        Collections.sort(outros, new Comparator<MainActivity.Tx>() {
-            public int compare(MainActivity.Tx x, MainActivity.Tx y) {
+        Collections.sort(outros, new Comparator<Tx>() {
+            public int compare(Tx x, Tx y) {
                 return y.cents > x.cents ? 1 : (y.cents < x.cents ? -1 : 0);
             }
         });
@@ -653,11 +653,11 @@ public class OpenFinance {
         return box;
     }
 
-    void fillAuditList(LinearLayout list, List<MainActivity.Tx> month,
+    void fillAuditList(LinearLayout list, List<Tx> month,
                        String filter) {
         list.removeAllViews();
         int shown = 0;
-        for (final MainActivity.Tx t : month) {
+        for (final Tx t : month) {
             boolean counts = a.countable(t);
             if ("excluidos".equals(filter) && counts) continue;
             if ("receitas".equals(filter) && !t.income) continue;
@@ -692,13 +692,13 @@ public class OpenFinance {
     }
 
     void addCheckList(LinearLayout box, String title,
-                      List<MainActivity.Tx> list, int max) {
+                      List<Tx> list, int max) {
         if (list.isEmpty()) return;
         a.addSpace(box, 14);
         box.addView(a.tvW(title, 13.5f, MainActivity.INK, 800));
         int shown = Math.min(max, list.size());
         for (int i = 0; i < shown; i++) {
-            final MainActivity.Tx t = list.get(i);
+            final Tx t = list.get(i);
             a.addSpace(box, 10);
             LinearLayout row = a.row();
             LinearLayout mid = a.col();
@@ -740,7 +740,7 @@ public class OpenFinance {
                 : "Cole as credenciais do Passport deste perfil para começar.";
     }
 
-    boolean saveFromFields(MainActivity.Profile profile, EditText clientIdField,
+    boolean saveFromFields(Profile profile, EditText clientIdField,
                            EditText secretField, EditText itemsField) {
         String clientId = clientIdField.getText().toString().trim();
         String secret = secretField.getText().toString().trim();
@@ -806,7 +806,7 @@ public class OpenFinance {
     boolean isSyncing() { return syncingProfileId != null; }
 
     boolean hasConfiguredProfile() {
-        for (MainActivity.Profile profile : a.profiles) {
+        for (Profile profile : a.profiles) {
             if (configFor(profile.id).ready()) return true;
         }
         return false;
@@ -814,9 +814,9 @@ public class OpenFinance {
 
     /** Swipe na home: sincroniza os perfis configurados, um por vez. */
     void syncConfiguredProfiles(final SyncDone done) {
-        final List<MainActivity.Profile> ready =
-                new ArrayList<MainActivity.Profile>();
-        for (MainActivity.Profile profile : a.profiles) {
+        final List<Profile> ready =
+                new ArrayList<Profile>();
+        for (Profile profile : a.profiles) {
             if (configFor(profile.id).ready()) ready.add(profile);
         }
         if (ready.isEmpty() || isSyncing()) {
@@ -826,7 +826,7 @@ public class OpenFinance {
         syncNext(ready, 0, 0, 0, true, done);
     }
 
-    void syncNext(final List<MainActivity.Profile> ready, final int index,
+    void syncNext(final List<Profile> ready, final int index,
                   final int newTotal, final int updatedTotal,
                   final boolean okSoFar, final SyncDone done) {
         if (index >= ready.size()) {
@@ -841,11 +841,11 @@ public class OpenFinance {
         });
     }
 
-    void startSync(final MainActivity.Profile profile) {
+    void startSync(final Profile profile) {
         startSync(profile, null);
     }
 
-    void startSync(final MainActivity.Profile profile, final SyncDone done) {
+    void startSync(final Profile profile, final SyncDone done) {
         if (syncingProfileId != null) {
             a.snack("Já tem uma sincronização andando");
             if (done != null) done.onDone(false, 0, 0);
@@ -919,7 +919,7 @@ public class OpenFinance {
         return token;
     }
 
-    void fetchItem(String token, String itemId, MainActivity.Profile profile,
+    void fetchItem(String token, String itemId, Profile profile,
                    Config cfg, SyncData data) throws Exception {
         HttpResult accountsResult = request("GET",
                 PluggyImport.API_BASE + "/accounts?itemId=" + Uri.encode(itemId),
@@ -1019,7 +1019,7 @@ public class OpenFinance {
 
     // ---------- aplicação nos dados locais ----------
 
-    void finishSync(MainActivity.Profile profile, Config cfg, SyncData data,
+    void finishSync(Profile profile, Config cfg, SyncData data,
                     String fatalMessage, SyncDone done) {
         syncingProfileId = null;
         if (fatalMessage != null && data.accounts.isEmpty()) {
@@ -1075,7 +1075,7 @@ public class OpenFinance {
      * respeitados, internas, centavosInternos, emOutros} para o resumo
      * pós-sincronização mostrar o que foi reclassificado.
      */
-    int[] applyImport(MainActivity.Profile profile, SyncData data) {
+    int[] applyImport(Profile profile, SyncData data) {
         // Contas vinculadas, uma por conta do banco, separadas por perfil.
         Map<String, PluggyImport.Account> byExternal =
                 new HashMap<String, PluggyImport.Account>();
@@ -1095,9 +1095,9 @@ public class OpenFinance {
         }
 
         Set<String> existingRefs = new HashSet<String>();
-        Map<String, MainActivity.Tx> byRef = new HashMap<String, MainActivity.Tx>();
+        Map<String, Tx> byRef = new HashMap<String, Tx>();
         Set<Long> usedIds = new HashSet<Long>();
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             usedIds.add(t.id);
             if ("openfinance".equals(t.kind) && t.refId != null && !t.refId.isEmpty()) {
                 existingRefs.add(t.refId);
@@ -1109,7 +1109,7 @@ public class OpenFinance {
                 data.txs, existingRefs, tombstones(prefs()), profile.name);
         long seq = System.currentTimeMillis() * 1000;
         for (PluggyImport.Tx incoming : plan.toCreate) {
-            MainActivity.Tx t = new MainActivity.Tx();
+            Tx t = new Tx();
             do { seq++; } while (usedIds.contains(seq));
             usedIds.add(seq);
             t.id = seq;
@@ -1118,7 +1118,7 @@ public class OpenFinance {
         }
         int changedUpdates = 0;
         for (PluggyImport.Tx incoming : plan.toUpdate) {
-            MainActivity.Tx t = byRef.get(incoming.externalId);
+            Tx t = byRef.get(incoming.externalId);
             if (t == null) continue;
             String before = t.income + "|" + t.cents + "|" + t.desc + "|" + t.ts
                     + "|" + t.cat + "|" + t.tags + "|" + t.suggestedCat;
@@ -1179,10 +1179,10 @@ public class OpenFinance {
      * agora só o POSTED equivalente veio. O antigo sai do fluxo (tag
      * duplicado-pendente), sem sumir do extrato nem mexer no saldo.
      */
-    void markStalePendingDuplicates(MainActivity.Profile profile, SyncData data) {
+    void markStalePendingDuplicates(Profile profile, SyncData data) {
         Set<String> incomingRefs = new HashSet<String>();
         for (PluggyImport.Tx incoming : data.txs) incomingRefs.add(incoming.externalId);
-        for (MainActivity.Tx local : a.txs) {
+        for (Tx local : a.txs) {
             if (!"openfinance".equals(local.kind)) continue;
             if (!profile.id.equals(local.profileId)) continue;
             if (local.refId == null || incomingRefs.contains(local.refId)) continue;
@@ -1206,8 +1206,8 @@ public class OpenFinance {
      * antigo, preservar manual) mora em PluggyImport.mergeCategory,
      * testável fora do aparelho.
      */
-    void fillTx(MainActivity.Tx t, PluggyImport.Tx incoming,
-                MainActivity.Profile profile) {
+    void fillTx(Tx t, PluggyImport.Tx incoming,
+                Profile profile) {
         PluggyImport.MergedCategory merged = PluggyImport.mergeCategory(
                 t.cat, t.catSource, t.suggestedCat, t.suggestionDismissed,
                 incoming);
@@ -1235,7 +1235,7 @@ public class OpenFinance {
         f.customCategories.add(cat);
     }
 
-    void reconcileBalance(MainActivity.Profile profile, String accountExternalId,
+    void reconcileBalance(Profile profile, String accountExternalId,
                           PluggyImport.Account remote) {
         if (!remote.hasBalance) return;
         // No cartão, balance é o valor da fatura: a conta local fica
@@ -1243,9 +1243,9 @@ public class OpenFinance {
         long target = remote.isCredit()
                 ? -Math.abs(remote.balanceCents) : remote.balanceCents;
         String refId = "pluggy:balance:" + profile.id + ":" + remote.id;
-        MainActivity.Tx adjustment = null;
+        Tx adjustment = null;
         long sum = 0;
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             if (!accountExternalId.equals(t.accountId)) continue;
             if (refId.equals(t.refId)) adjustment = t;
             else sum += t.income ? t.cents : -t.cents;
@@ -1256,9 +1256,9 @@ public class OpenFinance {
             return;
         }
         if (adjustment == null) {
-            adjustment = new MainActivity.Tx();
+            adjustment = new Tx();
             long maxId = 0;
-            for (MainActivity.Tx t : a.txs) if (t.id > maxId) maxId = t.id;
+            for (Tx t : a.txs) if (t.id > maxId) maxId = t.id;
             adjustment.id = Math.max(maxId + 1, System.currentTimeMillis() * 1000);
             a.txs.add(adjustment);
         }

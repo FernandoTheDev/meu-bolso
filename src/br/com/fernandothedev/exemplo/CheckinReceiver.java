@@ -14,9 +14,7 @@ import android.os.Build;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.text.NumberFormat;
 import java.util.Calendar;
-import java.util.Locale;
 
 /**
  * Check-in do assistente: notificação local consentida, no fim da tarde,
@@ -37,7 +35,7 @@ public class CheckinReceiver extends BroadcastReceiver {
     }
 
     static String money(long cents) {
-        return NumberFormat.getCurrencyInstance(new Locale("pt", "BR")).format(cents / 100.0);
+        return Money.format(cents);
     }
 
     static String buildText(SharedPreferences prefs) {

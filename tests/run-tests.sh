@@ -13,6 +13,12 @@ javac -encoding UTF-8 -d "$OUT" \
   "$APP/tests/CaixaImportTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.CaixaImportTest
 
+# Formatação de dinheiro pura, sem double.
+javac -encoding UTF-8 -d "$OUT" "$SRC/Money.java" "$APP/tests/MoneyTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.MoneyTest
+javac -encoding UTF-8 -d "$OUT" "$SRC/PinHash.java" "$APP/tests/PinHashTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.PinHashTest
+
 # Backup precisa guardar a configuração da integração e as marcas dos
 # lançamentos gerados, para restaurar não duplicar importação antiga.
 grep -q '"caixa_integration"' "$SRC/BolsoFeatures.java"
