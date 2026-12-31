@@ -1322,6 +1322,37 @@ public final class PluggyImportTest {
         int ambAgain = PluggyImport.migrateStoredFlow(amb, owners,
                 new HashSet<String>(), null, null);
         checkEq("migração do ambíguo idempotente", 0, ambAgain);
+
+        // Falso positivo de cofrinho (relatório externo conferido):
+        // Pix de terceiro com "reserva" no nome ou na observação é
+        // receita, não movimentação interna. Sinal forte do banco
+        // ("Rendimento do cofrinho", "Cofrinho" genérico) continua
+        // fora das entradas, igual ao banco.
+        String[][] fiveCases = {
+            {"Pix recebido de Maria", "receita"},
+            {"Rendimentos", "receita"},
+            {"Rendimento do cofrinho", "interna"},
+            {"Pix recebido de Reserva Restaurante", "receita"},
+            {"Pix recebido de Maria - reserva de mesa", "receita"}
+        };
+        for (String[] c : fiveCases) {
+            PluggyImport.Tx t = manualTx(c[0], true, 500,
+                    "2026-12-11", "acc-a", "open-finance");
+            t.profileId = "p1";
+            PluggyImport.applyStrongMovement(t, c[0], "Fernando");
+            boolean internal = !t.countsFlow
+                    || PluggyImport.isInternalMovement(c[0], "", "Fernando");
+            check("cofrinho x terceiro: " + c[0] + " countsFlow="
+                    + t.countsFlow + " cat=" + t.cat,
+                    internal == c[1].equals("interna"));
+        }
+        check("ambiguo exige sinal forte",
+                PluggyImport.isAmbiguousYieldCredit("Cofrinho", 9)
+                        && PluggyImport.isAmbiguousYieldCredit("Cofrinho Casa", 9)
+                        && !PluggyImport.isAmbiguousYieldCredit(
+                                "Pix recebido de Reserva Restaurante", 500)
+                        && !PluggyImport.isAmbiguousYieldCredit(
+                                "Pix recebido de Maria - reserva de mesa", 500));
     }
 
     private static void check(String name, boolean ok) {
