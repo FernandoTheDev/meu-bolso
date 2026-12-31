@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.8.1 (versionCode 40) — 2026-12-31
+- Refatoração de tipagem, a pedido do Fernando: tipo/kind/estado/
+  categoria/direção/origem internos deixam de ser string comparada com
+  equals e viram enums Java com código numérico explícito e estável
+  (`Types.java`), incluindo `AmbiguityKind.DIRECAO` e
+  `AmbiguityKind.VALORES_MESMA_CATEGORIA` comparados com `==`.
+  String fica só na borda (JSON salvo, backup, descrição do banco,
+  texto exibido, asset do modelo), convertida uma vez na entrada e
+  uma vez na saída; valor desconhecido de versão futura é preservado
+  na chave original e não some. Mês circula como número (dezembro =
+  12), chave "2026-12" só existe no JSON; tags internas e
+  operationType do Pluggy viram bits numéricos calculados uma vez.
+  Nenhuma regra, resposta, classificação ou total de dezembro muda
+  (recebido R$ 2.981,75, gasto R$ 2.346,15, sobrou R$ 635,60).
+- Quatro correções do InformalFinance de testes externos da 1.8.0,
+  generalizáveis: tempo individual por ação (ontem/hoje/anteontem/
+  amanhã/dia da semana/data explícita/herdado), negação, cancelamento
+  e já registrado sem proposta indevida e sem bloquear a ação vizinha,
+  vocabulário cotidiano (almoço, janta, café, lanche, marmita...) e
+  vocativos/cortesias ("Bibo, me diz, por favor, quanto tenho
+  disponível" responde o saldo). Supressão nunca é silenciosa.
+- Performance medida antes de otimizar (benchmark JVM reproduzível
+  `tests/PerfBenchmark.java`, 1k/10k/100k lançamentos): índice de mês
+  por aritmética sem alocar Calendar por lançamento, mês-alvo e
+  configurações de fluxo calculados uma vez por agregação, regex de
+  normalização pré-compiladas e busca sem re-dividir a consulta por
+  lançamento. Agregação da home em 100k: 128,0 ms -> 58,5 ms e
+  178,5 MB -> 3,7 MB alocados na JVM da VM (não é medição no A54).
+- Testes: suítes existentes verdes, `InformalFinanceTest` 81 -> 134
+  verificações e regressão nova `TypesTest` (38) de dado antigo,
+  código desconhecido, mês numérico e bits de tag/operação.
+
 ## 1.8.0 (versionCode 39) — 2026-12-31
 - Bibo entende linguagem informal brasileira, a pedido do Fernando:
   novo parser leve e offline (`InformalFinance.java`, lógica pura
