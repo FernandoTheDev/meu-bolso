@@ -38,8 +38,6 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.Charset;
-import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.text.Normalizer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -65,7 +63,7 @@ import java.util.Map;
  * accounts, cards, installments, budgets, custom_categories, active_account,
  * pin_hash, pin_salt. Não mexe nas chaves antigas (txs, profiles etc.).
  *
- * Depende de dois campos novos em MainActivity.Tx (integração do pai):
+ * Depende de dois campos novos em Tx (integração do pai):
  *   String accountId = "principal";  // conta do lançamento
  *   String tags = "";                // etiquetas livres, separadas por vírgula
  * Lançamentos antigos sem accountId (null/vazio) contam na conta Principal.
@@ -384,13 +382,13 @@ public class BolsoFeatures {
     }
 
     /** Conta de um lançamento; antigos sem accountId contam na Principal. */
-    String txAccount(MainActivity.Tx t) {
+    String txAccount(Tx t) {
         return t.accountId == null || t.accountId.isEmpty() ? PRINCIPAL_ID : t.accountId;
     }
 
     public long accountBalance(String id) {
         long s = 0;
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             if (txAccount(t).equals(id)) s += t.income ? t.cents : -t.cents;
         }
         return s;
@@ -468,7 +466,7 @@ public class BolsoFeatures {
     /** Gasto do mês corrente numa categoria (subcategorias contam no pai). */
     public long budgetSpent(String cat) {
         long s = 0;
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             if (!t.income && a.sameMonth(t.ts) && a.countable(t) && catMatches(t.cat, cat)) {
                 s += t.cents;
             }
@@ -481,7 +479,7 @@ public class BolsoFeatures {
      * cruza o limiar de 80% ou de 100% do orçamento da categoria no mês.
      * Chamar depois do addTx (o lançamento já está na lista).
      */
-    public void checkBudgetAlert(MainActivity.Tx t) {
+    public void checkBudgetAlert(Tx t) {
         if (t == null || t.income || !a.countable(t) || !a.sameMonth(t.ts)) return;
         for (Map.Entry<String, Long> e : budgets.entrySet()) {
             String cat = e.getKey();
@@ -1105,7 +1103,7 @@ public class BolsoFeatures {
                                     accounts.add(ac);
                                     save();
                                     if (init > 0) {
-                                        MainActivity.Tx t = a.addTx(true, init,
+                                        Tx t = a.addTx(true, init,
                                                 "Saldo inicial — " + nm, "Ajuste",
                                                 System.currentTimeMillis(),
                                                 a.activeProfile(), "adjust", ac.id);
@@ -1148,7 +1146,7 @@ public class BolsoFeatures {
 
     void confirmDeleteAccount(final Account ac) {
         int count = 0;
-        for (MainActivity.Tx t : a.txs) if (txAccount(t).equals(ac.id)) count++;
+        for (Tx t : a.txs) if (txAccount(t).equals(ac.id)) count++;
         String desc = count == 0
                 ? "A conta " + ac.name + " será apagada. Não dá pra desfazer."
                 : "A conta " + ac.name + " será apagada e os " + count
@@ -1157,7 +1155,7 @@ public class BolsoFeatures {
         a.confirmSheet(R.drawable.ic_trash, "Excluir conta?", desc, "Excluir", true,
                 new Runnable() {
                     public void run() {
-                        for (MainActivity.Tx t : a.txs) {
+                        for (Tx t : a.txs) {
                             if (txAccount(t).equals(ac.id)) t.accountId = PRINCIPAL_ID;
                         }
                         accounts.remove(ac);
@@ -1243,12 +1241,12 @@ public class BolsoFeatures {
     void doTransfer(String fromId, String toId, long cents) {
         String transferId = newId("trf");
         long now = System.currentTimeMillis();
-        MainActivity.Tx out = a.addTx(false, cents,
+        Tx out = a.addTx(false, cents,
                 "Transferência para " + accountName(toId), "Ajuste", now,
                 a.activeProfile(), "transfer", transferId);
         out.accountId = fromId;
         out.tags = "transferencia";
-        MainActivity.Tx in = a.addTx(true, cents,
+        Tx in = a.addTx(true, cents,
                 "Transferência de " + accountName(fromId), "Ajuste", now,
                 a.activeProfile(), "transfer", transferId);
         in.accountId = toId;
@@ -1698,9 +1696,9 @@ public class BolsoFeatures {
     void payInvoice(CreditCard card, List<Installment> invoice, long totalCents) {
         long now = System.currentTimeMillis();
         for (Installment in : invoice) {
-            MainActivity.Profile author = a.profileById(in.profileId);
+            Profile author = a.profileById(in.profileId);
             if (author == null) author = a.activeProfile();
-            MainActivity.Tx t = a.addTx(false, in.cents, in.desc, in.cat, now,
+            Tx t = a.addTx(false, in.cents, in.desc, in.cat, now,
                     author, "card", in.id);
             t.accountId = activeAccountId();
             t.tags = "cartao," + normalize(card.name).replace(" ", "-");
@@ -2037,7 +2035,7 @@ public class BolsoFeatures {
             fieldLabel(body, "Pessoa");
             List<String[]> personOpts = new ArrayList<String[]>();
             personOpts.add(new String[]{"all", "Casa toda"});
-            for (MainActivity.Profile pr : a.profiles) {
+            for (Profile pr : a.profiles) {
                 personOpts.add(new String[]{pr.id, pr.name});
             }
             body.addView(chipRow(personOpts, person, new OnPick() {
@@ -2103,10 +2101,10 @@ public class BolsoFeatures {
             cal.set(Calendar.MONTH, 0);
             from = cal.getTimeInMillis();
         }
-        List<MainActivity.Tx> found = new ArrayList<MainActivity.Tx>();
+        List<Tx> found = new ArrayList<Tx>();
         long sumIn = 0;
         long sumOut = 0;
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             if (t.ts < from) continue;
             if (person != null && !"all".equals(person[0])
                     && !person[0].equals(t.profileId)) continue;
@@ -2294,7 +2292,7 @@ public class BolsoFeatures {
     public String buildCsv() {
         StringBuilder sb = new StringBuilder();
         sb.append("data;descricao;categoria;tipo;valor;perfil;conta;tags\n");
-        for (MainActivity.Tx t : a.txs) {
+        for (Tx t : a.txs) {
             sb.append(a.dateStr(t.ts)).append(';')
                     .append(csvCell(t.desc)).append(';')
                     .append(csvCell(t.cat)).append(';')
@@ -2333,7 +2331,7 @@ public class BolsoFeatures {
             root.put("exported_at", System.currentTimeMillis());
 
             JSONArray txArr = new JSONArray();
-            for (MainActivity.Tx t : a.txs) {
+            for (Tx t : a.txs) {
                 JSONObject o = new JSONObject();
                 o.put("id", t.id);
                 o.put("in", t.income);
@@ -2356,7 +2354,7 @@ public class BolsoFeatures {
             root.put("txs", txArr);
 
             JSONArray profArr = new JSONArray();
-            for (MainActivity.Profile pr : a.profiles) {
+            for (Profile pr : a.profiles) {
                 JSONObject o = new JSONObject();
                 o.put("id", pr.id);
                 o.put("name", pr.name);
@@ -2369,7 +2367,7 @@ public class BolsoFeatures {
             root.put("active_profile", a.activeProfileId);
 
             JSONArray fixedArr = new JSONArray();
-            for (MainActivity.FixedCost fc : a.fixedCosts) {
+            for (FixedCost fc : a.fixedCosts) {
                 JSONObject o = new JSONObject();
                 o.put("id", fc.id);
                 o.put("name", fc.name);
@@ -2387,7 +2385,7 @@ public class BolsoFeatures {
             root.put("fixed_costs", fixedArr);
 
             JSONArray boxArr = new JSONArray();
-            for (MainActivity.Box b : a.boxes) {
+            for (Box b : a.boxes) {
                 JSONObject o = new JSONObject();
                 o.put("id", b.id);
                 o.put("name", b.name);
@@ -2518,12 +2516,12 @@ public class BolsoFeatures {
     void applyRestore(JSONObject root) {
         try {
             // perfis primeiro (lançamentos apontam para eles)
-            List<MainActivity.Profile> newProfiles = new ArrayList<MainActivity.Profile>();
+            List<Profile> newProfiles = new ArrayList<Profile>();
             JSONArray profArr = root.optJSONArray("profiles");
             if (profArr != null) {
                 for (int i = 0; i < profArr.length(); i++) {
                     JSONObject o = profArr.getJSONObject(i);
-                    MainActivity.Profile pr = new MainActivity.Profile();
+                    Profile pr = new Profile();
                     pr.id = o.optString("id", "p" + (i + 1));
                     pr.name = o.optString("name", "Perfil");
                     pr.colorIdx = o.optInt("color", i);
@@ -2545,7 +2543,7 @@ public class BolsoFeatures {
             if (txArr != null) {
                 for (int i = 0; i < txArr.length(); i++) {
                     JSONObject o = txArr.getJSONObject(i);
-                    MainActivity.Tx t = new MainActivity.Tx();
+                    Tx t = new Tx();
                     t.id = o.optLong("id");
                     t.income = o.optBoolean("in");
                     t.cents = o.optLong("cents");
@@ -2572,7 +2570,7 @@ public class BolsoFeatures {
             if (fixedArr != null) {
                 for (int i = 0; i < fixedArr.length(); i++) {
                     JSONObject o = fixedArr.getJSONObject(i);
-                    MainActivity.FixedCost fc = new MainActivity.FixedCost();
+                    FixedCost fc = new FixedCost();
                     fc.id = o.optString("id");
                     fc.name = o.optString("name");
                     fc.cents = o.optLong("cents");
@@ -2596,7 +2594,7 @@ public class BolsoFeatures {
             if (boxArr != null) {
                 for (int i = 0; i < boxArr.length(); i++) {
                     JSONObject o = boxArr.getJSONObject(i);
-                    MainActivity.Box b = new MainActivity.Box();
+                    Box b = new Box();
                     b.id = o.optString("id");
                     b.name = o.optString("name");
                     b.target = o.optLong("target");
@@ -2798,40 +2796,29 @@ public class BolsoFeatures {
     }
 
     static String toHex(byte[] bytes) {
-        StringBuilder sb = new StringBuilder();
-        for (byte b : bytes) sb.append(String.format(PT, "%02x", b & 0xff));
-        return sb.toString();
-    }
-
-    static String pinHash(String salt, String pin) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            return toHex(md.digest((salt + ":" + pin).getBytes(Charset.forName("UTF-8"))));
-        } catch (Exception e) {
-            return "";
-        }
+        return PinHash.toHex(bytes);
     }
 
     public boolean verifyPin(String pin) {
         if (!hasPin() || pin == null) return false;
-        String salt = prefs().getString("pin_salt", "");
-        String expected = prefs().getString("pin_hash", "");
-        String actual = pinHash(salt, pin);
-        if (actual.length() != expected.length()) return false;
-        int diff = 0;
-        for (int i = 0; i < actual.length(); i++) {
-            diff |= actual.charAt(i) ^ expected.charAt(i);
+        String stored = prefs().getString("pin_hash", "");
+        String legacySalt = prefs().getString("pin_salt", "");
+        boolean ok = PinHash.verify(stored, legacySalt, pin);
+        if (ok && !PinHash.isCurrentFormat(stored)) {
+            // Migra o hash antigo (SHA-256 rápido) para PBKDF2 sem
+            // pedir nada ao usuário: o PIN certo acabou de ser provado.
+            prefs().edit()
+                    .putString("pin_hash", PinHash.create(pin))
+                    .remove("pin_salt")
+                    .apply();
         }
-        return diff == 0;
+        return ok;
     }
 
     void storePin(String pin) {
-        byte[] saltBytes = new byte[16];
-        new SecureRandom().nextBytes(saltBytes);
-        String salt = toHex(saltBytes);
         prefs().edit()
-                .putString("pin_salt", salt)
-                .putString("pin_hash", pinHash(salt, pin))
+                .putString("pin_hash", PinHash.create(pin))
+                .remove("pin_salt")
                 .apply();
     }
 
@@ -2856,7 +2843,7 @@ public class BolsoFeatures {
         return e;
     }
 
-    /** Definir, trocar ou remover o PIN (4 a 6 dígitos, hash SHA-256 com salt). */
+    /** Definir, trocar ou remover o PIN (4 a 6 dígitos, PBKDF2 com salt). */
     public void setPinSheet() {
         a.openSheet(new MainActivity.SheetBuilder() {
             public void build(LinearLayout sheet) {
@@ -3615,7 +3602,7 @@ public class BolsoFeatures {
                 card.addView(d);
             }
             first = false;
-            MainActivity.Profile owner = a.profileById(assoc.profileId);
+            Profile owner = a.profileById(assoc.profileId);
             String sub = assoc.cat
                     + (assoc.auto ? " • aplica sozinho" : " • só sugere")
                     + (assoc.income ? " • entradas" : " • gastos")
@@ -3748,7 +3735,7 @@ public class BolsoFeatures {
 
         card.addView(caixaToggleRow(R.drawable.ic_check, "Lançamento automático",
                 "Desligado, o fechamento não entra até você ligar de novo.",
-                caixaAuto, new MainActivity.OnToggleListener() {
+                caixaAuto, new OnToggleListener() {
                     public void onToggle(boolean checked) {
                         caixaAuto = checked;
                         save();
@@ -3759,7 +3746,7 @@ public class BolsoFeatures {
         card.addView(insetDivider());
         card.addView(caixaToggleRow(R.drawable.ic_grid, "Separar por loja",
                 "Categoria com o nome da loja na frente, uma para cada loja.",
-                caixaSeparateStore, new MainActivity.OnToggleListener() {
+                caixaSeparateStore, new OnToggleListener() {
                     public void onToggle(boolean checked) {
                         caixaSeparateStore = checked;
                         save();
@@ -3794,7 +3781,7 @@ public class BolsoFeatures {
         a.addSpace(body, 8);
         final String[] profileSel = {caixaConfig().profileId};
         List<String[]> profileOpts = new ArrayList<String[]>();
-        for (MainActivity.Profile pr : a.profiles) {
+        for (Profile pr : a.profiles) {
             profileOpts.add(new String[]{pr.id, pr.name});
         }
         body.addView(chipRow(profileOpts, profileSel, new OnPick() {
@@ -3844,9 +3831,9 @@ public class BolsoFeatures {
 
     LinearLayout caixaToggleRow(int iconRes, String title, String sub,
                                 boolean initial,
-                                final MainActivity.OnToggleListener listener) {
+                                final OnToggleListener listener) {
         LinearLayout r = a.listRow(iconRes, title, sub, PRIMARY);
-        final MainActivity.BolsoToggle toggle = a.new BolsoToggle(a, initial);
+        final BolsoToggle toggle = new BolsoToggle(a, initial);
         toggle.listener = listener;
         r.addView(toggle);
         r.setOnClickListener(new View.OnClickListener() {
