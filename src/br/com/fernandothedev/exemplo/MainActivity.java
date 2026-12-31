@@ -237,6 +237,14 @@ public class MainActivity extends Activity {
     OpenFinance openFinanceSync;
     MascotView homeMascot;       // v16: Bibo no cabeçalho da home
     MascotView assistantMascot;  // v16: Bibo como avatar do assistente
+    // Bibo flutuante (1.4.0): bolha no canto inferior direito quando ele
+    // não está na tela; arrasta na vertical e abre a conversa única.
+    FrameLayout biboBubble;
+    MascotView bubbleMascot;
+    float bubbleFracY = -1f;     // posição vertical lembrada (0..1)
+    long lastDizzyAt = 0;        // reação ao scroll rápido, com respiro
+    int chatRenderedFrom = 0;    // chunk: primeira mensagem renderizada
+    boolean chatLoadingOlder = false;
     int pendingMascotExpr = -1;  // reação aguardando a home existir (ex.: troca de tema)
     long pendingMascotUntil = 0;
     String filter = "all";
@@ -858,6 +866,18 @@ public class MainActivity extends Activity {
         }
         remindersOn = prefs.getBoolean("reminders_on", false);
         reminderFreq = prefs.getString("reminder_freq", "2x");
+        // Conversa única com o Bibo: um chat só, contínuo entre dias,
+        // guardado no aparelho. Histórico antigo nunca se perde.
+        chatLog.clear();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("bibo_chat", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONArray e = arr.getJSONArray(i);
+                chatLog.add(new String[]{e.optString(0), e.optString(1, "0"),
+                        e.optString(2, "0")});
+            }
+        } catch (Exception ignored) {
+        }
         features().load();
         migrateExistingCategories();
     }
@@ -1653,7 +1673,58 @@ public class MainActivity extends Activity {
         m.setFont(fontExtra);
         m.setBaseExpression(expr);
         m.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+        m.setTapListener(new Runnable() {
+            public void run() { BiboSounds.play(MainActivity.this, prefs, BiboSounds.TAP); }
+        });
         return m;
+    }
+
+    /** Salva a conversa única com o Bibo (histórico contínuo). */
+    void saveChat() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (String[] e : chatLog) {
+                JSONArray item = new JSONArray();
+                item.put(e[0]); item.put(e[1]); item.put(e[2]);
+                arr.put(item);
+            }
+            prefs.edit().putString("bibo_chat", arr.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Reação do Bibo a cada ação importante, com som próprio: entrada
+     * vira olho cifrão com chuva de moedas, gasto é choro, caixinha e
+     * meta comemoram, erro preocupa. Retorno imediato, sempre com a
+     * transição suave do animador.
+     */
+    void reactAction(String kind) {
+        if ("entrada".equals(kind)) {
+            reactMascots(MascotView.MONEY, 2600);
+            BiboSounds.play(this, prefs, BiboSounds.COIN);
+        } else if ("gasto".equals(kind)) {
+            reactMascots(MascotView.CRY, 2200);
+            BiboSounds.play(this, prefs, BiboSounds.SPEND);
+        } else if ("transferencia".equals(kind)) {
+            reactMascots(MascotView.HAPPY, 1800);
+            BiboSounds.play(this, prefs, BiboSounds.TAP);
+        } else if ("caixinha".equals(kind) || "meta".equals(kind)) {
+            reactMascots(MascotView.CELEBRATE, 2600);
+            BiboSounds.play(this, prefs, BiboSounds.CELEBRATE);
+        } else if ("retirada".equals(kind)) {
+            reactMascots(MascotView.WORRIED, 1800);
+            BiboSounds.play(this, prefs, BiboSounds.SPEND);
+        } else if ("erro".equals(kind)) {
+            reactMascots(MascotView.WORRIED, 2000);
+            BiboSounds.play(this, prefs, BiboSounds.SAD);
+        } else if ("sync_ok".equals(kind)) {
+            reactMascots(MascotView.CELEBRATE, 2000);
+            BiboSounds.play(this, prefs, BiboSounds.CELEBRATE);
+        } else if ("sync_erro".equals(kind)) {
+            reactMascots(MascotView.SURPRISED, 2000);
+            BiboSounds.play(this, prefs, BiboSounds.SAD);
+        }
     }
 
     /** Reação do Bibo onde ele estiver visível (home/assistente). */
@@ -1662,6 +1733,7 @@ public class MainActivity extends Activity {
         pendingMascotUntil = System.currentTimeMillis() + durationMs;
         if (homeMascot != null) homeMascot.react(expr, durationMs);
         if (assistantMascot != null) assistantMascot.react(expr, durationMs);
+        if (bubbleMascot != null) bubbleMascot.react(expr, durationMs);
     }
 
     LinearLayout wordmark(float size, int color) {
@@ -1756,6 +1828,8 @@ public class MainActivity extends Activity {
         shell.addView(snackHost, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        shell.addView(buildBiboBubble(), bubbleLayoutParams());
+
         sheetHost = new FrameLayout(this);
         sheetHost.setVisibility(View.GONE);
         shell.addView(sheetHost, new FrameLayout.LayoutParams(
@@ -1784,6 +1858,131 @@ public class MainActivity extends Activity {
         shellReady = true;
         updateNav();
         showPage(currentTab, true);
+        updateBubbleVisibility();
+    }
+
+    /**
+     * Bibo flutuante: bolha no canto inferior direito, acima da
+     * navegação para não cobrir ação principal. Arrasta na vertical
+     * com encaixe suave e posição lembrada; toque abre a conversa
+     * única com histórico e contexto. Some na tela do chat, em
+     * overlay e em sheet, onde o Bibo já está presente ou atrapalharia.
+     */
+    FrameLayout buildBiboBubble() {
+        biboBubble = new FrameLayout(this);
+        biboBubble.setBackground(rounded(CARD, 999));
+        biboBubble.setElevation(dp(6));
+        bubbleMascot = mascot(54, MascotView.NEUTRAL);
+        bubbleMascot.setClickable(false);
+        FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(dp(54), dp(54));
+        mp.gravity = Gravity.CENTER;
+        biboBubble.addView(bubbleMascot, mp);
+        bubbleFracY = prefs.getFloat("bibo_bubble_y", -1f);
+        biboBubble.setOnTouchListener(new View.OnTouchListener() {
+            float downRawY, startTransY;
+            boolean dragged;
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawY = e.getRawY();
+                        startTransY = v.getTranslationY();
+                        dragged = false;
+                        v.animate().scaleX(0.94f).scaleY(0.94f)
+                                .setDuration(120).start();
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dy = e.getRawY() - downRawY;
+                        if (Math.abs(dy) > dp(8)) dragged = true;
+                        if (dragged && shell != null) {
+                            float maxUp = -(shell.getHeight() * 0.62f);
+                            v.setTranslationY(Math.max(maxUp,
+                                    Math.min(0f, startTransY + dy)));
+                            if (bubbleMascot != null) {
+                                bubbleMascot.lookAt(0f, dy > 0 ? 0.7f : -0.7f);
+                            }
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(180)
+                                .setInterpolator(new OvershootInterpolator(2f))
+                                .start();
+                        if (dragged) {
+                            // Encaixe suave: assenta onde soltou, lembra.
+                            if (shell != null && shell.getHeight() > 0) {
+                                bubbleFracY = -v.getTranslationY()
+                                        / (shell.getHeight() * 0.62f);
+                                prefs.edit().putFloat("bibo_bubble_y",
+                                        bubbleFracY).apply();
+                            }
+                            if (bubbleMascot != null) {
+                                bubbleMascot.react(MascotView.HAPPY, 900);
+                            }
+                        } else if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                            BiboSounds.play(MainActivity.this, prefs,
+                                    BiboSounds.TAP);
+                            if (bubbleMascot != null) {
+                                bubbleMascot.react(MascotView.CELEBRATE, 700);
+                            }
+                            selectTab("assistant");
+                        }
+                        return true;
+                    }
+                }
+                return false;
+            }
+        });
+        return biboBubble;
+    }
+
+    FrameLayout.LayoutParams bubbleLayoutParams() {
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(dp(64), dp(64));
+        p.gravity = Gravity.BOTTOM | Gravity.END;
+        p.setMargins(0, 0, dp(16), dp(96)); // acima da navegação
+        return p;
+    }
+
+    void updateBubbleVisibility() {
+        if (biboBubble == null) return;
+        boolean show = shellReady && pinGatePassed
+                && !"assistant".equals(currentTab)
+                && !overlayOpen && !sheetOpen;
+        if (show && bubbleFracY >= 0 && shell != null
+                && shell.getHeight() > 0) {
+            biboBubble.setTranslationY(
+                    -bubbleFracY * shell.getHeight() * 0.62f);
+        }
+        if (show && biboBubble.getVisibility() != View.VISIBLE) {
+            biboBubble.setVisibility(View.VISIBLE);
+            biboBubble.setAlpha(0f);
+            biboBubble.setScaleX(0.7f);
+            biboBubble.setScaleY(0.7f);
+            biboBubble.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                    .setDuration(280)
+                    .setInterpolator(new OvershootInterpolator(1.8f)).start();
+        } else if (!show) {
+            biboBubble.animate().cancel();
+            biboBubble.setVisibility(View.GONE);
+        }
+    }
+
+    /**
+     * Scroll rápido deixa o Bibo tonto: para baixo ele é jogado para
+     * baixo e pula de volta; para cima ele cai e quica. Vale para a
+     * tela principal e para a bolha flutuante nas outras telas.
+     */
+    void onFastScroll(int dyPx, long dtMs) {
+        if (dtMs <= 0) return;
+        float velocityDp = Math.abs(dyPx) / Math.max(1f, dp(1))
+                / (dtMs / 1000f);
+        if (velocityDp < 2600f) return;
+        long now = System.currentTimeMillis();
+        if (now - lastDizzyAt < 2600) return;
+        lastDizzyAt = now;
+        reactMascots(dyPx > 0 ? MascotView.DIZZY_DOWN
+                : MascotView.DIZZY_UP, 1500);
+        BiboSounds.play(this, prefs, BiboSounds.DIZZY);
     }
 
     LinearLayout bottomNav() {
@@ -1850,6 +2049,7 @@ public class MainActivity extends Activity {
         navCells[idx].animate().scaleX(1f).scaleY(1f).setDuration(260)
                 .setInterpolator(new OvershootInterpolator(2f)).start();
         showPage(tab, false);
+        updateBubbleVisibility();
         if ("assistant".equals(tab)) {
             scrollChatToBottom();
             handler.postDelayed(new Runnable() {
@@ -1902,16 +2102,24 @@ public class MainActivity extends Activity {
                 ? new PullScrollView(this) : new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
-        if ("home".equals(tab)) {
-            // v16: o olhar do Bibo acompanha a rolagem da home
-            scroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
-                public void onScrollChange(View v, int x, int y, int oldX, int oldY) {
-                    if (homeMascot != null && y != oldY) {
-                        homeMascot.lookAt(0f, y > oldY ? 0.75f : -0.75f);
-                    }
+        // O olhar do Bibo acompanha a rolagem; scroll rápido demais
+        // deixa ele tonto (jogado para baixo ou caindo, conforme a
+        // direção), na home e na bolha flutuante das outras telas.
+        scroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            long lastT = 0;
+            public void onScrollChange(View v, int x, int y, int oldX, int oldY) {
+                if (y == oldY) return;
+                if (homeMascot != null) {
+                    homeMascot.lookAt(0f, y > oldY ? 0.75f : -0.75f);
                 }
-            });
-        }
+                if (bubbleMascot != null) {
+                    bubbleMascot.lookAt(0f, y > oldY ? 0.75f : -0.75f);
+                }
+                long now = System.currentTimeMillis();
+                if (lastT > 0) onFastScroll(y - oldY, now - lastT);
+                lastT = now;
+            }
+        });
         LinearLayout content = col();
         content.setPadding(dp(24), dp(20), dp(24), dp(40));
         scroll.addView(content);
@@ -2020,8 +2228,7 @@ public class MainActivity extends Activity {
                         newCount, updatedCount, ok, true));
                 pullMascot.react(ok ? MascotView.CELEBRATE
                         : MascotView.SURPRISED, 1600);
-                reactMascots(ok ? MascotView.HAPPY
-                        : MascotView.SURPRISED, 1800);
+                reactAction(ok ? "sync_ok" : "sync_erro");
                 pullIndicator.performHapticFeedback(
                         HapticFeedbackConstants.VIRTUAL_KEY);
                 handler.postDelayed(new Runnable() {
@@ -2675,6 +2882,7 @@ public class MainActivity extends Activity {
         sheetHost.removeAllViews();
         sheetHost.setVisibility(View.VISIBLE);
         sheetOpen = true;
+        updateBubbleVisibility();
 
         View scrim = new View(this);
         scrim.setBackgroundColor(Color.argb(110, 10, 26, 24));
@@ -2710,6 +2918,7 @@ public class MainActivity extends Activity {
     void closeSheet(final Runnable after) {
         if (!sheetOpen) { if (after != null) after.run(); return; }
         sheetOpen = false;
+        updateBubbleVisibility();
         hideKeyboard();
         if (sheetHost.getChildCount() >= 2) {
             View scrim = sheetHost.getChildAt(0);
@@ -3706,6 +3915,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         overlayHost.setVisibility(View.VISIBLE);
         overlayOpen = true;
+        updateBubbleVisibility();
         panel.setTranslationY(dp(60));
         panel.setAlpha(0f);
         panel.animate().translationY(0f).alpha(1f).setDuration(300)
@@ -3715,6 +3925,7 @@ public class MainActivity extends Activity {
     void closeOverlay() {
         if (!overlayOpen) return;
         overlayOpen = false;
+        updateBubbleVisibility();
         hideKeyboard();
         if (overlayHost.getChildCount() > 0) {
             View panel = overlayHost.getChildAt(0);
@@ -3949,7 +4160,7 @@ public class MainActivity extends Activity {
                 boolean wasIncome = pendingIncome;
                 onDataChanged();
                 closeOverlay();
-                reactMascots(wasIncome ? MascotView.CELEBRATE : MascotView.HAPPY, 2000);
+                reactAction(wasIncome ? "entrada" : "gasto");
                 snack(wasIncome ? "Entrada salva" : "Gasto salvo");
             }
         });
@@ -8417,6 +8628,9 @@ public class MainActivity extends Activity {
                 }
                 onDataChanged();
                 if (overlayOpen) fillBoxList();
+                reactAction(type.startsWith("caixinha")
+                        ? ("caixinha_guardar".equals(type) ? "caixinha" : "retirada")
+                        : income ? "entrada" : "gasto");
                 snack(income && !type.startsWith("caixinha") ? "Entrada lançada"
                         : type.startsWith("caixinha") ? "Feito na caixinha" : "Gasto lançado",
                         "Desfazer", new Runnable() {
@@ -8726,7 +8940,11 @@ public class MainActivity extends Activity {
      * usuário à direita, largura máxima ~78% e horário discreto.
      */
     View chatBubble(String text, boolean user) {
-        boolean showAvatar = !user && lastChatFromUser;
+        return chatBubble(text, user, System.currentTimeMillis(),
+                !user && lastChatFromUser);
+    }
+
+    View chatBubble(String text, boolean user, long ts, boolean showAvatar) {
         lastChatFromUser = user;
         LinearLayout wrap = row();
         wrap.setGravity(user ? Gravity.END : Gravity.START);
@@ -8748,7 +8966,7 @@ public class MainActivity extends Activity {
         TextView body = tvW(text, 14.5f, user ? Color.WHITE : INK, 500);
         body.setLineSpacing(dp(3), 1f);
         bubble.addView(body);
-        TextView time = tvW(timeStr(System.currentTimeMillis()), 10,
+        TextView time = tvW(timeStr(ts > 0 ? ts : System.currentTimeMillis()), 10,
                 user ? Color.rgb(170, 205, 195) : MUTED, 500);
         time.setGravity(Gravity.END);
         LinearLayout.LayoutParams tp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -8761,6 +8979,98 @@ public class MainActivity extends Activity {
         body.setMaxWidth(maxW);
         wrap.addView(bubble);
         return wrap;
+    }
+
+    /** Separador de dia na conversa única (hoje, ontem ou data). */
+    View chatDaySeparator(long ts) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        java.util.Calendar m = java.util.Calendar.getInstance();
+        m.setTimeInMillis(ts);
+        String label;
+        if (c.get(java.util.Calendar.YEAR) == m.get(java.util.Calendar.YEAR)
+                && c.get(java.util.Calendar.DAY_OF_YEAR)
+                        == m.get(java.util.Calendar.DAY_OF_YEAR)) {
+            label = "Hoje";
+        } else {
+            c.add(java.util.Calendar.DAY_OF_YEAR, -1);
+            if (c.get(java.util.Calendar.YEAR) == m.get(java.util.Calendar.YEAR)
+                    && c.get(java.util.Calendar.DAY_OF_YEAR)
+                            == m.get(java.util.Calendar.DAY_OF_YEAR)) {
+                label = "Ontem";
+            } else {
+                label = new SimpleDateFormat("d 'de' MMMM 'de' yyyy",
+                        new Locale("pt", "BR")).format(new Date(ts));
+            }
+        }
+        TextView t = tvW(label, 11.5f, MUTED, 700);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(rounded(TONAL, 999));
+        t.setPadding(dp(12), dp(5), dp(12), dp(5));
+        LinearLayout wrap = row();
+        wrap.setGravity(Gravity.CENTER);
+        wrap.setPadding(0, dp(12), 0, dp(8));
+        wrap.addView(t);
+        return wrap;
+    }
+
+    static boolean sameChatDay(long a, long b) {
+        java.util.Calendar ca = java.util.Calendar.getInstance();
+        java.util.Calendar cb = java.util.Calendar.getInstance();
+        ca.setTimeInMillis(a); cb.setTimeInMillis(b);
+        return ca.get(java.util.Calendar.YEAR) == cb.get(java.util.Calendar.YEAR)
+                && ca.get(java.util.Calendar.DAY_OF_YEAR)
+                        == cb.get(java.util.Calendar.DAY_OF_YEAR);
+    }
+
+    /**
+     * Renderiza um chunk da conversa única (de {@code from} até
+     * {@code to}, exclusivo) no início do contêiner, com separadores
+     * de dia. Avatar só na primeira bolha de cada sequência do Bibo.
+     */
+    void renderChatChunk(int from, int to) {
+        int insertAt = 0;
+        long prevTs = from > 0 ? parseLongSafe(chatLog.get(from - 1)[2]) : 0;
+        boolean prevUser = from > 0 && "1".equals(chatLog.get(from - 1)[1]);
+        for (int i = from; i < to; i++) {
+            String[] e = chatLog.get(i);
+            long ts = parseLongSafe(e[2]);
+            boolean user = "1".equals(e[1]);
+            if (ts > 0 && (prevTs == 0 || !sameChatDay(prevTs, ts))) {
+                chatContainer.addView(chatDaySeparator(ts), insertAt++);
+                prevUser = true;
+            }
+            boolean avatar = !user && prevUser;
+            chatContainer.addView(chatBubble(e[0], user, ts, avatar), insertAt++);
+            prevTs = ts;
+            prevUser = user;
+        }
+        lastChatFromUser = chatLog.isEmpty()
+                || "1".equals(chatLog.get(chatLog.size() - 1)[1]);
+    }
+
+    static long parseLongSafe(String v) {
+        try { return Long.parseLong(v); } catch (Exception e) { return 0; }
+    }
+
+    /** Rolar para cima perto do topo carrega o chunk anterior. */
+    void maybeLoadOlderChat() {
+        if (chatLoadingOlder || chatRenderedFrom <= 0
+                || assistantScroll == null || chatContainer == null) return;
+        if (assistantScroll.getScrollY() > dp(240)) return;
+        chatLoadingOlder = true;
+        final int to = chatRenderedFrom;
+        final int from = Math.max(0, to - 40);
+        final int oldHeight = chatContainer.getHeight();
+        final int oldScroll = assistantScroll.getScrollY();
+        renderChatChunk(from, to);
+        chatRenderedFrom = from;
+        chatContainer.post(new Runnable() {
+            public void run() {
+                int delta = chatContainer.getHeight() - oldHeight;
+                assistantScroll.scrollTo(0, oldScroll + delta);
+                chatLoadingOlder = false;
+            }
+        });
     }
 
     /**
@@ -8857,7 +9167,16 @@ public class MainActivity extends Activity {
     }
 
     void askAssistant(final String q) {
-        chatLog.add(new String[]{q, "1", String.valueOf(System.currentTimeMillis())});
+        long nowTs = System.currentTimeMillis();
+        if (!chatLog.isEmpty()) {
+            long prevTs = parseLongSafe(chatLog.get(chatLog.size() - 1)[2]);
+            if (prevTs > 0 && !sameChatDay(prevTs, nowTs)
+                    && chatContainer != null) {
+                chatContainer.addView(chatDaySeparator(nowTs));
+            }
+        }
+        chatLog.add(new String[]{q, "1", String.valueOf(nowTs)});
+        saveChat();
         View userBubble = chatBubble(q, true);
         chatContainer.addView(userBubble);
         bubbleEnterAnim(userBubble, true);
@@ -8932,6 +9251,7 @@ public class MainActivity extends Activity {
                     }
                 }
                 chatLog.add(new String[]{answer, "0", String.valueOf(System.currentTimeMillis())});
+                saveChat();
                 View botBubble = chatBubble(answer, false);
                 chatContainer.addView(botBubble);
                 bubbleEnterAnim(botBubble, false);
@@ -8987,11 +9307,23 @@ public class MainActivity extends Activity {
         assistantScroll.addView(chatContainer);
         root.addView(assistantScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        lastChatFromUser = true; // resumo inicial leva avatar
-        chatContainer.addView(chatBubble(assistantSummary(), false));
-        for (String[] entry : chatLog) {
-            chatContainer.addView(chatBubble(entry[0], "1".equals(entry[1])));
+        // Conversa única e contínua: abre nas mensagens recentes e o
+        // histórico antigo carrega em chunks ao rolar para cima, sem
+        // travar nem perder a posição. Sem chat temporário por dia.
+        if (chatLog.isEmpty()) {
+            lastChatFromUser = true;
+            chatContainer.addView(chatBubble(assistantSummary(), false));
+            chatRenderedFrom = 0;
+        } else {
+            chatRenderedFrom = Math.max(0, chatLog.size() - 40);
+            renderChatChunk(chatRenderedFrom, chatLog.size());
         }
+        assistantScroll.setOnScrollChangeListener(
+                new View.OnScrollChangeListener() {
+            public void onScrollChange(View v, int x, int y, int ox, int oy) {
+                if (y < oy) maybeLoadOlderChat();
+            }
+        });
         scrollChatToBottom();
 
         // perguntas rápidas: chips pequenos em uma linha rolável lateral
@@ -9445,6 +9777,35 @@ public class MainActivity extends Activity {
             public void onClick(View v) { remToggle.setChecked(!remToggle.checked, true); }
         });
         assistCard.addView(remRow);
+        View divB = divider();
+        LinearLayout.LayoutParams divBLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divBLp.setMargins(dp(66), 0, dp(12), 0);
+        divB.setLayoutParams(divBLp);
+        assistCard.addView(divB);
+        LinearLayout soundRow = listRow(R.drawable.ic_bell, "Sons do Bibo",
+                "Moedas na entrada, pop ao tocar, comemoração na meta. "
+                        + "Discreto e quieto no modo silencioso",
+                PRIMARY);
+        final BolsoToggle soundToggle = new BolsoToggle(this,
+                prefs.getBoolean("bibo_sound", true));
+        soundToggle.listener = new OnToggleListener() {
+            public void onToggle(boolean checked) {
+                prefs.edit().putBoolean("bibo_sound", checked).apply();
+                if (checked) {
+                    BiboSounds.play(MainActivity.this, prefs, BiboSounds.COIN);
+                    snack("Sons do Bibo ligados");
+                } else {
+                    snack("Sons do Bibo desligados");
+                }
+            }
+        };
+        soundRow.addView(soundToggle);
+        soundRow.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                soundToggle.setChecked(!soundToggle.checked, true);
+            }
+        });
+        assistCard.addView(soundRow);
         if (remindersOn) {
             LinearLayout freqWrap = col();
             freqWrap.setPadding(dp(12), dp(2), dp(12), dp(14));
@@ -9574,6 +9935,8 @@ public class MainActivity extends Activity {
                                 dialogueStage = "";
                                 dialogueMemoryId = "";
                                 chatLog.clear();
+                                chatRenderedFrom = 0;
+                                prefs.edit().remove("bibo_chat").apply();
                                 prefs.edit().remove("txs").remove("goal_cents")
                                         .remove("fixed_costs").remove("boxes").remove("assistant_memories").remove("dialogue_state").apply();
                                 if (chatContainer != null) {
@@ -9832,6 +10195,7 @@ public class MainActivity extends Activity {
                         dirty.add("home");
                         refreshProfile();
                         closeSheet(null);
+                        if (cents > 0) reactAction("meta");
                         snack(cents > 0 ? "Meta salva" : "Meta removida");
                     }
                 });
@@ -9891,7 +10255,7 @@ public class MainActivity extends Activity {
         fc.paidTxByMonth.put(key, t.id);
         save();
         onDataChanged();
-        reactMascots(MascotView.HAPPY, 1800);
+        reactAction("gasto");
         snack(fc.name + " pago", "Desfazer", new Runnable() {
             public void run() { unpayFixed(fc); }
         });
@@ -10445,7 +10809,7 @@ public class MainActivity extends Activity {
                                 if (overlayOpen) fillBoxList();
                                 if (reached) celebrateBox(b);
                                 else {
-                                    reactMascots(deposit ? MascotView.CELEBRATE : MascotView.NEUTRAL, 2000);
+                                    reactAction(deposit ? "caixinha" : "retirada");
                                     snack(deposit ? "Guardado na caixinha" : "Valor retirado");
                                 }
                             }
