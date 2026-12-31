@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.9 (versionCode 34) — 2026-12-31
+- Auditoria e refatoração sem mudar comportamento nem visual, a
+  pedido do Fernando. Formatação de dinheiro unificada em
+  `Money.java` (lógica pura, inteira, sem double e sem criar
+  NumberFormat a cada chamada; antes eram três implementações).
+  Modelos de dados (`Tx`, `Profile`, `FixedCost`, `MemoryItem`,
+  `Box`) saíram da MainActivity para `Models.java` e os componentes
+  da marca (vidro fosco, toggle próprio e logo) para
+  `BolsoViews.java`, com o mesmo desenho. MainActivity caiu de
+  10.877 para 10.641 linhas; a separação por tela continua como
+  dívida registrada em `docs/auditoria.md`.
+- PIN de bloqueio fortalecido: hash novo com PBKDF2-HmacSHA256
+  (120 mil iterações, salt aleatório) em `PinHash.java`, no lugar
+  do SHA-256 rápido, que caía em força bruta em segundos se as
+  preferências fossem extraídas. PIN antigo continua abrindo e é
+  migrado sozinho no primeiro desbloqueio correto; nada muda para
+  quem usa. Comparação em tempo constante nos dois formatos.
+- Bibo sem alocação por quadro: `MascotView` reusa RectF e Path em
+  vez de criar novos a cada desenho animado. Imports mortos
+  removidos. Testes novos de Money (12) e PinHash (11) na suíte.
+- Dezembro, Open Finance, categorização aprendida, integração com
+  o Meu Caixa, temas e Bibo intactos: recebido R$ 2.981,75, gasto
+  R$ 2.346,15, sobrou R$ 635,60 continuam valendo.
+
 ## 1.3.8 (versionCode 33) — 2026-12-30
 - Rendimento de cofrinho, reserva ou caixinha volta a ficar fora
   das entradas do mês, igual à definição do banco, por decisão do

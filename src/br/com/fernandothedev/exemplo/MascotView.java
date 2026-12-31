@@ -48,6 +48,16 @@ public class MascotView extends View {
     public static final int SUNGLASSES = 7;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    // Reusados a cada quadro: o Bibo redesenha animado e alocar
+    // RectF/Path novos por desenho só gera lixo para o GC.
+    private final RectF tmpRect = new RectF();
+    private final RectF headRect = new RectF();
+    private final Path tmpPath = new Path();
+
+    private RectF rect(float l, float t, float r, float b) {
+        tmpRect.set(l, t, r, b);
+        return tmpRect;
+    }
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Typeface font;
 
@@ -175,7 +185,7 @@ public class MascotView extends View {
     }
 
     private void sparkle(Canvas canvas, float x, float y, float r, int color) {
-        Path p = new Path();
+        Path p = tmpPath; p.reset();
         p.moveTo(x, y - r);
         p.quadTo(x, y, x + r, y);
         p.quadTo(x, y, x, y + r);
@@ -198,11 +208,11 @@ public class MascotView extends View {
         canvas.drawCircle(x, y - r * 0.78f, r * 0.36f, paint);
         canvas.drawCircle(x + r * 0.62f, y - r * 0.55f, r * 0.34f, paint);
         // almofada principal
-        canvas.drawOval(new RectF(x - r * 0.85f, y - r * 0.55f,
+        canvas.drawOval(rect(x - r * 0.85f, y - r * 0.55f,
                 x + r * 0.85f, y + r * 0.85f), paint);
         // miolo creme da almofada
         paint.setColor(pad);
-        canvas.drawOval(new RectF(x - r * 0.42f, y - r * 0.08f,
+        canvas.drawOval(rect(x - r * 0.42f, y - r * 0.08f,
                 x + r * 0.42f, y + r * 0.52f), paint);
         canvas.restore();
     }
@@ -267,21 +277,21 @@ public class MascotView extends View {
         }
 
         // cabeça: círculo bem redondo com gradiente petróleo
-        RectF headR = new RectF(cx - 0.375f * s, headCy - 0.355f * s,
+        headRect.set(cx - 0.375f * s, headCy - 0.355f * s,
                 cx + 0.375f * s, headCy + 0.355f * s);
-        paint.setShader(new LinearGradient(headR.left, headR.top, headR.right, headR.bottom,
+        paint.setShader(new LinearGradient(headRect.left, headRect.top, headRect.right, headRect.bottom,
                 furLight, fur, Shader.TileMode.CLAMP));
-        canvas.drawOval(headR, paint);
+        canvas.drawOval(headRect, paint);
         paint.setShader(null);
         // brilho suave no topo da cabeça
         canvas.save();
-        Path clip = new Path();
-        clip.addOval(headR, Path.Direction.CW);
+        Path clip = tmpPath; clip.reset();
+        clip.addOval(headRect, Path.Direction.CW);
         canvas.clipPath(clip);
-        paint.setShader(new LinearGradient(0, headR.top, 0, headCy,
+        paint.setShader(new LinearGradient(0, headRect.top, 0, headCy,
                 Color.argb(34, 255, 255, 255), Color.argb(0, 255, 255, 255),
                 Shader.TileMode.CLAMP));
-        canvas.drawRect(headR.left, headR.top, headR.right, headCy, paint);
+        canvas.drawRect(headRect.left, headRect.top, headRect.right, headCy, paint);
         paint.setShader(null);
         canvas.restore();
 
@@ -300,7 +310,7 @@ public class MascotView extends View {
         if (!small) {
             // "b" da marca gravado na moeda
             paint.setColor(blend(fur, Color.BLACK, 0.15f));
-            canvas.drawRoundRect(new RectF(coinX - 0.030f * s, coinY - 0.050f * s,
+            canvas.drawRoundRect(rect(coinX - 0.030f * s, coinY - 0.050f * s,
                     coinX - 0.012f * s, coinY + 0.050f * s), 0.009f * s, 0.009f * s, paint);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(0.018f * s);
@@ -311,22 +321,22 @@ public class MascotView extends View {
         // bochechas sutis
         if (!tiny) {
             paint.setColor(Color.argb(105, 244, 150, 130));
-            canvas.drawOval(new RectF(cx - 0.315f * s, cy + 0.075f * s,
+            canvas.drawOval(rect(cx - 0.315f * s, cy + 0.075f * s,
                     cx - 0.205f * s, cy + 0.15f * s), paint);
-            canvas.drawOval(new RectF(cx + 0.205f * s, cy + 0.075f * s,
+            canvas.drawOval(rect(cx + 0.205f * s, cy + 0.075f * s,
                     cx + 0.315f * s, cy + 0.15f * s), paint);
         }
 
         // focinho creme
         float muzzleCy = cy + 0.175f * s;
         paint.setColor(cream);
-        canvas.drawOval(new RectF(cx - 0.195f * s, muzzleCy - 0.135f * s,
+        canvas.drawOval(rect(cx - 0.195f * s, muzzleCy - 0.135f * s,
                 cx + 0.195f * s, muzzleCy + 0.135f * s), paint);
 
         // nariz escuro, arredondado
         float noseY = cy + 0.105f * s;
         paint.setColor(ink);
-        Path nose = new Path();
+        Path nose = tmpPath; nose.reset();
         nose.moveTo(cx - 0.058f * s, noseY - 0.018f * s);
         nose.quadTo(cx, noseY - 0.045f * s, cx + 0.058f * s, noseY - 0.018f * s);
         nose.quadTo(cx + 0.045f * s, noseY + 0.038f * s, cx, noseY + 0.045f * s);
@@ -335,7 +345,7 @@ public class MascotView extends View {
         canvas.drawPath(nose, paint);
         if (!tiny) {
             paint.setColor(Color.argb(160, 255, 255, 255));
-            canvas.drawOval(new RectF(cx - 0.032f * s, noseY - 0.028f * s,
+            canvas.drawOval(rect(cx - 0.032f * s, noseY - 0.028f * s,
                     cx - 0.008f * s, noseY - 0.008f * s), paint);
         }
 
@@ -352,9 +362,9 @@ public class MascotView extends View {
         if (expression == SUNGLASSES) {
             // óculos de sol: reação ao tema claro
             paint.setColor(ink);
-            canvas.drawRoundRect(new RectF(cx - 0.285f * s, eyeY - 0.080f * s,
+            canvas.drawRoundRect(rect(cx - 0.285f * s, eyeY - 0.080f * s,
                     cx - 0.030f * s, eyeY + 0.080f * s), 0.065f * s, 0.065f * s, paint);
-            canvas.drawRoundRect(new RectF(cx + 0.030f * s, eyeY - 0.080f * s,
+            canvas.drawRoundRect(rect(cx + 0.030f * s, eyeY - 0.080f * s,
                     cx + 0.285f * s, eyeY + 0.080f * s), 0.065f * s, 0.065f * s, paint);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(0.034f * s);
@@ -364,9 +374,9 @@ public class MascotView extends View {
             canvas.drawLine(cx + 0.285f * s, eyeY - 0.03f * s, cx + 0.365f * s, eyeY - 0.075f * s, paint);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(MainActivity.ACCENT);
-            canvas.drawRoundRect(new RectF(cx - 0.23f * s, eyeY - 0.048f * s,
+            canvas.drawRoundRect(rect(cx - 0.23f * s, eyeY - 0.048f * s,
                     cx - 0.135f * s, eyeY - 0.02f * s), 0.014f * s, 0.014f * s, paint);
-            canvas.drawRoundRect(new RectF(cx + 0.085f * s, eyeY - 0.048f * s,
+            canvas.drawRoundRect(rect(cx + 0.085f * s, eyeY - 0.048f * s,
                     cx + 0.18f * s, eyeY - 0.02f * s), 0.014f * s, 0.014f * s, paint);
         } else if (arcEyes || closedEyes) {
             paint.setStyle(Paint.Style.STROKE);
@@ -375,7 +385,7 @@ public class MascotView extends View {
             paint.setColor(ink);
             for (int side = -1; side <= 1; side += 2) {
                 float ex = cx + side * eyeDX;
-                Path arc = new Path();
+                Path arc = tmpPath; arc.reset();
                 if (arcEyes) { // olhinho feliz ^ ^
                     arc.moveTo(ex - 0.058f * s, eyeY + 0.022f * s);
                     arc.quadTo(ex, eyeY - 0.058f * s, ex + 0.058f * s, eyeY + 0.022f * s);
@@ -397,7 +407,7 @@ public class MascotView extends View {
                 float ex = cx + side * eyeDX + px;
                 float ey = eyeY + py;
                 paint.setColor(ink);
-                canvas.drawOval(new RectF(ex - eyeR, ey - eyeR * 1.12f * blink,
+                canvas.drawOval(rect(ex - eyeR, ey - eyeR * 1.12f * blink,
                         ex + eyeR, ey + eyeR * 1.12f * blink), paint);
                 if (blink > 0.3f) {
                     paint.setColor(Color.WHITE);
@@ -448,7 +458,7 @@ public class MascotView extends View {
                         innerY += 0.010f * s; outerY += 0.010f * s;
                         break;
                 }
-                Path brow = new Path();
+                Path brow = tmpPath; brow.reset();
                 brow.moveTo(innerX, innerY + lift);
                 brow.quadTo(bx, browBase - 0.026f * s + lift, outerX, outerY + lift);
                 canvas.drawPath(brow, paint);
@@ -466,7 +476,7 @@ public class MascotView extends View {
             float mw = expression == CELEBRATE ? 0.085f * s : 0.068f * s;
             float mh = expression == CELEBRATE ? 0.088f * s : 0.064f * s;
             float my = mouthTop + 0.018f * s;
-            Path mouth = new Path();
+            Path mouth = tmpPath; mouth.reset();
             mouth.moveTo(cx - mw, my);
             mouth.quadTo(cx, my + mh, cx + mw, my);
             mouth.quadTo(cx, my + 0.020f * s, cx - mw, my);
@@ -474,17 +484,17 @@ public class MascotView extends View {
             canvas.drawPath(mouth, paint);
             // linguinha
             paint.setColor(Color.rgb(232, 122, 120));
-            canvas.drawOval(new RectF(cx - mw * 0.45f, my + mh * 0.38f,
+            canvas.drawOval(rect(cx - mw * 0.45f, my + mh * 0.38f,
                     cx + mw * 0.45f, my + mh * 0.88f), paint);
         } else if (expression == SURPRISED) {
             paint.setStyle(Paint.Style.FILL);
-            canvas.drawOval(new RectF(cx - 0.034f * s, mouthTop + 0.008f * s,
+            canvas.drawOval(rect(cx - 0.034f * s, mouthTop + 0.008f * s,
                     cx + 0.034f * s, mouthTop + 0.088f * s), paint);
         } else if (expression == WORRIED) {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(0.028f * s);
             float my = mouthTop + 0.038f * s;
-            Path wave = new Path();
+            Path wave = tmpPath; wave.reset();
             wave.moveTo(cx - 0.062f * s, my);
             wave.quadTo(cx - 0.031f * s, my - 0.030f * s, cx, my);
             wave.quadTo(cx + 0.031f * s, my + 0.030f * s, cx + 0.062f * s, my);
@@ -492,7 +502,7 @@ public class MascotView extends View {
         } else if (expression == SLEEPY) {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(0.028f * s);
-            canvas.drawOval(new RectF(cx - 0.027f * s, mouthTop + 0.016f * s,
+            canvas.drawOval(rect(cx - 0.027f * s, mouthTop + 0.016f * s,
                     cx + 0.027f * s, mouthTop + 0.068f * s), paint);
         } else if (expression == THINKING) {
             paint.setStyle(Paint.Style.STROKE);
@@ -504,11 +514,11 @@ public class MascotView extends View {
             paint.setStrokeWidth(0.028f * s);
             canvas.drawLine(cx, mouthTop, cx, mouthTop + 0.030f * s, paint);
             float my = mouthTop + 0.030f * s;
-            Path left = new Path();
+            Path left = tmpPath; left.reset();
             left.moveTo(cx, my);
             left.quadTo(cx - 0.038f * s, my + 0.042f * s, cx - 0.075f * s, my + 0.004f * s);
             canvas.drawPath(left, paint);
-            Path right = new Path();
+            Path right = tmpPath; right.reset();
             right.moveTo(cx, my);
             right.quadTo(cx + 0.038f * s, my + 0.042f * s, cx + 0.075f * s, my + 0.004f * s);
             canvas.drawPath(right, paint);
@@ -539,7 +549,7 @@ public class MascotView extends View {
         if (!small && expression == WORRIED) {
             // gotinha de suor
             float dropY = cy - 0.20f * s + 0.02f * s * (float) Math.sin(now / 500.0);
-            Path drop = new Path();
+            Path drop = tmpPath; drop.reset();
             drop.moveTo(cx - 0.42f * s, dropY - 0.05f * s);
             drop.quadTo(cx - 0.365f * s, dropY + 0.02f * s, cx - 0.42f * s, dropY + 0.045f * s);
             drop.quadTo(cx - 0.475f * s, dropY + 0.02f * s, cx - 0.42f * s, dropY - 0.05f * s);

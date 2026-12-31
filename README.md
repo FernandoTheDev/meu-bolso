@@ -4,7 +4,7 @@ App Android para controlar gastos do dia a dia, pensado para ser usado
 por duas pessoas no mesmo aparelho. Funciona offline, os dados ficam no
 celular e não precisa de conta.
 
-Versão atual: 1.3.8 (versionamento semântico; a antiga 18.0 é a base desta versão). Android 7.0 ou mais novo.
+Versão atual: 1.3.9 (versionamento semântico; a antiga 18.0 é a base desta versão). Android 7.0 ou mais novo.
 
 ## O que dá para fazer
 
