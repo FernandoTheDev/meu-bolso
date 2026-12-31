@@ -43,6 +43,7 @@ public final class PluggyImportTest {
         testDebtInvoiceLogic();
         testRevenueAuditAndSettings();
         testYieldResidualDecember();
+        testAuditRegressions();
         System.out.println("PluggyImport: " + checks + " verificações, "
                 + failures + " falhas");
         if (failures > 0) System.exit(1);
@@ -244,6 +245,47 @@ public final class PluggyImportTest {
         String hash1 = PluggyImport.txExternalId("p1", "", "acc", 1000, 500, "Pix");
         String hash2 = PluggyImport.txExternalId("p1", "", "acc", 1000, 500, "Pix");
         checkEq("sem id, hash estável", hash1, hash2);
+    }
+
+    private static void testAuditRegressions() {
+        // auditoria 1.8.2: direção no hash sem id
+        String debit = PluggyImport.txExternalId("p1", "", "acc", 1000, -500, "Pix");
+        String credit = PluggyImport.txExternalId("p1", "", "acc", 1000, 500, "Pix");
+        check("hash sem id separa debito e credito", !debit.equals(credit));
+        // data inexistente não rola de mês; ISO sem segundos com offset
+        check("data invalida nao rola",
+                PluggyImport.parseDate("2026-02-31") == 0);
+        check("mes invalido nao rola",
+                PluggyImport.parseDate("2026-13-01") == 0);
+        check("iso sem segundos respeita offset",
+                PluggyImport.parseDate("2026-12-10T12:00-03:00")
+                        == PluggyImport.parseDate("2026-12-10T12:00:00-03:00"));
+        // overflow e JSON profundo não derrubam
+        check("centsOf infinito vira zero",
+                PluggyImport.centsOf(Double.POSITIVE_INFINITY) == 0);
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 5000; i++) deep.append('[');
+        check("json profundo rejeitado sem stack overflow",
+                PluggyImport.parseJson(deep.toString()) == null);
+        // estorno parcial entra na categoria do gasto
+        PluggyImport.Tx expense = new PluggyImport.Tx();
+        expense.income = false; expense.cents = 10000;
+        expense.ts = 1000000; expense.profileId = "p1";
+        expense.desc = "Loja Central"; expense.setCat("Compras online");
+        expense.countsFlow = true;
+        PluggyImport.Tx refund = new PluggyImport.Tx();
+        refund.income = true; refund.cents = 3000;
+        refund.ts = 1000000; refund.profileId = "p1";
+        refund.desc = "Estorno Loja Central";
+        refund.setTags("open-finance,estorno");
+        refund.countsFlow = false;
+        java.util.List<PluggyImport.Tx> pair =
+                new java.util.ArrayList<PluggyImport.Tx>();
+        pair.add(expense); pair.add(refund);
+        PluggyImport.markRefundPairs(pair);
+        check("estorno parcial conta liquido certo",
+                expense.countsFlow && refund.countsFlow
+                        && "Compras online".equals(refund.cat));
     }
 
     private static void testHttpErrors() {

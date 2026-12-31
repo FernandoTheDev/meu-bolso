@@ -67,6 +67,12 @@ public class MultiIntentTest {
                 MultiIntent.norm(expanded).contains("ontem")
                         && MultiIntent.norm(expanded).contains("gastei"),
                 expanded);
+        String accented = MultiIntent.expandContinuation(
+                "quanto gastei esse mês", "ontem");
+        check("continuacao acentuada troca periodo",
+                MultiIntent.norm(accented).contains("ontem")
+                        && !MultiIntent.norm(accented).contains("esse mes"),
+                accented);
         check("continuacao pessoa detecta",
                 MultiIntent.isContinuation("a Rayssa"), "a Rayssa");
         String person = MultiIntent.expandContinuation(

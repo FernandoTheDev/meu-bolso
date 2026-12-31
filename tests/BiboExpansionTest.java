@@ -109,6 +109,31 @@ public class BiboExpansionTest {
         check("calc dividir", split != null && split.contains("R$ 60,00"),
                 String.valueOf(split));
 
+        // auditoria 1.8.2: formato brasileiro e papel pelo contexto
+        String[][] calcCases = {
+            {"DESCONTO", "1.691,64 com 10% de desconto", "R$ 1.522,48"},
+            {"DESCONTO", "50 com 60% de desconto", "R$ 20,00"},
+            {"ACRESCIMO", "50 com 200% de acrescimo", "R$ 150,00"},
+            {"PARCELA", "1.200 em 10 vezes", "R$ 120,00"},
+            {"PARCELA", "2 mil em 10 vezes", "R$ 200,00"},
+            {"PORCENTAGEM", "15% de 2 mil", "R$ 300,00"},
+            {"DIVIDIR", "divide 4 reais entre 10 pessoas", "R$ 0,40"},
+            {"MARGEM", "custo 120, vendo por 100", "-20"},
+            {"REGRA72", "regra dos 72 a 1% ao mes", "72"},
+            {"JUROS_COMPOSTOS", "1% ao mes sobre 1000 por 12 meses", "R$ 1.126,83"},
+            {"JUROS_COMPOSTOS", "1000 a 12% ao ano durante 24 meses", "R$ 1.254,40"},
+        };
+        for (String[] cc : calcCases) {
+            String ans = BiboCalc.answer(CalcKey.valueOf(cc[0]), cc[1]);
+            check("calc auditoria " + cc[1],
+                    ans != null && ans.contains(cc[2]), String.valueOf(ans));
+        }
+        String overflow = BiboCalc.answer(CalcKey.JUROS_COMPOSTOS,
+                "1000 a 100% ao mes por 10000 meses");
+        check("calc overflow nao inventa",
+                overflow != null && !overflow.contains("92.233"),
+                String.valueOf(overflow));
+
         System.out.println("BiboExpansionTest: " + pass + "/" + (pass + fail) + " ok");
         if (fail > 0) System.exit(1);
     }

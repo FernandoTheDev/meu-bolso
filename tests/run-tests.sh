@@ -65,6 +65,8 @@ javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
   "$SRC/AssistantBrain.java" \
   "$SRC/BiboIntentEngine.java" \
   "$SRC/BiboCalc.java" \
+  "$SRC/Categorizer.java" \
+  "$SRC/PluggyImport.java" \
   "$SRC/BiboPowers.java" \
   "$APP/tests/BiboExpansionTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.BiboExpansionTest \
@@ -77,6 +79,8 @@ javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
   "$SRC/AssistantBrain.java" \
   "$SRC/BiboIntentEngine.java" \
   "$SRC/BiboCalc.java" \
+  "$SRC/Categorizer.java" \
+  "$SRC/PluggyImport.java" \
   "$SRC/BiboPowers.java" \
   "$SRC/BiboRichText.java" \
   "$SRC/MultiIntent.java" \
@@ -89,9 +93,14 @@ java -cp "$OUT" br.com.fernandothedev.exemplo.BiboRichTextTest
 # implícito, abreviações, cortesia e ambiguidade que pergunta.
 javac -encoding UTF-8 -d "$OUT" \
   "$SRC/Types.java" \
+  "$SRC/Money.java" \
+  "$SRC/FinanceTime.java" \
+  "$SRC/FinanceProjection.java" \
   "$SRC/InformalFinance.java" \
-  "$APP/tests/InformalFinanceTest.java"
+  "$APP/tests/InformalFinanceTest.java" \
+  "$APP/tests/FinanceLanguageTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.InformalFinanceTest
+java -cp "$OUT" br.com.fernandothedev.exemplo.FinanceLanguageTest
 
 # Refatoração string -> enum com índice numérico: dado antigo, código
 # desconhecido, mês como número (dezembro = 12), tags/operação em bits.
