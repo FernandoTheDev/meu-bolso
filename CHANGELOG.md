@@ -9,7 +9,7 @@
   `Box`) saíram da MainActivity para `Models.java` e os componentes
   da marca (vidro fosco, toggle próprio e logo) para
   `BolsoViews.java`, com o mesmo desenho. MainActivity caiu de
-  10.877 para 10.641 linhas; a separação por tela continua como
+  10.877 para 10.636 linhas; a separação por tela continua como
   dívida registrada em `docs/auditoria.md`.
 - PIN de bloqueio fortalecido: hash novo com PBKDF2-HmacSHA256
   (120 mil iterações, salt aleatório) em `PinHash.java`, no lugar

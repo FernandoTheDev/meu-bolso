@@ -70,7 +70,7 @@ o que foi feito:
 - **Baixo, corrigido:** imports mortos em quatro arquivos.
 - **Estrutura:** modelos de dados e componentes da marca saíram da
   MainActivity (`Models.java`, `BolsoViews.java`); 10.877 para
-  10.641 linhas. Separar as telas (home, extrato, estatísticas,
+  10.636 linhas. Separar as telas (home, extrato, estatísticas,
   assistente, perfil) continua sendo a dívida grande: cada tela
   compartilha estado, paleta e componentes com a casca, e separar
   sem teste em aparelho a cada passo arrisca o comportamento que
