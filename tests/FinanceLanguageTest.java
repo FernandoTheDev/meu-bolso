@@ -310,6 +310,128 @@ public class FinanceLanguageTest {
         check("mensagem gigante nao estoura", r.hasAmbiguity()
                 && r.actions.isEmpty());
 
+        // ---- 9) regressão 1.8.3: assimetria temporal ----
+        // Marcador depois do valor/categoria fecha a cláusula
+        // anterior; antes do verbo abre a seguinte. Todas as
+        // permutações de posição, validando o timestamp final de
+        // FinanceProjection.pendingEntry(), não só o parser.
+        String[] inV = {"recebi", "ganhei", "vendi"};
+        String[] outV = {"paguei", "gastei", "comprei"};
+        String[][] pp = {
+            {"ontem", "hoje"}, {"hoje", "ontem"}, {"anteontem", "hoje"},
+            {"ontem", "anteontem"}, {"hoje", "amanha"}, {"amanha", "hoje"}
+        };
+        int[] dayFor = {-1, 0, -2, 1};
+        String[] dayNames = {"ontem", "hoje", "anteontem", "amanha"};
+        int permCombos = 0;
+        for (String iv : inV) {
+            for (String ov : outV) {
+                for (String[] pair : pp) {
+                    for (String conn : connectors) {
+                        for (int pos = 0; pos < 4; pos++) {
+                            permCombos++;
+                            String first = (pos & 1) == 0
+                                    ? pair[0] + " " + iv + " 500"
+                                    : iv + " 500 " + pair[0];
+                            String second = (pos & 2) == 0
+                                    ? pair[1] + " " + ov + " 200"
+                                    : ov + " 200 " + pair[1];
+                            String phrase = first + conn + second;
+                            InformalFinance.Result pr = p(phrase, dec31);
+                            int e0 = 0, e1 = 0;
+                            for (int i = 0; i < dayNames.length; i++) {
+                                if (dayNames[i].equals(pair[0])) e0 = dayFor[i];
+                                if (dayNames[i].equals(pair[1])) e1 = dayFor[i];
+                            }
+                            boolean ok = pr.actions.size() == 2;
+                            if (ok) {
+                                long t0 = FinanceProjection.pendingEntry(
+                                        pr.actions.get(0), dec31, "p1", null).ts;
+                                long t1 = FinanceProjection.pendingEntry(
+                                        pr.actions.get(1), dec31, "p1", null).ts;
+                                long day0 = FinanceTime.startOfDay(dec31)
+                                        + e0 * 86400000L;
+                                long day1 = FinanceTime.startOfDay(dec31)
+                                        + e1 * 86400000L;
+                                ok = t0 >= day0 && t0 < day0 + 86400000L
+                                        && t1 >= day1
+                                        && t1 < day1 + 86400000L;
+                            }
+                            check("permutacao " + phrase, ok);
+                        }
+                    }
+                }
+            }
+        }
+        check("permutacoes 648", permCombos == 648);
+        r = p("recebi 500 ontem e paguei 200 hoje", dec31);
+        check("invertido com e", r.actions.size() == 2
+                && r.actions.get(0).dayOffset == -1
+                && r.actions.get(1).dayOffset == 0);
+        r = p("recebi 1000 ontem paguei 250 de aluguel hoje", dec31);
+        check("invertido com categoria nao inverte", r.actions.size() == 2
+                && r.actions.get(0).dayOffset == -1
+                && r.actions.get(1).dayOffset == 0
+                && r.actions.get(1).category.equals("Moradia"));
+        r = p("paguei 20 no mercado ontem gastei 40 na farmacia hoje", dec31);
+        check("invertido implicito categoria", r.actions.size() == 2
+                && r.actions.get(0).dayOffset == -1
+                && r.actions.get(1).dayOffset == 0);
+        r = p("mercado 50 ontem farmacia 30 hoje", dec31);
+        check("par implicito invertido", r.actions.size() == 2
+                && r.actions.get(0).dayOffset == -1
+                && r.actions.get(1).dayOffset == 0);
+
+        // ---- 10) regressão 1.8.3: identidade semântica ----
+        // Padaria e mercado caem na mesma categoria normalizada;
+        // exclusividade/negação resolvem pelo rótulo textual.
+        r = p("paguei 45 no mercado e 20 na padaria mas so registra a padaria",
+                dec31);
+        check("so padaria mantem so padaria", r.actions.size() == 1
+                && r.actions.get(0).cents == 2000
+                && r.actions.get(0).description.equals("Padaria")
+                && r.suppressedCount == 1);
+        r = p("paguei 45 no mercado e 20 na padaria, nao lanca o mercado",
+                dec31);
+        check("nao lanca mercado mantem padaria", r.actions.size() == 1
+                && r.actions.get(0).cents == 2000
+                && r.actions.get(0).description.equals("Padaria"));
+        r = p("paguei 45 no mercado e 20 na padaria, nao lanca a padaria",
+                dec31);
+        check("nao lanca padaria mantem mercado", r.actions.size() == 1
+                && r.actions.get(0).cents == 4500
+                && r.actions.get(0).description.equals("Mercado"));
+        r = p("paguei 45 no mercado e 20 na padaria, tudo menos padaria",
+                dec31);
+        check("tudo menos padaria", r.actions.size() == 1
+                && r.actions.get(0).cents == 4500);
+        r = p("paguei 45 no mercado mas so registra o supermercado", dec31);
+        check("sinonimo cai para categoria", r.actions.size() == 1
+                && r.actions.get(0).cents == 4500);
+
+        r = p("paguei 45 no mercado e 20 na padaria, quer dizer 50 no mercado",
+                dec31);
+        check("correcao mira rotulo nao ultima", r.actions.size() == 2
+                && r.actions.get(0).cents == 5000
+                && r.actions.get(0).description.equals("Mercado")
+                && r.actions.get(1).cents == 2000);
+        r = p("paguei 45 no mercado e 20 na padaria mas so a padaria", dec31);
+        check("exclusividade sem verbo", r.actions.size() == 1
+                && r.actions.get(0).cents == 2000);
+        r = p("paguei 45 no mercado e 20 na padaria, registra so os 20",
+                dec31);
+        check("exclusividade por valor", r.actions.size() == 1
+                && r.actions.get(0).cents == 2000
+                && r.suppressedCount == 1);
+        r = p("gastei 50 no mercado mes passado", dec31);
+        List<FinanceProjection.Entry> imprecise =
+                new ArrayList<FinanceProjection.Entry>();
+        for (InformalFinance.Action a : r.actions) {
+            imprecise.add(FinanceProjection.pendingEntry(a, dec31, "p1", null));
+        }
+        check("impreciso fora do saldo projetado",
+                FinanceProjection.pendingBalanceDelta(imprecise, "p1", null) == 0);
+
         System.out.println("FinanceLanguageTest: " + passed + " ok, "
                 + failed + " falhas");
         if (failed > 0) System.exit(1);

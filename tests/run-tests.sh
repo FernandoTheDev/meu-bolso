@@ -110,3 +110,21 @@ javac -encoding UTF-8 -d "$OUT" \
   "$SRC/PluggyImport.java" \
   "$APP/tests/TypesTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.TypesTest
+
+# Regressão 1.8.3: conciliação Caixa x banco (sintético) e baterias
+# de fuzz reproduzíveis com seeds fixas (tests/FuzzBatteries.java).
+javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
+  "$SRC/Categorizer.java" \
+  "$SRC/PluggyImport.java" \
+  "$SRC/Reconcile.java" \
+  "$APP/tests/ReconcileTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.ReconcileTest
+javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
+  "$SRC/Money.java" \
+  "$SRC/FinanceTime.java" \
+  "$SRC/FinanceProjection.java" \
+  "$SRC/InformalFinance.java" \
+  "$APP/tests/FuzzBatteries.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.FuzzBatteries

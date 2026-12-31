@@ -40,7 +40,8 @@ import java.util.Set;
  *   $HOME/workspace/tools/jdk/bin/javac -encoding UTF-8 -cp "$ANDROID_JAR" \
  *     -d /tmp/perf-classes \
  *     $SRC/Types.java $SRC/Money.java $SRC/Categorizer.java \
- *     $SRC/PluggyImport.java $SRC/InformalFinance.java \
+ *     $SRC/PluggyImport.java $SRC/Money.java $SRC/FinanceTime.java \
+ *     $SRC/FinanceProjection.java $SRC/InformalFinance.java \
  *     $SRC/AssistantBrain.java $SRC/BiboIntentEngine.java \
  *     $SRC/BiboCalc.java $SRC/BiboPowers.java $SRC/MultiIntent.java \
  *     tests/PerfBenchmark.java
@@ -679,6 +680,32 @@ public final class PerfBenchmark {
                                 INFORMAL[i % INFORMAL.length]);
                         s += r.actions.size() + r.questions.size()
                                 + r.allValues.size();
+                    }
+                    return s;
+                }
+            }));
+
+            // 8b) Atribuição valor-categoria: DP O(n x m) em
+            // valores x categorias (não linear). Lista longa numa
+            // mensagem só é o caso que era exponencial antes da DP;
+            // mede parse de lista de 50 gastos.
+            final StringBuilder listPhrase = new StringBuilder();
+            String[] listCats = {"mercado", "farmacia", "padaria",
+                "uber", "almoco", "gasolina"};
+            for (int i = 0; i < 50; i++) {
+                if (i > 0) listPhrase.append(" e ");
+                listPhrase.append("gastei ").append(10 + i)
+                        .append(" no ").append(listCats[i % listCats.length]);
+            }
+            final String listText = listPhrase.toString();
+            final int listN = Math.min(size, 1000);
+            measure("informal lista 50 gastos (DP O(n x m))",
+                    listN, true, fixed(new Bench() {
+                public long run() {
+                    long s = 0;
+                    for (int i = 0; i < listN; i++) {
+                        s += InformalFinance.parse(listText)
+                                .actions.size();
                     }
                     return s;
                 }
