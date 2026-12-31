@@ -2944,6 +2944,13 @@ public class MainActivity extends Activity {
     void confirmSheet(final int iconRes, final String title, final String desc,
                       final String confirmLabel, final boolean destructive,
                       final Runnable onConfirm) {
+        confirmSheet(iconRes, title, desc, confirmLabel, destructive,
+                onConfirm, null);
+    }
+
+    void confirmSheet(final int iconRes, final String title, final String desc,
+                      final String confirmLabel, final boolean destructive,
+                      final Runnable onConfirm, final Runnable onCancel) {
         openSheet(new SheetBuilder() {
             public void build(LinearLayout sheet) {
                 sheet.addView(iconBadge(iconRes,
@@ -2969,7 +2976,7 @@ public class MainActivity extends Activity {
                 addSpace(sheet, 4);
                 Button cancel = bigButton("Cancelar", 2);
                 cancel.setOnClickListener(new View.OnClickListener() {
-                    public void onClick(View v) { closeSheet(null); }
+                    public void onClick(View v) { closeSheet(onCancel); }
                 });
                 sheet.addView(cancel, lp(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -6059,6 +6066,113 @@ public class MainActivity extends Activity {
         pendingRef = null;
     }
 
+    // 1.6.0: fila de confirmações quando uma mensagem traz mais de um
+    // comando ("adiciona 50 de mercado e guarda 100 na caixinha"):
+    // cada ação confirma no seu sheet, em ordem, sem sobrescrever.
+    final List<Object[]> pendingActionQueue = new ArrayList<Object[]>();
+    boolean inMultiIntent = false;
+
+    Object[] snapshotPendingAction() {
+        return new Object[]{pendingActionType, pendingCents, pendingTs,
+                pendingCat, pendingDesc, pendingRef};
+    }
+
+    void restorePendingAction(Object[] s) {
+        pendingActionType = (String) s[0];
+        pendingCents = (Long) s[1];
+        pendingTs = (Long) s[2];
+        pendingCat = (String) s[3];
+        pendingDesc = (String) s[4];
+        pendingRef = (String) s[5];
+    }
+
+    /** Depois de confirmar/cancelar um sheet, mostra o próximo da fila. */
+    Runnable nextQueuedAction() {
+        return new Runnable() {
+            public void run() {
+                if (pendingActionQueue.isEmpty()) return;
+                restorePendingAction(pendingActionQueue.remove(0));
+                handler.postDelayed(new Runnable() {
+                    public void run() { showPendingActionSheet(); }
+                }, 350);
+            }
+        };
+    }
+
+    boolean partLooksIntentful(String part) {
+        if (MultiIntent.looksIntentful(part)) return true;
+        try {
+            AssistantBrain.Result r = brain().classify(part);
+            if (r != null && r.confidence >= 0.40) return true;
+        } catch (Exception ignored) { }
+        try {
+            BiboIntentEngine.Intent hit = biboIntents().classify(part);
+            if (hit != null && hit.score >= 1.2 && hit.margin >= 0.35) return true;
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    /**
+     * 1.6.0: mensagem com mais de uma intenção. Segmenta, valida cada
+     * parte, executa em ordem pelo caminho normal (comando continua
+     * pedindo confirmação em sheet, um por vez) e responde tudo numa
+     * resposta só organizada. Parte incerta vira esclarecimento só
+     * daquela parte, sem derrubar o resto. Devolve null quando não é
+     * multi-intenção segura, e aí o caminho único segue intacto.
+     */
+    String multiIntentAnswer(String q) {
+        if (!dialogueStage.isEmpty()) return null;
+        MultiIntent.Segmentation seg = MultiIntent.segment(q);
+        if (seg.parts.size() < 2) return null;
+        List<String> parts = new ArrayList<String>();
+        List<Boolean> intentful = new ArrayList<Boolean>();
+        int good = 0;
+        for (int i = 0; i < seg.parts.size(); i++) {
+            String part = seg.parts.get(i);
+            boolean cont = i > 0 && MultiIntent.isContinuation(part);
+            if (cont) part = MultiIntent.expandContinuation(
+                    seg.parts.get(i - 1), part);
+            boolean ok = cont || partLooksIntentful(part);
+            parts.add(part);
+            intentful.add(ok);
+            if (ok) good++;
+        }
+        if (good < 2) return null;
+
+        List<String> answers = new ArrayList<String>();
+        pendingActionQueue.clear();
+        inMultiIntent = true;
+        try {
+            for (int i = 0; i < parts.size(); i++) {
+                if (!intentful.get(i)) {
+                    answers.add("Essa parte eu não peguei direito: “"
+                            + seg.parts.get(i) + "”. Me fala de outro jeito "
+                            + "que eu respondo essa também.");
+                    continue;
+                }
+                String ans = assistantAnswer(parts.get(i));
+                if (pendingActionType != null) {
+                    pendingActionQueue.add(snapshotPendingAction());
+                    clearPendingAction();
+                }
+                answers.add(ans == null ? "Essa eu não consegui responder."
+                        : ans);
+            }
+        } finally {
+            inMultiIntent = false;
+        }
+        // primeira confirmação volta para o slot que o chat já mostra;
+        // as seguintes esperam na fila, em ordem.
+        if (!pendingActionQueue.isEmpty()) {
+            restorePendingAction(pendingActionQueue.remove(0));
+        }
+        String composed = MultiIntent.compose(answers, seg.truncated);
+        pendingOffer = detectOffer(composed);
+        lastQuestion = q;
+        lastAssistantAnswer = composed;
+        return composed;
+    }
+
     boolean isSocialIntent(String intent) {
         return intent != null && (intent.equals("saudacao") || intent.equals("como_esta")
                 || intent.equals("quem_e_voce") || intent.equals("elogio")
@@ -6938,8 +7052,9 @@ public class MainActivity extends Activity {
                                 save();
                                 fillMemoryList();
                                 snack("Memória apagada");
+                                nextQueuedAction().run();
                             }
-                        });
+                        }, nextQueuedAction());
             }
         });
         memoryListHost.addView(wipe);
@@ -7799,6 +7914,13 @@ public class MainActivity extends Activity {
             lastQuestion = q;
             lastAssistantAnswer = ans;
             return ans;
+        }
+        // 1.6.0: múltiplas intenções numa mensagem só. Segmenta e
+        // responde parte por parte pelo caminho normal; intenção única
+        // não muda em nada.
+        if (!inMultiIntent) {
+            String multi = multiIntentAnswer(q);
+            if (multi != null) return multi;
         }
         // 1.0.2: pergunta de motivo ("pq X gastou mais?") responde a
         // causa nos lançamentos, nunca confirmação — antes do
@@ -8669,8 +8791,9 @@ public class MainActivity extends Activity {
                                 bubbleEnterAnim(bubble, false);
                                 scrollChatToBottom();
                             }
+                            nextQueuedAction().run();
                         }
-                    });
+                    }, nextQueuedAction());
             return;
         }
         String title;
@@ -8700,6 +8823,7 @@ public class MainActivity extends Activity {
                     for (FixedCost fc : fixedCosts) {
                         if (fc.id.equals(ref)) { payFixed(fc); break; }
                     }
+                    nextQueuedAction().run();
                     return;
                 }
                 final Tx t;
@@ -8723,8 +8847,9 @@ public class MainActivity extends Activity {
                                 if (overlayOpen) fillBoxList();
                             }
                         });
+                nextQueuedAction().run();
             }
-        });
+        }, nextQueuedAction());
     }
 
     // ---------- análises de tempo (dia da semana, mês, sequência) ----------
