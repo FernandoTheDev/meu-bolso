@@ -1852,7 +1852,7 @@ public class MainActivity extends Activity {
         setContentView(shell);
         // carrega os modelos locais fora da thread principal (classificador + GRU)
         new Thread(new Runnable() {
-            public void run() { brain(); generative(); }
+            public void run() { brain(); generative(); biboIntents(); }
         }).start();
         shell.requestApplyInsets();
         shellReady = true;
@@ -5824,6 +5824,7 @@ public class MainActivity extends Activity {
     // ---------- assistente: mini modelo local (AssistantBrain) ----------
     AssistantBrain brain;
     GenerativeBrain generativeBrain;
+    BiboIntentEngine biboIntents;
     String lastIntent = null;
     AssistantBrain.Entities lastEntities = null;
     // v13: autonomia — anti-repetição, clarificação, aprendizado pessoal
@@ -5853,6 +5854,78 @@ public class MainActivity extends Activity {
     GenerativeBrain generative() {
         if (generativeBrain == null) generativeBrain = new GenerativeBrain(getAssets());
         return generativeBrain;
+    }
+
+    BiboIntentEngine biboIntents() {
+        if (biboIntents == null) biboIntents = new BiboIntentEngine(getAssets());
+        return biboIntents;
+    }
+
+    /**
+     * 1.5.0: segundo cérebro de intenções do Bibo. Só responde quando a
+     * classificação nova está confiante e com margem, para nunca roubar
+     * pergunta que o caminho antigo já respondia certo. Números vêm de
+     * BiboPowers/BiboCalc sobre os dados reais, nunca do modelo.
+     */
+    String expansionAnswer(String q, String norm) {
+        BiboIntentEngine.Intent hit = biboIntents().classify(q);
+        if (hit == null || hit.margin < 0.35 || hit.score < 1.2) return null;
+        // conceito x calculadora: número na pergunta pede conta,
+        // "o que é" pede explicação.
+        boolean hasNumber = q.matches(".*\\d.*");
+        if (hit.handler.startsWith("calc:") && !hasNumber
+                && (norm.startsWith("o que e") || norm.contains("conceito"))) return null;
+        String ans = null;
+        if (hit.handler.startsWith("power:")) {
+            ans = BiboPowers.answer(hit.handler.substring(6), biboContext(), q);
+        } else if (hit.handler.startsWith("calc:")) {
+            ans = BiboCalc.answer(hit.handler.substring(5), q);
+        } else if (hit.answer != null && !hit.answer.isEmpty()) {
+            ans = hit.answer;
+        }
+        if (ans == null) return null;
+        lastIntent = hit.name;
+        return ans;
+    }
+
+    BiboPowers.Context biboContext() {
+        BiboPowers.Context ctx = new BiboPowers.Context();
+        ctx.now = System.currentTimeMillis();
+        for (Tx t : txs) {
+            BiboPowers.Entry e = new BiboPowers.Entry(t.income, t.cents, t.ts,
+                    t.desc, t.cat, authorName(t), t.kind, countable(t));
+            e.account = t.accountId;
+            ctx.entries.add(e);
+        }
+        for (FixedCost fc : fixedCosts) {
+            ctx.fixed.add(new BiboPowers.Fixed(fc.name, fc.cents, fc.day,
+                    fixedPaidThisMonth(fc)));
+        }
+        for (Box bx : boxes) {
+            ctx.goals.add(new BiboPowers.Goal(bx.name, boxSaved(bx),
+                    bx.target, bx.deadlineTs));
+        }
+        ctx.budgets.putAll(features().budgets);
+        long balance = 0;
+        for (BolsoFeatures.Account ac : features().accounts)
+            balance += features().accountBalance(ac.id);
+        ctx.accountsBalance = balance;
+        long invoices = 0, available = 0, limit = 0;
+        for (BolsoFeatures.CreditCard card : features().cards) {
+            invoices += features().currentInvoiceTotal(card);
+            available += features().cardAvailable(card);
+            limit += card.limitCents;
+        }
+        ctx.invoicesTotal = invoices;
+        ctx.limitAvailable = available;
+        ctx.limitTotal = limit;
+        long future = 0;
+        for (BolsoFeatures.Installment in : features().installments)
+            if (!in.paid) future += in.cents;
+        ctx.futureInstallments = future;
+        ctx.memories = memories.size();
+        for (MemoryItem mi : activeMemories()) ctx.plans.add(mi.title);
+        return ctx;
     }
 
     void savePersonalLearning() {
@@ -7762,6 +7835,15 @@ public class MainActivity extends Activity {
             lastQuestion = q;
             lastAssistantAnswer = featureAns;
             return featureAns;
+        }
+        // 1.5.0: intenções novas do Bibo (análise, cálculo, educação,
+        // ajuda e social), só com confiança e margem.
+        String expansion = expansionAnswer(q, norm);
+        if (expansion != null) {
+            pendingOffer = detectOffer(expansion);
+            lastQuestion = q;
+            lastAssistantAnswer = expansion;
+            return expansion;
         }
         // família do erro do print: comparativo por categoria nunca vira dia da semana
         List<String> emptyNames = new ArrayList<String>();
