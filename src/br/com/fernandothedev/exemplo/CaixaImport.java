@@ -69,6 +69,8 @@ public final class CaixaImport {
         public void setCat(String c) { cat = c; catKind = CategoryKind.fromKey(c); }
         public long ts;
         public String tags;
+        public long periodStart;
+        public String storeName = "";
     }
 
     /** Lançamento já existente no Bolso, na forma mínima para sincronizar. */
@@ -303,6 +305,8 @@ public final class CaixaImport {
             line.refId = s.summaryId + ":" + line.key.key;
             line.ts = ts;
             line.tags = tags;
+            line.periodStart = s.periodStart;
+            line.storeName = s.storeName;
         }
         return out;
     }

@@ -1148,6 +1148,10 @@ public class OpenFinance {
         // saída, fatura vinculada com compras continua fora, e
         // correção manual/aprendizado são preservados.
         a.migrateExistingCategories();
+        // Conciliação Caixa x banco antes de conferir saldo: a
+        // sombra da loja sai do fluxo/saldo e o ajuste de saldo
+        // não reintroduz o valor duplicado.
+        a.runReconciliation();
 
         // Saldo conferido com o banco: a diferença entre o saldo real e a
         // soma do extrato importado vira um ajuste visível, categoria
@@ -1252,7 +1256,9 @@ public class OpenFinance {
         for (Tx t : a.txs) {
             if (!accountExternalId.equals(t.accountId)) continue;
             if (refId.equals(t.refId)) adjustment = t;
-            else sum += t.income ? t.cents : -t.cents;
+            else if (TagKind.has(t.tagMask, TagKind.CONCILIADO_BANCO)) {
+                // sombra do Caixa: dinheiro já está no crédito
+            } else sum += t.income ? t.cents : -t.cents;
         }
         long diff = target - sum;
         if (diff == 0) {

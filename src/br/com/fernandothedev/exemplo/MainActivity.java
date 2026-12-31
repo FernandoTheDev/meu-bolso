@@ -525,6 +525,7 @@ public class MainActivity extends Activity {
                 if (txs.get(i).id == txId.longValue()) txs.remove(i);
             }
         }
+        runReconciliation();
         sortTxs();
         save();
         features().save();
@@ -547,6 +548,235 @@ public class MainActivity extends Activity {
         t.refId = line.refId;
         t.accountId = accountId;
         t.setTags(line.tags);
+        t.reconPeriodStart = line.periodStart;
+        // linkId preservado: runReconciliation revalida o vínculo
+        // com o valor novo e quebra se não fechar mais
+    }
+
+    /**
+     * Conciliação Meu Caixa x Open Finance: banco é a fonte do
+     * dinheiro, Caixa é a fonte comercial, Bolso vincula sem
+     * duplicar. Roda ao importar fechamento e ao sincronizar o
+     * banco. Vínculo automático só com soma exata + conta mapeada
+     * + sinal de pagamento + unicidade; ambíguo vira candidato
+     * com tag confirmar-conciliacao e os dois lados contando até
+     * a pessoa decidir no extrato.
+     */
+    void runReconciliation() {
+        // 1) revalida vínculos existentes: lado sumiu ou soma não
+        // fecha mais (reenvio com valor novo) quebra o vínculo e a
+        // sombra volta a contar até novo match
+        java.util.Map<String, List<Tx>> byLink =
+                new java.util.HashMap<String, List<Tx>>();
+        for (Tx t : txs) {
+            if (t.linkId != null && !t.linkId.isEmpty()) {
+                List<Tx> group = byLink.get(t.linkId);
+                if (group == null) {
+                    group = new ArrayList<Tx>();
+                    byLink.put(t.linkId, group);
+                }
+                group.add(t);
+            }
+        }
+        for (List<Tx> group : byLink.values()) {
+            Tx caixa = null;
+            long bankSum = 0;
+            int bankCount = 0;
+            for (Tx t : group) {
+                if (t.kind == TxKind.CAIXA) caixa = t;
+                else if (t.kind == TxKind.OPENFINANCE) {
+                    bankSum += t.cents;
+                    bankCount++;
+                }
+            }
+            boolean candidate = caixa != null && TagKind.has(
+                    caixa.tagMask, TagKind.CONFIRMAR_CONCILIACAO);
+            long fees = caixa == null ? 0 : caixaFeesOf(caixa);
+            long target = caixa == null ? -1
+                    : caixa.refId.endsWith(":cartao")
+                            ? caixa.cents - fees : caixa.cents;
+            boolean valid = caixa != null && bankCount > 0
+                    && (candidate || Math.abs(bankSum - target) <= 1);
+            if (!valid || candidate) {
+                // candidato é replanejado do zero; vínculo quebrado
+                // desfaz sombra e metadados
+                for (Tx t : group) {
+                    t.linkId = "";
+                    t.setTags(removeTag(removeTag(t.tags,
+                            TagKind.CONCILIADO_BANCO.key),
+                            TagKind.CONFIRMAR_CONCILIACAO.key));
+                }
+            }
+        }
+        // 2) snapshots e plano puro
+        List<Reconcile.CaixaEntry> caixaEntries =
+                new ArrayList<Reconcile.CaixaEntry>();
+        List<Reconcile.BankEntry> bankEntries =
+                new ArrayList<Reconcile.BankEntry>();
+        for (Tx t : txs) {
+            if (t.kind == TxKind.CAIXA && t.income
+                    && (t.refId.endsWith(":pix")
+                        || t.refId.endsWith(":cartao"))) {
+                Reconcile.CaixaEntry e = new Reconcile.CaixaEntry();
+                e.refId = t.refId;
+                e.payment = t.refId.endsWith(":pix")
+                        ? CaixaLineKind.PIX : CaixaLineKind.CARTAO;
+                e.cents = t.cents;
+                e.feesCents = caixaFeesOf(t);
+                e.periodStart = t.reconPeriodStart;
+                e.periodEnd = t.ts;
+                e.storeName = storeNameOf(t);
+                e.profileId = t.profileId;
+                e.linked = t.linkId != null && !t.linkId.isEmpty();
+                caixaEntries.add(e);
+            } else if (t.kind == TxKind.OPENFINANCE) {
+                Reconcile.BankEntry e = new Reconcile.BankEntry();
+                e.refId = t.refId;
+                e.cents = t.cents;
+                e.ts = t.ts;
+                e.desc = t.desc;
+                e.accountId = t.accountId;
+                e.profileId = t.profileId;
+                e.tagMask = t.tagMask;
+                e.income = t.income;
+                e.linked = t.linkId != null && !t.linkId.isEmpty();
+                bankEntries.add(e);
+            }
+        }
+        if (caixaEntries.isEmpty() || bankEntries.isEmpty()) return;
+        Reconcile.Config cfg = new Reconcile.Config();
+        String mapped = features().caixaAccountId;
+        cfg.mappedAccountId = mapped != null
+                && mapped.startsWith("pluggy:") ? mapped : "";
+        for (String line : features().reconRejected.split("\n")) {
+            if (!line.trim().isEmpty()) cfg.rejectedPairs.add(line.trim());
+        }
+        for (String line : features().reconConfirmed.split("\n")) {
+            if (!line.trim().isEmpty()) cfg.confirmedPairs.add(line.trim());
+        }
+        List<Reconcile.Link> links = Reconcile.plan(
+                caixaEntries, bankEntries, cfg);
+        // 3) aplica: sombra fora do total, banco com metadado da loja
+        for (Reconcile.Link link : links) {
+            Tx caixa = null;
+            for (Tx t : txs) {
+                if (t.kind == TxKind.CAIXA
+                        && link.caixaRefId.equals(t.refId)) caixa = t;
+            }
+            if (caixa == null) continue;
+            caixa.linkId = link.id;
+            if (link.state == Reconcile.State.AUTO) {
+                caixa.setTags(addTag(caixa.tags,
+                        TagKind.CONCILIADO_BANCO.key));
+            } else {
+                caixa.setTags(addTag(caixa.tags,
+                        TagKind.CONFIRMAR_CONCILIACAO.key));
+            }
+            for (String bankRef : link.bankRefIds) {
+                for (Tx t : txs) {
+                    if (t.kind != TxKind.OPENFINANCE
+                            || !bankRef.equals(t.refId)) continue;
+                    t.linkId = link.id;
+                    if (link.state == Reconcile.State.AUTO) {
+                        t.setTags(addTag(t.tags, "meu-caixa"));
+                        if (t.catSource != CatSource.MANUAL
+                                && t.catSource != CatSource.LEARNED) {
+                            t.setCat(caixa.cat);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    long caixaFeesOf(Tx caixaLine) {
+        String prefix = caixaLine.refId.substring(
+                0, caixaLine.refId.lastIndexOf(':') + 1);
+        for (Tx t : txs) {
+            if (t.kind == TxKind.CAIXA
+                    && (prefix + "fees").equals(t.refId)) return t.cents;
+        }
+        return 0;
+    }
+
+    String storeNameOf(Tx caixaLine) {
+        // categoria "Loja/Vendas no Pix": a loja é o prefixo
+        String cat = caixaLine.cat == null ? "" : caixaLine.cat;
+        int slash = cat.indexOf('/');
+        return slash > 0 ? cat.substring(0, slash) : "";
+    }
+
+    static String addTag(String tags, String tag) {
+        if (tags == null || tags.isEmpty()) return tag;
+        for (String part : tags.split(",")) {
+            if (part.trim().equals(tag)) return tags;
+        }
+        return tags + "," + tag;
+    }
+
+    static String removeTag(String tags, String tag) {
+        if (tags == null || tags.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for (String part : tags.split(",")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty() || trimmed.equals(tag)) continue;
+            if (out.length() > 0) out.append(",");
+            out.append(trimmed);
+        }
+        return out.toString();
+    }
+
+    /** Par (caixa|banco...) do vínculo deste lançamento, ou "". */
+    String reconPairKeyOf(Tx caixa) {
+        if (caixa.linkId == null || caixa.linkId.isEmpty()) return "";
+        List<String> bankRefs = new ArrayList<String>();
+        for (Tx t : txs) {
+            if (caixa.linkId.equals(t.linkId)
+                    && t.kind == TxKind.OPENFINANCE) {
+                bankRefs.add(t.refId);
+            }
+        }
+        return bankRefs.isEmpty() ? ""
+                : Reconcile.pairKey(caixa.refId, bankRefs);
+    }
+
+    void confirmReconciliation(Tx caixa) {
+        String key = reconPairKeyOf(caixa);
+        if (key.isEmpty()) return;
+        features().reconConfirmed = features().reconConfirmed.isEmpty()
+                ? key : features().reconConfirmed + "\n" + key;
+        // limpa o candidato para o plano recriar como vínculo
+        for (Tx t : txs) {
+            if (caixa.linkId.equals(t.linkId)) {
+                t.linkId = "";
+                t.setTags(removeTag(t.tags,
+                        TagKind.CONFIRMAR_CONCILIACAO.key));
+            }
+        }
+        runReconciliation();
+        save();
+        features().save();
+        onDataChanged();
+        snack("Vinculado: a venda conta uma vez só, pelo banco");
+    }
+
+    void rejectReconciliation(Tx caixa) {
+        String key = reconPairKeyOf(caixa);
+        if (key.isEmpty()) return;
+        features().reconRejected = features().reconRejected.isEmpty()
+                ? key : features().reconRejected + "\n" + key;
+        for (Tx t : txs) {
+            if (caixa.linkId.equals(t.linkId)) {
+                t.linkId = "";
+                t.setTags(removeTag(t.tags,
+                        TagKind.CONFIRMAR_CONCILIACAO.key));
+            }
+        }
+        runReconciliation();
+        save();
+        features().save();
+        onDataChanged();
+        snack("Beleza, não sugiro esse par de novo");
     }
 
     void caixaResult(CaixaResultStatus status, int created, int updated,
@@ -817,6 +1047,8 @@ public class MainActivity extends Activity {
                 t.catKey = o.optString("catKey", "");
                 t.setSuggestedCat(o.optString("sugCat", ""));
                 t.suggestionDismissed = o.optBoolean("sugOff", false);
+                t.linkId = o.optString("link", "");
+                t.reconPeriodStart = o.optLong("reconStart", 0);
                 txs.add(t);
             }
         } catch (Exception ignored) {
@@ -1144,6 +1376,8 @@ public class MainActivity extends Activity {
                 o.put("catKey", t.catKey == null ? "" : t.catKey);
                 o.put("sugCat", t.suggestedCat == null ? "" : t.suggestedCat);
                 o.put("sugOff", t.suggestionDismissed);
+                o.put("link", t.linkId == null ? "" : t.linkId);
+                o.put("reconStart", t.reconPeriodStart);
                 arr.put(o);
             }
             JSONArray parr = new JSONArray();
@@ -2886,6 +3120,38 @@ public class MainActivity extends Activity {
             pressEffect(dismiss);
             dismiss.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) { dismissSuggestion(t); }
+            });
+            sug.addView(dismiss);
+            mid.addView(sug);
+        }
+        if (TagKind.has(t.tagMask, TagKind.CONCILIADO_BANCO)) {
+            addSpace(mid, 3);
+            mid.addView(wrapLabel(tvW(
+                    "Conciliado com o banco · fora do total",
+                    12.5f, MUTED, 600)));
+        }
+        if (clickable && TagKind.has(t.tagMask,
+                TagKind.CONFIRMAR_CONCILIACAO)) {
+            addSpace(mid, 6);
+            LinearLayout sug = row();
+            sug.setBackground(rounded(MINT_SOFT, 12));
+            sug.setPadding(dp(10), dp(7), dp(10), dp(7));
+            TextView sugText = wrapLabel(tvW(
+                    "Parece a mesma venda que caiu no banco. Vincular?",
+                    12.5f, PRIMARY, 700));
+            sug.addView(sugText, weightLp());
+            TextView apply = tvW("Vincular", 12.5f, PRIMARY, 800);
+            apply.setPadding(dp(8), dp(2), dp(4), dp(2));
+            pressEffect(apply);
+            apply.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { confirmReconciliation(t); }
+            });
+            sug.addView(apply);
+            TextView dismiss = tvW("Não é isso", 12.5f, MUTED, 600);
+            dismiss.setPadding(dp(8), dp(2), dp(2), dp(2));
+            pressEffect(dismiss);
+            dismiss.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { rejectReconciliation(t); }
             });
             sug.addView(dismiss);
             mid.addView(sug);

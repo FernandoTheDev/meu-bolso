@@ -90,6 +90,10 @@ public final class PluggyImport {
         if (kind == TxKind.BOX || cat == CategoryKind.AJUSTE) return false;
         if (ts > endOfToday(nowMs)) return false;
         if (TagKind.has(tagMask, TagKind.DUPLICADO_PENDENTE)) return false;
+        // Sombra comercial do Meu Caixa conciliada com o banco: o
+        // dinheiro já conta no crédito bancário, a linha da loja
+        // fica no extrato só como metadado comercial.
+        if (TagKind.has(tagMask, TagKind.CONCILIADO_BANCO)) return false;
         if (TagKind.has(tagMask, TagKind.SAQUE)) {
             return settings != null && settings.includeWithdrawals;
         }
@@ -117,6 +121,9 @@ public final class PluggyImport {
         String reason;
         if (ts > endOfToday(nowMs)) {
             reason = "Data futura: ainda não entrou no mês";
+        } else if (TagKind.has(tagMask, TagKind.CONCILIADO_BANCO)) {
+            reason = "Conciliado com o banco: a venda já conta no "
+                    + "crédito bancário, esta linha é o registro da loja";
         } else if (TagKind.has(tagMask, TagKind.RENDIMENTO_COFRINHO)) {
             reason = "Rendimento do cofrinho: fora das entradas, "
                     + "igual ao banco";

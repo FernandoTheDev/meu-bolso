@@ -626,7 +626,9 @@ enum TagKind {
     CONFIRMAR_DIVIDA(17, "confirmar-divida"),
     INSTITUICAO_FINANCEIRA(18, "instituicao-financeira"),
     EMPRESTIMO_ENTRADA(19, "emprestimo-entrada"), TRANSFERENCIA(20, "transferencia"),
-    CARTAO(21, "cartao"), AJUSTE_SALDO(22, "ajuste-saldo");
+    CARTAO(21, "cartao"), AJUSTE_SALDO(22, "ajuste-saldo"),
+    CONCILIADO_BANCO(23, "conciliado-banco"),
+    CONFIRMAR_CONCILIACAO(24, "confirmar-conciliacao");
     public final int code; public final String key; public final int bit;
     TagKind(int code, String key) { this.code = code; this.key = key; this.bit = 1 << code; }
     public static int maskOf(String tags) {

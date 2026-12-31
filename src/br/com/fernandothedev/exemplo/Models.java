@@ -39,6 +39,10 @@ class Tx {
     CategoryKind suggestedCatKind = CategoryKind.CUSTOM;
     void setSuggestedCat(String c) { suggestedCat = c == null ? "" : c; suggestedCatKind = CategoryKind.fromKey(suggestedCat); }
     boolean suggestionDismissed = false;
+    // Conciliação Meu Caixa x banco: id do vínculo ("" = sem
+    // vínculo) e início do período do fechamento da loja.
+    String linkId = "";
+    long reconPeriodStart = 0;
 }
 
 class Profile {

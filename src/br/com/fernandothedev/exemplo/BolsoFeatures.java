@@ -131,6 +131,11 @@ public class BolsoFeatures {
     boolean caixaSeparateStore = true;
     String caixaProfileId = "";
     String caixaAccountId = "";
+    // Conciliação Caixa x banco: pares confirmados/rejeitados pela
+    // pessoa, um por linha (caixaRefId|bankRefId|...). Rejeitado
+    // nunca é re-sugerido; confirmado vincula sem os sinais.
+    String reconConfirmed = "";
+    String reconRejected = "";
     boolean loaded = false;
     int idSeq = 0;
 
@@ -256,6 +261,8 @@ public class BolsoFeatures {
         caixaSeparateStore = p.getBoolean("caixa_separate_store", true);
         caixaProfileId = p.getString("caixa_profile_id", "");
         caixaAccountId = p.getString("caixa_account_id", "");
+        reconConfirmed = p.getString("recon_confirmed", "");
+        reconRejected = p.getString("recon_rejected", "");
 
         loaded = true;
         if (createdPrincipal) save();
@@ -317,6 +324,8 @@ public class BolsoFeatures {
                     .putBoolean("caixa_separate_store", caixaSeparateStore)
                     .putString("caixa_profile_id", caixaProfileId)
                     .putString("caixa_account_id", caixaAccountId)
+                    .putString("recon_confirmed", reconConfirmed)
+                    .putString("recon_rejected", reconRejected)
                     .apply();
         } catch (Exception ignored) {
         }
@@ -347,6 +356,8 @@ public class BolsoFeatures {
         caixaSeparateStore = true;
         caixaProfileId = "";
         caixaAccountId = "";
+        reconConfirmed = "";
+        reconRejected = "";
         prefs().edit().remove("caixa_pending_import").apply();
         OpenFinance.clearAll(prefs());
         save();
@@ -396,6 +407,9 @@ public class BolsoFeatures {
     public long accountBalance(String id) {
         long s = 0;
         for (Tx t : a.txs) {
+            // sombra conciliada do Caixa não soma no saldo: o
+            // dinheiro já está no crédito do banco
+            if (TagKind.has(t.tagMask, TagKind.CONCILIADO_BANCO)) continue;
             if (txAccount(t).equals(id)) s += t.income ? t.cents : -t.cents;
         }
         return s;
@@ -2367,6 +2381,8 @@ public class BolsoFeatures {
                 o.put("catKey", t.catKey == null ? "" : t.catKey);
                 o.put("sugCat", t.suggestedCat == null ? "" : t.suggestedCat);
                 o.put("sugOff", t.suggestionDismissed);
+                o.put("link", t.linkId == null ? "" : t.linkId);
+                o.put("reconStart", t.reconPeriodStart);
                 txArr.put(o);
             }
             root.put("txs", txArr);
@@ -2476,6 +2492,8 @@ public class BolsoFeatures {
             caixa.put("separate_store", caixaSeparateStore);
             caixa.put("profile_id", caixaProfileId);
             caixa.put("account_id", caixaAccountId);
+            caixa.put("recon_confirmed", reconConfirmed);
+            caixa.put("recon_rejected", reconRejected);
             root.put("caixa_integration", caixa);
 
             // Exclusões de lançamentos importados, para restaurar não
@@ -2592,6 +2610,8 @@ public class BolsoFeatures {
                     t.catKey = o.optString("catKey", "");
                     t.setSuggestedCat(o.optString("sugCat", ""));
                     t.suggestionDismissed = o.optBoolean("sugOff", false);
+                    t.linkId = o.optString("link", "");
+                    t.reconPeriodStart = o.optLong("reconStart", 0);
                     a.txs.add(t);
                 }
             }
@@ -2734,6 +2754,8 @@ public class BolsoFeatures {
                 caixaSeparateStore = caixa.optBoolean("separate_store", true);
                 caixaProfileId = caixa.optString("profile_id", "");
                 caixaAccountId = caixa.optString("account_id", "");
+                reconConfirmed = caixa.optString("recon_confirmed", "");
+                reconRejected = caixa.optString("recon_rejected", "");
             }
 
             OpenFinance.mergeTombstones(prefs(),
