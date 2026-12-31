@@ -14,6 +14,7 @@ final class Money {
 
     /** "R$ 1.234,56"; negativo "-R$ 1.234,56"; zero "R$ 0,00". */
     static String format(long cents) {
+        if (cents == Long.MIN_VALUE) cents = -Long.MAX_VALUE;
         long abs = cents < 0 ? -cents : cents;
         StringBuilder sb = new StringBuilder(24);
         if (cents < 0) sb.append('-');
@@ -43,6 +44,34 @@ final class Money {
         for (int i = 0; i < n; i++) {
             if (i > 0 && (n - i) % 3 == 0) sb.append('.');
             sb.append(digits.charAt(i));
+        }
+    }
+
+    /** Token monetário -> centavos em long, sem double nem overflow. */
+    public static long parseTokenCents(String num) {
+        try {
+            String intPart;
+            String fracPart = "";
+            if (num.contains(",")) {
+                int cut = num.lastIndexOf(',');
+                intPart = num.substring(0, cut).replace(".", "");
+                fracPart = num.substring(cut + 1);
+            } else if (num.matches("\\d+\\.\\d{2}")) {
+                int cut = num.indexOf('.');
+                intPart = num.substring(0, cut);
+                fracPart = num.substring(cut + 1);
+            } else {
+                intPart = num.replace(".", "");
+            }
+            if (intPart.length() > 13) return -1;
+            long cents = Long.parseLong(intPart) * 100;
+            if (fracPart.length() == 1) cents += (fracPart.charAt(0) - '0') * 10;
+            else if (fracPart.length() >= 2) {
+                cents += Long.parseLong(fracPart.substring(0, 2));
+            }
+            return cents;
+        } catch (Exception e) {
+            return -1;
         }
     }
 }

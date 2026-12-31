@@ -6004,7 +6004,15 @@ public class MainActivity extends Activity {
      */
     String expansionAnswer(String q, String norm) {
         BiboIntentEngine.Intent hit = biboIntents().classify(q);
-        if (hit == null || hit.margin < 0.35 || hit.score < 1.2) return null;
+        // gate recalibrado na auditoria: score cru do Complement NB
+        // pune paráfrase (certo com score negativo) e premia palavra
+        // gatilho fora de escopo. Aceita template forte com cobertura
+        // mínima ou margem larga com cobertura alta.
+        boolean strongTemplate = hit != null && hit.score >= 1.2
+                && hit.margin >= 0.35 && hit.coverage >= 0.34;
+        boolean wideMargin = hit != null && hit.margin >= 3.0
+                && hit.coverage >= 0.5;
+        if (!strongTemplate && !wideMargin) return null;
         // 1.7.0: recorte do Pix só quando a pessoa fala Pix. Sem a
         // palavra, "quanto entrou/saiu" é o fluxo do mês inteiro.
         if ((hit.powerKey == PowerKey.PIX_ENTRADA
@@ -6102,91 +6110,32 @@ public class MainActivity extends Activity {
         prefs.edit().putString("personal_learning", brain().serializePersonal()).apply();
     }
 
-    /** [início, fimExclusivo] + rótulo do período pedido. */
+    /** [início, fimExclusivo] + rótulo: FinanceTime, relógio único. */
     Object[] periodRange(PeriodKind period, int periodMonth) {
-        Calendar now = Calendar.getInstance(PluggyImport.TZ_BR);
-        Calendar start = Calendar.getInstance(PluggyImport.TZ_BR);
-        Calendar end = Calendar.getInstance(PluggyImport.TZ_BR);
-        String label = "neste mês";
-        if (period == null) period = PeriodKind.MES;
-        if (period == PeriodKind.HOJE) {
-            start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
-            start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
-            end.setTimeInMillis(start.getTimeInMillis());
-            end.add(Calendar.DAY_OF_MONTH, 1);
-            label = "hoje";
-        } else if (period == PeriodKind.ONTEM) {
-            start.add(Calendar.DAY_OF_MONTH, -1);
-            start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
-            start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
-            end.setTimeInMillis(start.getTimeInMillis());
-            end.add(Calendar.DAY_OF_MONTH, 1);
-            label = "ontem";
-        } else if (period == PeriodKind.SEMANA
-                || period == PeriodKind.SEMANA_PASSADA) {
-            int dow = start.get(Calendar.DAY_OF_WEEK); // 1=domingo
-            int back = (dow + 5) % 7; // até segunda
-            start.add(Calendar.DAY_OF_MONTH, -back);
-            if (period == PeriodKind.SEMANA_PASSADA) start.add(Calendar.DAY_OF_MONTH, -7);
-            start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
-            start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
-            end.setTimeInMillis(start.getTimeInMillis());
-            end.add(Calendar.DAY_OF_MONTH, 7);
-            label = period == PeriodKind.SEMANA ? "nesta semana" : "na semana passada";
-        } else if (period == PeriodKind.DIAS_30) {
-            start.add(Calendar.DAY_OF_MONTH, -30);
-            end.add(Calendar.DAY_OF_MONTH, 1);
-            label = "nos últimos 30 dias";
-        } else if (period == PeriodKind.ANO) {
-            start.set(Calendar.MONTH, 0);
-            start.set(Calendar.DAY_OF_MONTH, 1);
-            start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
-            start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
-            end.setTimeInMillis(start.getTimeInMillis());
-            end.add(Calendar.YEAR, 1);
-            label = "neste ano";
-        } else if (period == PeriodKind.MES_NOMEADO
-                && periodMonth >= 1 && periodMonth <= 12) {
-            int m = periodMonth - 1; // dezembro: 12 -> Calendar 11
-            int year = now.get(Calendar.YEAR);
-            if (m > now.get(Calendar.MONTH)) year--;
-            start.set(Calendar.YEAR, year);
-            start.set(Calendar.MONTH, m);
-            start.set(Calendar.DAY_OF_MONTH, 1);
-            start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
-            start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
-            end.setTimeInMillis(start.getTimeInMillis());
-            end.add(Calendar.MONTH, 1);
-            String[] names = {"janeiro", "fevereiro", "março", "abril", "maio", "junho",
-                    "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"};
-            label = "em " + names[m];
-        } else if (period == PeriodKind.MES_PASSADO) {
-            start.set(Calendar.DAY_OF_MONTH, 1);
-            start.add(Calendar.MONTH, -1);
-            start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
-            start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
-            end.setTimeInMillis(start.getTimeInMillis());
-            end.add(Calendar.MONTH, 1);
-            label = "no mês passado";
-        } else {
-            start.set(Calendar.DAY_OF_MONTH, 1);
-            start.set(Calendar.HOUR_OF_DAY, 0); start.set(Calendar.MINUTE, 0);
-            start.set(Calendar.SECOND, 0); start.set(Calendar.MILLISECOND, 0);
-            end.setTimeInMillis(start.getTimeInMillis());
-            end.add(Calendar.MONTH, 1);
-            label = "neste mês";
-        }
-        return new Object[]{start.getTimeInMillis(), end.getTimeInMillis(), label};
+        long[] range = FinanceTime.periodRange(period, periodMonth,
+                System.currentTimeMillis());
+        return new Object[]{range[0], range[1],
+                FinanceTime.periodLabel(period, periodMonth)};
     }
 
     long sumFiltered(boolean income, long from, long to, String cat, String profileId) {
+        FinanceProjection.Criteria c = new FinanceProjection.Criteria();
+        c.from = from;
+        c.toExclusive = to;
+        c.category = cat;
+        c.profileId = profileId;
+        c.income = income;
+        long now = System.currentTimeMillis();
+        PluggyImport.FlowSettings fs = flowSettings();
         long s = 0;
         for (Tx t : txs) {
-            if (t.income != income || !countable(t)) continue;
-            if (t.ts < from || t.ts >= to) continue;
-            if (cat != null && !cat.equals(t.cat)) continue;
-            if (profileId != null && !profileId.equals(t.profileId)) continue;
-            s += t.cents;
+            if (FinanceProjection.matches(t.income, t.ts, t.cat, t.profileId,
+                    t.accountId, countable(t, now, fs),
+                    t.income ? FinanceProjection.Nature.FLOW_IN
+                            : FinanceProjection.Nature.FLOW_OUT,
+                    false, c)) {
+                s += t.cents;
+            }
         }
         return s;
     }
@@ -6307,6 +6256,24 @@ public class MainActivity extends Activity {
                     + ", mas não vou chutar: tu quer que eu **some** num lançamento só de "
                     + money(sum) + " ou lance **separado**? Não lancei nada ainda.";
         }
+        if (AmbiguityKind.DATA_INVALIDA == r.ambiguityKind) {
+            return "A data **" + r.ambiguityDetail + "** não existe no "
+                    + "calendário, então não vou deslocar o dia por conta "
+                    + "própria. Qual é a data certa? Não lancei nada ainda.";
+        }
+        if (AmbiguityKind.PARCELAS == r.ambiguityKind) {
+            return "Peguei parcelado em **" + r.ambiguityDetail + "** de "
+                    + values + ". Tu quer que eu lance o **total** ou "
+                    + "**uma parcela**? Não lancei nada ainda, e a "
+                    + "contagem de parcelas nunca vira valor.";
+        }
+        if (AmbiguityKind.CATEGORIA == r.ambiguityKind) {
+            return "Peguei " + values + ", mas não achei "
+                    + (r.ambiguityDetail.isEmpty() ? "o alvo que tu citou"
+                            : "**" + r.ambiguityDetail + "**")
+                    + " entre os lançamentos da frase. Me diz qual fica? "
+                    + "Não lancei nada ainda.";
+        }
         if (AmbiguityKind.DIRECAO == r.ambiguityKind) {
             return "Peguei " + values + ", mas não sei se **entrou** ou **saiu**. "
                     + "Foi entrada ou gasto? Não lancei nada ainda.";
@@ -6340,6 +6307,17 @@ public class MainActivity extends Activity {
      */
     String informalPrevalidate(String original, InformalFinance.Result r) {
         long projectedBalance = balance();
+        for (InformalFinance.Action a : r.actions) {
+            if (a.dateImprecise) {
+                pendingInformalOriginal = original;
+                pendingInformalKind = AmbiguityKind.DATA_IMPRECISA;
+                return "Peguei " + money(a.cents) + " em " + a.description
+                        + ", mas o período citado não tem dia definido e "
+                        + "não vou lançar como se fosse hoje. Que dia foi? "
+                        + "Responde tipo \"dia 5\" que eu completo. "
+                        + "Não lancei nada ainda.";
+            }
+        }
         for (InformalFinance.Action a : r.actions) {
             if (a.type == ActionType.BOX_SAVE
                     || a.type == ActionType.BOX_WITHDRAW) {
@@ -6405,46 +6383,10 @@ public class MainActivity extends Activity {
     }
 
 
-    /** Timestamp da ação informal: data citada > deslocamento > agora. */
+    /** Timestamp da ação informal: FinanceTime, validação estrita. */
     long informalActionTs(InformalFinance.Action a) {
-        Calendar cal = Calendar.getInstance(PluggyImport.TZ_BR);
-        if (a.explicitDay > 0) {
-            int year = a.explicitYear > 0 ? a.explicitYear
-                    : cal.get(Calendar.YEAR);
-            int month = a.explicitMonth >= 1 && a.explicitMonth <= 12
-                    ? a.explicitMonth : cal.get(Calendar.MONTH) + 1;
-            // "dia 28" falado no dia 5 com verbo passado costuma ser
-            // o mês anterior; sem mês citado, não lança no futuro.
-            if (a.explicitMonth == 0 && a.explicitYear == 0
-                    && a.explicitDay > cal.get(Calendar.DAY_OF_MONTH)) {
-                month--;
-                if (month < 1) { month = 12; year--; }
-            }
-            if (a.explicitMonth > 0 && a.explicitYear == 0
-                    && month > cal.get(Calendar.MONTH) + 1) {
-                year--; // "5 de dezembro" em janeiro é o dezembro passado
-            }
-            cal.set(Calendar.YEAR, year);
-            cal.set(Calendar.MONTH, month - 1); // dezembro: 12 -> 11
-            int maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
-            cal.set(Calendar.DAY_OF_MONTH,
-                    Math.max(1, Math.min(a.explicitDay, maxDay)));
-            cal.set(Calendar.HOUR_OF_DAY, 12);
-            cal.set(Calendar.MINUTE, 0);
-            cal.set(Calendar.SECOND, 0);
-            cal.set(Calendar.MILLISECOND, 0);
-            return cal.getTimeInMillis();
-        }
-        if (a.hasDayOffset) {
-            cal.add(Calendar.DAY_OF_MONTH, a.dayOffset);
-            // mantém a hora atual no dia alvo (ontem/anteontem/amanhã)
-            return cal.getTimeInMillis();
-        }
-        if (a.period == PeriodKind.ONTEM) {
-            cal.add(Calendar.DAY_OF_MONTH, -1);
-            return cal.getTimeInMillis();
-        }
-        return System.currentTimeMillis();
+        long ts = FinanceTime.actionTimestamp(a, System.currentTimeMillis());
+        return ts == FinanceTime.INVALID ? System.currentTimeMillis() : ts;
     }
 
     /** Rótulo curto de quando, só quando não é hoje. */
@@ -6503,7 +6445,11 @@ public class MainActivity extends Activity {
 
     void queueInformalActions(InformalFinance.Result r) {
         pendingActionQueue.clear();
-        for (InformalFinance.Action a : r.actions) {
+        // ordem da frase e timestamp por ação vêm do plano puro
+        for (FinanceProjection.PlannedAction planned
+                : FinanceProjection.planQueue(r.actions,
+                        System.currentTimeMillis())) {
+            InformalFinance.Action a = planned.action;
             String ref = null;
             if (a.type == ActionType.BOX_SAVE
                     || a.type == ActionType.BOX_WITHDRAW) {
@@ -6514,8 +6460,7 @@ public class MainActivity extends Activity {
                 FixedCost fc = informalFixedMatch(a);
                 if (fc != null) ref = fc.id;
             }
-            long ts = informalActionTs(a);
-            pendingActionQueue.add(new Object[]{a.type, a.cents, ts,
+            pendingActionQueue.add(new Object[]{a.type, a.cents, planned.ts,
                     a.category, a.description, ref});
         }
         if (!pendingActionQueue.isEmpty()) {
@@ -6543,61 +6488,102 @@ public class MainActivity extends Activity {
                 + informalWhenLabel(a);
     }
 
-    /** Pergunta final respondida com projeção condicional clara. */
+    /**
+     * Pergunta final com projeção centralizada: confirmados e
+     * pendentes somam pela mesma FinanceProjection, filtrados por
+     * período, categoria, perfil, conta e natureza da pergunta.
+     * Saldo acumulado, resultado do período e disponibilidade são
+     * respostas diferentes e nomeadas como tal.
+     */
     String informalQuestionAnswer(InformalFinance.Result r,
             InformalFinance.Question q) {
         String norm = AssistantBrain.normalize(q.text);
-        long inActions = 0, outActions = 0, saveActions = 0, withdrawActions = 0;
-        for (InformalFinance.Action a : r.actions) {
-            if (a.type == ActionType.BOX_SAVE) saveActions += a.cents;
-            else if (a.type == ActionType.BOX_WITHDRAW) withdrawActions += a.cents;
-            else if (a.income) inActions += a.cents;
-            else outActions += a.cents;
+        long now = System.currentTimeMillis();
+        List<String> empty = new ArrayList<String>();
+        AssistantBrain.Entities e = brain().extract(q.text, empty, empty, empty);
+        String cat = e.categories.isEmpty() ? null : e.categories.get(0);
+        Profile person = e.person != null ? profileByName(e.person) : null;
+        String profileId = person != null ? person.id : null;
+
+        // confirmados + pendentes na mesma lista, mesmo critério
+        List<FinanceProjection.Entry> entries =
+                new ArrayList<FinanceProjection.Entry>();
+        PluggyImport.FlowSettings fs = flowSettings();
+        for (Tx t : txs) {
+            entries.add(new FinanceProjection.Entry(t.income, t.cents, t.ts,
+                    t.cat, t.profileId, t.accountId, countable(t, now, fs),
+                    t.income ? FinanceProjection.Nature.FLOW_IN
+                            : FinanceProjection.Nature.FLOW_OUT, false));
         }
+        for (InformalFinance.Action a : r.actions) {
+            entries.add(FinanceProjection.pendingEntry(a, now,
+                    activeProfile().id, null));
+        }
+
         boolean asksLeft = norm.contains("sobr") || norm.contains("restou");
-        if (asksLeft) {
+        boolean asksBalance = norm.contains("saldo")
+                || norm.contains("quanto tenho")
+                || norm.contains("disponivel");
+        PeriodKind period = e.period;
+        if (period == PeriodKind.NONE) {
+            if (norm.contains("hoje")) period = PeriodKind.HOJE;
+            else if (norm.contains("ontem")) period = PeriodKind.ONTEM;
+            else period = PeriodKind.MES;
+        }
+        FinanceProjection.Criteria criteria =
+                new FinanceProjection.Criteria()
+                        .period(FinanceTime.periodRange(period,
+                                e.periodMonth, now));
+        criteria.category = cat;
+        criteria.profileId = profileId;
+        String label = FinanceTime.periodLabel(period, e.periodMonth);
+        String catSuffix = cat != null ? " com " + cat : "";
+
+        if (asksBalance && !asksLeft) {
+            long delta = FinanceProjection.pendingBalanceDelta(entries,
+                    profileId, null);
             if (r.statedBalanceCents >= 0) {
-                long projected = r.statedBalanceCents + inActions - outActions
-                        - saveActions + withdrawActions;
+                long projected = r.statedBalanceCents + delta;
+                return "Pelos valores que tu citou, se confirmar tudo, "
+                        + "teu saldo disponível fica em " + money(projected)
+                        + " — tu partiu de " + money(r.statedBalanceCents)
+                        + " e eu não lancei esse saldo inicial.";
+            }
+            return "Se confirmar tudo, teu saldo acumulado fica em "
+                    + money(balance() + delta) + ".";
+        }
+        if (asksLeft) {
+            if (r.statedBalanceCents >= 0
+                    && period == PeriodKind.MES && cat == null) {
+                long delta = FinanceProjection.pendingBalanceDelta(entries,
+                        profileId, null);
+                long projected = r.statedBalanceCents + delta;
                 return "Pelos valores que tu citou, se confirmar tudo, "
                         + (projected >= 0 ? "sobram " + money(projected)
                         : "faltam " + money(-projected))
                         + " — tu partiu de " + money(r.statedBalanceCents)
                         + " e eu não lancei esse saldo inicial.";
             }
-            long projectedIn = monthIn() + inActions;
-            long projectedOut = monthOut() + outActions;
-            long left = projectedIn - projectedOut;
-            return "Se confirmar tudo, neste mês "
+            long in = FinanceProjection.sumIn(entries, criteria);
+            long out = FinanceProjection.sumOut(entries, criteria);
+            long left = in - out;
+            return "Se confirmar tudo, " + label + catSuffix + " "
                     + (left >= 0 ? "sobram " + money(left)
                     : "faltam " + money(-left))
-                    + " — entrariam " + money(projectedIn) + " e sairiam "
-                    + money(projectedOut) + " contando esses lançamentos.";
-        }
-        if (norm.contains("saldo") || norm.contains("quanto tenho")) {
-            long projected = balance() + inActions - outActions
-                    - saveActions + withdrawActions;
-            return "Se confirmar tudo, teu saldo fica em " + money(projected) + ".";
+                    + " — entrariam " + money(in) + " e sairiam "
+                    + money(out) + " contando esses lançamentos.";
         }
         if (norm.contains("quanto entr") || norm.contains("quanto receb")
                 || norm.contains("quanto ganh")) {
-            return "Se confirmar tudo, neste mês entram "
-                    + money(monthIn() + inActions) + " no total.";
+            return "Se confirmar tudo, " + label + catSuffix + " entram "
+                    + money(FinanceProjection.sumIn(entries, criteria))
+                    + " no total.";
         }
-        if (norm.contains("quanto gast") || norm.contains("quanto saiu")) {
-            List<String> empty = new ArrayList<String>();
-            AssistantBrain.Entities e = brain().extract(q.text, empty, empty, empty);
-            String cat = e.categories.isEmpty() ? null : e.categories.get(0);
-            Object[] range = periodRange(e.period, e.periodMonth);
-            long base = sumFiltered(false, (Long) range[0], (Long) range[1], cat, null);
-            long add = 0;
-            for (InformalFinance.Action a : r.actions) {
-                if (!a.income && a.type != ActionType.BOX_SAVE
-                        && a.type != ActionType.BOX_WITHDRAW
-                        && (cat == null || cat.equals(a.category))) add += a.cents;
-            }
-            return "Se confirmar tudo, tu gastou " + money(base + add)
-                    + (cat != null ? " com " + cat : "") + " " + range[2] + ".";
+        if (norm.contains("quanto gast") || norm.contains("quanto saiu")
+                || norm.contains("quanto pag")) {
+            return "Se confirmar tudo, tu gastou "
+                    + money(FinanceProjection.sumOut(entries, criteria))
+                    + catSuffix + " " + label + ".";
         }
         boolean wasMulti = inMultiIntent;
         inMultiIntent = true;
@@ -6648,6 +6634,33 @@ public class MainActivity extends Activity {
             lastAssistantAnswer = suppressed;
             return suppressed;
         }
+        if (r.simulation) {
+            // hipótese: projeta e responde, nada entra na fila
+            List<String> simLines = new ArrayList<String>();
+            for (InformalFinance.Action a : r.actions) {
+                simLines.add(informalActionLine(a));
+            }
+            for (InformalFinance.Question q : r.questions) {
+                String ans = informalQuestionAnswer(r, q);
+                if (ans != null) simLines.add(ans);
+            }
+            if (simLines.isEmpty()) {
+                long delta = 0;
+                for (InformalFinance.Action a : r.actions) {
+                    delta += a.income ? a.cents : -a.cents;
+                }
+                simLines.add("teu saldo iria para "
+                        + money(balance() + delta));
+            }
+            StringBuilder sim = new StringBuilder(
+                    "Simulação, sem lançar nada:");
+            for (String line : simLines) sim.append("\n\n- ").append(line);
+            lastIntent = IntentKind.INFORMAL_FINANCEIRO;
+            lastIntentName = lastIntent.key;
+            lastQuestion = original;
+            lastAssistantAnswer = sim.toString();
+            return sim.toString();
+        }
         String problem = informalPrevalidate(original, r);
         if (problem != null) return problem;
         pendingInformalOriginal = null;
@@ -6655,8 +6668,12 @@ public class MainActivity extends Activity {
         queueInformalActions(r);
         List<String> lines = new ArrayList<String>();
         for (InformalFinance.Action a : r.actions) lines.add(informalActionLine(a));
-        String suppressedLine = informalSuppressedLine(r);
-        if (suppressedLine != null) lines.add(suppressedLine);
+        if (r.corrected) {
+            lines.add("valor corrigido como tu falou, o antigo ficou fora");
+        } else {
+            String suppressedLine = informalSuppressedLine(r);
+            if (suppressedLine != null) lines.add(suppressedLine);
+        }
         for (InformalFinance.Question q : r.questions) {
             String ans = informalQuestionAnswer(r, q);
             if (ans != null) lines.add(ans);
@@ -6684,6 +6701,18 @@ public class MainActivity extends Activity {
         String original = pendingInformalOriginal;
         AmbiguityKind kind = pendingInformalKind;
         String t = norm.trim();
+        if (kind == AmbiguityKind.PARCELAS
+                && (t.contains("total") || t.contains("tudo"))) {
+            pendingInformalOriginal = null; pendingInformalKind = null;
+            return informalAnswer(original,
+                    InformalFinance.parse(original, ResolveMode.SUM));
+        }
+        if (kind == AmbiguityKind.PARCELAS
+                && (t.contains("parcela") || t.contains("uma"))) {
+            pendingInformalOriginal = null; pendingInformalKind = null;
+            return informalAnswer(original,
+                    InformalFinance.parse(original, ResolveMode.SEPARATE));
+        }
         if (t.contains("soma") || t.contains("junta") || t.equals("um so")
                 || t.equals("um lançamento") || t.equals("um lancamento")) {
             pendingInformalOriginal = null; pendingInformalKind = null;

@@ -67,7 +67,12 @@ public class InformalFinance {
         public int explicitMonth = 0;
         public int explicitYear = 0;
         public boolean timeInherited = false;
+        /** Período passado sem dia ("mês passado"): não vira hoje. */
+        public boolean dateImprecise = false;
+        /** Parcelas citadas ("3 parcelas de 50"): 0 = não é parcelado. */
+        public int installments = 0;
         public boolean implicitVerb = false;
+        public String verbWord = "";
         public int position = 0;
         public String source = "";
     }
@@ -104,6 +109,10 @@ public class InformalFinance {
         public int suppressedCount = 0;
         public final List<Long> suppressedValues = new ArrayList<Long>();
         public final List<String> suppressedLabels = new ArrayList<String>();
+        /** Hipótese/simulação: ações são cenário, nunca proposta. */
+        public boolean simulation = false;
+        /** Autocorreção aplicada ("quer dizer 35"): valor antigo fora. */
+        public boolean corrected = false;
         public boolean cancelled = false;
         public boolean alreadyRegistered = false;
         public boolean negated = false;
@@ -175,7 +184,7 @@ public class InformalFinance {
             if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
                     || c == '%' || c == '$' || c == ' ') {
                 out.append(c);
-            } else if ((c == '.' || c == ',' || c == '/')
+            } else if ((c == '.' || c == ',' || c == '/' || c == ':')
                     && i > 0 && i + 1 < n.length()
                     && Character.isDigit(n.charAt(i - 1))
                     && Character.isDigit(n.charAt(i + 1))) {
@@ -184,7 +193,8 @@ public class InformalFinance {
                 out.append(' ');
             }
         }
-        return out.toString().replaceAll("\\s+", " ").trim();
+        return out.toString().replaceAll("([a-z])\\1{2,}", "$1")
+                .replaceAll("\\s+", " ").trim();
     }
 
     static class MoneyHit {
@@ -210,7 +220,7 @@ public class InformalFinance {
         {"Alimentação/Delivery", "Almoço", "almoco", "almociei", "almocinho"},
         {"Alimentação/Delivery", "Janta", "janta", "jantar", "jantei", "jantinha"},
         {"Alimentação/Delivery", "Café da manhã", "cafe da manha"},
-        {"Alimentação/Delivery", "Café", "cafezinho", "cafeteria", "cafe"},
+        {"Alimentação/Delivery", "Café", "cafezinho", "cafeteria", "cafes", "cafe"},
         {"Alimentação/Delivery", "Marmita", "marmita", "marmitex", "quentinha"},
         {"Alimentação/Delivery", "Restaurante", "restaurante", "lanchonete",
             "pizzaria", "rodizio", "buffet", "self service", "prato feito",
@@ -255,7 +265,7 @@ public class InformalFinance {
             "cosmetico", "beleza"},
         {"Educação", "Educação", "material escolar", "curso", "escola",
             "faculdade", "livro", "educacao"},
-        {"Compras online", "Roupa", "roupa", "tenis", "sapato", "camiseta",
+        {"Compras online", "Roupa", "roupa", "tenis", "sapato", "camisetas", "camiseta",
             "calca", "vestido"},
         {"Outros", "Ração", "racao", "petshop", "pet shop"},
         {"Outros", "Casa", "geladeira", "fogao", "sofa", "encanador",
@@ -267,9 +277,9 @@ public class InformalFinance {
 
     static final String[][] VERBS = {
         {"caixinha_guardar", "guardei", "poupei", "reservei na caixinha", "guarda", "guardar"},
-        {"caixinha_retirar", "tirei da caixinha", "retirei da caixinha", "saquei da caixinha", "tira da caixinha"},
-        {"entrada", "recebi", "ganhei", "entrou", "caiu", "vendi", "faturei", "lucrei", "recebo", "entrada"},
-        {"gasto", "gastei", "paguei", "comprei", "saiu", "torrei", "quitei", "transferi", "mandei", "desembolsei", "pedi", "almociei", "jantei", "lanchei", "esta pago", "ta pago", "pago", "foi", "deu", "gasto"},
+        {"caixinha_retirar", "tirei da caixinha", "retirei da caixinha", "saquei da caixinha", "tira da caixinha", "tirar da caixinha", "retirar da caixinha", "sacar da caixinha", "tira", "retirar", "tirar"},
+        {"entrada", "devolveram", "reembolsaram", "estornaram", "ressarciram", "recebi", "ganhei", "entrou", "caiu", "vendi", "faturei", "lucrei", "recebo", "receber", "entrada"},
+        {"gasto", "devolvi", "devolver", "gastei", "paguei", "comprei", "saiu", "torrei", "quitei", "transferi", "mandei", "desembolsei", "pedi", "almociei", "jantei", "lanchei", "esta pago", "ta pago", "pago", "foi", "deu", "gastar", "pagar", "comprar", "gasto"},
         {"comando", "adiciona", "adicionar", "lanca", "lancar", "registra", "anota", "coloca"},
         {"ambiguo", "movimentei", "mexi", "pix"}
     };
@@ -277,7 +287,8 @@ public class InformalFinance {
     static List<MoneyHit> moneyHits(String text) {
         List<MoneyHit> out = new ArrayList<MoneyHit>();
         Pattern p = Pattern.compile(
-            "(r\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)"
+            "(r\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?"
+            + "|\\d+\\.\\d{2}(?!\\d)|\\d+(?:,\\d{1,2})?)"
             + "\\s*(milhoes|milhao|mil|k|reais|real|conto|contos|pila)?\\b");
         Matcher m = p.matcher(text);
         while (m.find()) {
@@ -290,22 +301,90 @@ public class InformalFinance {
                     || after.trim().startsWith("por cento")) continue;
             String num = m.group(2);
             String mult = m.group(3);
-            double v;
-            try {
-                if (num.contains(",")) v = Double.parseDouble(num.replace(".", "").replace(",", "."));
-                else v = Double.parseDouble(num.replace(".", ""));
-            } catch (Exception e) { continue; }
-            if (mult != null && (mult.equals("mil") || mult.equals("k"))) v *= 1000;
-            if (mult != null && mult.startsWith("milh")) v *= 1000000;
+            // centavos em long, sem double: decimal com vírgula ou
+            // ponto de 2 casas ("1000.50"), milhar com ponto de 3
+            long cents = parseMoneyToken(num);
+            if (cents < 0) continue;
+            if (mult != null && (mult.equals("mil") || mult.equals("k"))) {
+                cents *= 1000;
+            }
+            if (mult != null && mult.startsWith("milh")) cents *= 1000000;
             boolean currency = m.group(1) != null || mult != null || num.contains(",");
-            if (!currency && v >= 2020 && v <= 2035
+            if (!currency && cents >= 202000 && cents <= 203500
                     && (before.trim().endsWith("em") || before.contains("ano"))) continue;
+            if (cents > 10000000000000L) continue; // teto anti-overflow
             MoneyHit h = new MoneyHit();
-            h.cents = Math.round(v * 100);
+            h.cents = cents;
             h.start = m.start(); h.end = m.end(); h.raw = m.group();
             if (h.cents > 0) out.add(h);
         }
-        // valores por extenso colados em categoria/verbo: "cinquenta no mercado"
+        // valores por extenso: "cinquenta no mercado", "mil e meio",
+        // "dois mil e quinhentos", "vinte e cinco e cinquenta" (25,50)
+        if (out.isEmpty()) {
+            Map<String, Long> small = new HashMap<String, Long>();
+            String[][] smallPairs = {{"um","1"},{"dois","2"},{"tres","3"},
+                {"quatro","4"},{"cinco","5"},{"seis","6"},{"sete","7"},
+                {"oito","8"},{"nove","9"},{"dez","10"},{"onze","11"},
+                {"doze","12"},{"treze","13"},{"quatorze","14"},{"quinze","15"},
+                {"vinte","20"},{"trinta","30"},{"quarenta","40"},
+                {"cinquenta","50"},{"sessenta","60"},{"setenta","70"},
+                {"oitenta","80"},{"noventa","90"},{"cem","100"},
+                {"cento","100"},{"duzentos","200"},{"trezentos","300"},
+                {"quatrocentos","400"},{"quinhentos","500"},
+                {"seiscentos","600"},{"setecentos","700"},
+                {"oitocentos","800"},{"novecentos","900"}};
+            for (String[] pair : smallPairs) {
+                small.put(pair[0], Long.parseLong(pair[1]));
+            }
+            String word = "(um|dois|tres|quatro|cinco|seis|sete|oito|nove|dez"
+                    + "|onze|doze|treze|quatorze|quinze|vinte|trinta|quarenta"
+                    + "|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento"
+                    + "|duzentos|trezentos|quatrocentos|quinhentos|seiscentos"
+                    + "|setecentos|oitocentos|novecentos)";
+            // "mil e meio" = 1500; "dois mil e meio" = 2500
+            Matcher mm = Pattern.compile(
+                    "\\b(?:" + word + "\\s+)?mil\\s+e\\s+meio\\b")
+                    .matcher(text);
+            while (mm.find()) {
+                long base = mm.group(1) != null ? small.get(mm.group(1)) : 1;
+                MoneyHit h = new MoneyHit();
+                h.cents = (base * 1000 + 500) * 100;
+                h.start = mm.start(); h.end = mm.end(); h.raw = mm.group();
+                out.add(h);
+            }
+            // "dois milhoes", "tres mil", "dois mil e quinhentos"
+            mm = Pattern.compile(
+                    "\\b" + word + "\\s+(milhoes|milhao|mil)\\b"
+                    + "(?:\\s+e\\s+" + word + ")?").matcher(text);
+            while (mm.find()) {
+                boolean overlap = false;
+                for (MoneyHit h : out) {
+                    if (mm.start() < h.end && mm.end() > h.start) overlap = true;
+                }
+                if (overlap) continue;
+                long mult = mm.group(2).startsWith("milh") ? 1000000 : 1000;
+                long v = small.get(mm.group(1)) * mult;
+                if (mm.group(3) != null) v += small.get(mm.group(3));
+                MoneyHit h = new MoneyHit();
+                h.cents = v * 100;
+                h.start = mm.start(); h.end = mm.end(); h.raw = mm.group();
+                out.add(h);
+            }
+            // "vinte e cinco e cinquenta" = 25,50 (reais e centavos)
+            mm = Pattern.compile(
+                    "\\b(vinte|trinta|quarenta|cinquenta|sessenta|setenta"
+                    + "|oitenta|noventa)\\s+e\\s+"
+                    + "(um|dois|tres|quatro|cinco|seis|sete|oito|nove)"
+                    + "\\s+e\\s+(dez|vinte|trinta|quarenta|cinquenta"
+                    + "|sessenta|setenta|oitenta|noventa)\\b").matcher(text);
+            while (mm.find()) {
+                MoneyHit h = new MoneyHit();
+                h.cents = (small.get(mm.group(1)) + small.get(mm.group(2))) * 100
+                        + small.get(mm.group(3));
+                h.start = mm.start(); h.end = mm.end(); h.raw = mm.group();
+                out.add(h);
+            }
+        }
         if (out.isEmpty()) {
             Matcher wm = Pattern.compile(
                 "\\b(cem|cento|duzentos|trezentos|quatrocentos|quinhentos|seiscentos|setecentos|oitocentos|novecentos|cinquenta|quarenta|trinta|vinte|dez)\\b"
@@ -331,11 +410,29 @@ public class InformalFinance {
         return out;
     }
 
+    // padrões pré-compilados uma vez: compilar regex por categoria/
+    // verbo a cada frase era a maior alocação do parser
+    static final Pattern[][] CATEGORY_PATTERNS = compileRows(CATEGORIES, 2);
+    static final Pattern[][] VERB_PATTERNS = compileRows(VERBS, 1);
+
+    static Pattern[][] compileRows(String[][] rows, int from) {
+        Pattern[][] out = new Pattern[rows.length][];
+        for (int r = 0; r < rows.length; r++) {
+            out[r] = new Pattern[Math.max(0, rows[r].length - from)];
+            for (int i = from; i < rows[r].length; i++) {
+                out[r][i - from] = Pattern.compile(
+                        "\\b" + Pattern.quote(rows[r][i]) + "\\b");
+            }
+        }
+        return out;
+    }
+
     static List<CatHit> categoryHits(String text) {
         List<CatHit> out = new ArrayList<CatHit>();
-        for (String[] row : CATEGORIES) {
+        for (int r = 0; r < CATEGORIES.length; r++) {
+            String[] row = CATEGORIES[r];
             for (int i = 2; i < row.length; i++) {
-                Matcher m = Pattern.compile("\\b" + Pattern.quote(row[i]) + "\\b").matcher(text);
+                Matcher m = CATEGORY_PATTERNS[r][i - 2].matcher(text);
                 while (m.find()) {
                     boolean overlaps = false;
                     for (CatHit h : out) {
@@ -357,9 +454,10 @@ public class InformalFinance {
 
     static List<VerbHit> verbHits(String text) {
         List<VerbHit> out = new ArrayList<VerbHit>();
-        for (String[] row : VERBS) {
+        for (int r = 0; r < VERBS.length; r++) {
+            String[] row = VERBS[r];
             for (int i = 1; i < row.length; i++) {
-                Matcher m = Pattern.compile("\\b" + Pattern.quote(row[i]) + "\\b").matcher(text);
+                Matcher m = VERB_PATTERNS[r][i - 1].matcher(text);
                 while (m.find()) {
                     boolean overlaps = false;
                     for (VerbHit h : out) {
@@ -410,7 +508,12 @@ public class InformalFinance {
     }
 
     static boolean bypass(String t) {
-        if (t.contains("%") || t.contains("por cento")) return true;
+        // percentual em relato ("gastei 90 com 10% de desconto") é
+        // entidade numérica, não calculadora: só desvia quando é
+        // pergunta/cálculo sem verbo financeiro no passado.
+        if ((t.contains("%") || t.contains("por cento"))
+                && !Pattern.compile("\\b(gastei|recebi|paguei|ganhei|comprei|guardei|devolvi)\\b")
+                        .matcher(t).find()) return true;
         if (Pattern.compile("\\b(posso|consigo|da para|vale a pena)\\b.*\\b(gastar|comprar|pagar)\\b").matcher(t).find()) return true;
         if (Pattern.compile("\\b(vou|vai|quero|preciso|pretendo)\\b.*\\b(pagar|gastar|comprar|receber|guardar|viajar)\\b").matcher(t).find()
                 && !Pattern.compile("\\b(gastei|recebi|paguei|ganhei|comprei)\\b").matcher(t).find()) return true;
@@ -535,9 +638,59 @@ public class InformalFinance {
             List<MoneyHit> monies, List<CatHit> cats, List<Span> barriers) {
         List<CatHit> best = new ArrayList<CatHit>();
         for (int i = 0; i < monies.size(); i++) best.add(null);
-        int[] bestScore = {-1, Integer.MAX_VALUE};
-        assignRec(text, monies, cats, barriers, 0, new boolean[cats.size()],
-                new ArrayList<CatHit>(), 0, 0, best, bestScore);
+        if (monies.isEmpty() || cats.isEmpty()) return best;
+        // DP sobre as duas listas ordenadas por posição: atribuição
+        // ótima sem cruzamento em O(valores x categorias). O
+        // backtracking antigo era exponencial e travava com lista
+        // de ~12 gastos numa mensagem só.
+        int n = monies.size(), m = cats.size();
+        int[][] assigned = new int[n + 1][m + 1];
+        int[][] cost = new int[n + 1][m + 1];
+        byte[][] choice = new byte[n + 1][m + 1]; // 1 pula valor, 2 pula cat, 3 casa
+        for (int i = 1; i <= n; i++) choice[i][0] = 1;
+        for (int j = 1; j <= m; j++) choice[0][j] = 2;
+        for (int i = 1; i <= n; i++) {
+            for (int j = 1; j <= m; j++) {
+                int bestA = assigned[i - 1][j];
+                int bestC = cost[i - 1][j];
+                byte bestChoice = 1;
+                if (assigned[i][j - 1] > bestA
+                        || (assigned[i][j - 1] == bestA
+                        && cost[i][j - 1] < bestC)) {
+                    bestA = assigned[i][j - 1];
+                    bestC = cost[i][j - 1];
+                    bestChoice = 2;
+                }
+                CatHit cat = cats.get(j - 1);
+                MoneyHit money = monies.get(i - 1);
+                int dist = catDistance(text, cat, money);
+                if (dist <= 4
+                        && !crossesBarrier(barriers, cat.start, money.start)
+                        && !crossesBarrier(barriers, cat.end, money.end)) {
+                    int a = assigned[i - 1][j - 1] + 1;
+                    int c = cost[i - 1][j - 1] + dist;
+                    if (a > bestA || (a == bestA && c <= bestC)) {
+                        bestA = a;
+                        bestC = c;
+                        bestChoice = 3;
+                    }
+                }
+                assigned[i][j] = bestA;
+                cost[i][j] = bestC;
+                choice[i][j] = bestChoice;
+            }
+        }
+        int i = n, j = m;
+        while (i > 0 && j > 0) {
+            if (choice[i][j] == 3) {
+                best.set(i - 1, cats.get(j - 1));
+                i--; j--;
+            } else if (choice[i][j] == 2) {
+                j--;
+            } else {
+                i--;
+            }
+        }
         return best;
     }
 
@@ -549,7 +702,6 @@ public class InformalFinance {
             if (s.start < to && s.end > from
                     && !(s.start >= a && s.end <= b)
                     && !(s.start >= b && s.end <= a)) {
-                // cláusula entre os dois pontos
                 if ((a <= s.start && b >= s.end)
                         || (b <= s.start && a >= s.end)) return true;
             }
@@ -557,43 +709,10 @@ public class InformalFinance {
         return false;
     }
 
-    static void assignRec(String text, List<MoneyHit> monies,
-            List<CatHit> cats, List<Span> barriers, int idx, boolean[] used,
-            List<CatHit> current, int assigned, int cost,
-            List<CatHit> best, int[] bestScore) {
-        if (idx == monies.size()) {
-            if (assigned > bestScore[0]
-                    || (assigned == bestScore[0] && cost < bestScore[1])) {
-                bestScore[0] = assigned;
-                bestScore[1] = cost;
-                for (int i = 0; i < current.size(); i++) best.set(i, current.get(i));
-            }
-            return;
-        }
-        current.add(null);
-        assignRec(text, monies, cats, barriers, idx + 1, used, current,
-                assigned, cost, best, bestScore);
-        current.remove(current.size() - 1);
-        for (int ci = 0; ci < cats.size(); ci++) {
-            if (used[ci]) continue;
-            if (crossesBarrier(barriers, cats.get(ci).start,
-                    monies.get(idx).start)
-                    || crossesBarrier(barriers, cats.get(ci).end,
-                    monies.get(idx).end)) continue;
-            int dist = catDistance(text, cats.get(ci), monies.get(idx));
-            if (dist > 4) continue;
-            used[ci] = true;
-            current.add(cats.get(ci));
-            assignRec(text, monies, cats, barriers, idx + 1, used, current,
-                    assigned + 1, cost + dist, best, bestScore);
-            current.remove(current.size() - 1);
-            used[ci] = false;
-        }
-    }
-
     // ---------- tempo por ação ----------
 
     static class TimeHit extends Span {
+        boolean invalid = false;
         PeriodKind period = PeriodKind.NONE;
         int dayOffset = 0;
         boolean hasDayOffset = false;
@@ -625,7 +744,7 @@ public class InformalFinance {
     }
 
     /** Datas explícitas: 05/12, 05/12/2026, dia 5, dia 5 de dezembro, 5 de dezembro. */
-    static List<TimeHit> explicitDateHits(String text) {
+    static List<TimeHit> explicitDateHits(String text, long nowMs) {
         List<TimeHit> out = new ArrayList<TimeHit>();
         String months = "(janeiro|fevereiro|marco|abril|maio|junho|julho|"
                 + "agosto|setembro|outubro|novembro|dezembro)";
@@ -635,14 +754,15 @@ public class InformalFinance {
             int d = Integer.parseInt(m.group(1));
             int mo = Integer.parseInt(m.group(2));
             if (d < 1 || d > 31 || mo < 1 || mo > 12) continue;
+            int yr = m.group(3) != null ? Integer.parseInt(m.group(3)) : 0;
+            if (yr > 0 && yr < 100) yr += 2000;
             TimeHit h = new TimeHit();
             h.start = m.start(); h.end = m.end(); h.text = m.group();
             h.explicitDay = d; h.explicitMonth = mo;
             h.period = PeriodKind.MES_NOMEADO;
-            if (m.group(3) != null) {
-                int y = Integer.parseInt(m.group(3));
-                h.explicitYear = y < 100 ? y + 2000 : y;
-            }
+            h.explicitYear = yr;
+            // 29/02/2026, 31/04: data que não existe nunca vira outra
+            h.invalid = FinanceTime.resolveYearMonth(d, mo, yr, nowMs) == null;
             out.add(h);
         }
         m = Pattern.compile("\\bdia\\s+(\\d{1,2})(?:\\s+de\\s+" + months
@@ -658,6 +778,8 @@ public class InformalFinance {
                 h.period = PeriodKind.MES_NOMEADO;
             }
             if (m.group(3) != null) h.explicitYear = Integer.parseInt(m.group(3));
+            h.invalid = FinanceTime.resolveYearMonth(d, h.explicitMonth,
+                    h.explicitYear, nowMs) == null;
             out.add(h);
         }
         m = Pattern.compile("\\b(\\d{1,2})\\s+de\\s+" + months
@@ -671,13 +793,15 @@ public class InformalFinance {
             h.explicitMonth = monthIndex(m.group(2));
             h.period = PeriodKind.MES_NOMEADO;
             if (m.group(3) != null) h.explicitYear = Integer.parseInt(m.group(3));
+            h.invalid = FinanceTime.resolveYearMonth(d, h.explicitMonth,
+                    h.explicitYear, nowMs) == null;
             out.add(h);
         }
         return out;
     }
 
-    static int weekdayOffset(int weekday, int direction) {
-        int today = Calendar.getInstance().get(Calendar.DAY_OF_WEEK);
+    static int weekdayOffset(int weekday, int direction, long nowMs) {
+        int today = FinanceTime.cal(nowMs).get(Calendar.DAY_OF_WEEK);
         if (direction > 0) {
             int diff = (weekday - today + 7) % 7;
             return diff == 0 ? 7 : diff;
@@ -692,7 +816,7 @@ public class InformalFinance {
      * texto já sem as datas explícitas (mascaradas) para "05/12"
      * não virar dois tempos; as datas entram na lista final.
      */
-    static List<TimeHit> timeHits(String text, List<TimeHit> dates) {
+    static List<TimeHit> timeHits(String text, List<TimeHit> dates, long nowMs) {
         List<TimeHit> out = new ArrayList<TimeHit>(dates);
         // relativo de dia: específico antes de genérico
         String[][] relative = {
@@ -739,7 +863,7 @@ public class InformalFinance {
                 if (dayNames[i].equals(m.group(2))) h.weekday = i + 1;
             }
             h.weekdayDirection = 1;
-            h.dayOffset = weekdayOffset(h.weekday, 1);
+            h.dayOffset = weekdayOffset(h.weekday, 1, nowMs);
             h.hasDayOffset = true;
             out.add(h);
         }
@@ -764,19 +888,27 @@ public class InformalFinance {
             h.weekdayDirection = suffix != null && suffix.startsWith("que") ? 1
                     : suffix != null ? -1
                     : m.group(1) != null ? 0 : -1;
-            h.dayOffset = weekdayOffset(h.weekday, h.weekdayDirection);
+            h.dayOffset = weekdayOffset(h.weekday, h.weekdayDirection, nowMs);
             h.hasDayOffset = true;
             out.add(h);
         }
         // período grosso (sem dia exato)
         Object[][] periods = {
+            {"semana retrasada", PeriodKind.SEMANA_RETRASADA},
             {"semana passada", PeriodKind.SEMANA_PASSADA},
+            {"mes retrasado", PeriodKind.MES_RETRASADO},
+            {"ultimos 7 dias", PeriodKind.DIAS_7},
+            {"ultimos 15 dias", PeriodKind.DIAS_15},
+            {"ultimos 30 dias", PeriodKind.DIAS_30},
+            {"ultimos 60 dias", PeriodKind.DIAS_60},
+            {"ultimos 90 dias", PeriodKind.DIAS_90},
+            {"ultimos 365 dias", PeriodKind.DIAS_365},
             {"essa semana", PeriodKind.SEMANA},
             {"esta semana", PeriodKind.SEMANA},
             {"mes passado", PeriodKind.MES_PASSADO},
             {"esse mes", PeriodKind.MES},
             {"este mes", PeriodKind.MES},
-            {"ano passado", PeriodKind.ANO},
+            {"ano passado", PeriodKind.ANO_PASSADO},
             {"esse ano", PeriodKind.ANO},
         };
         for (Object[] row : periods) {
@@ -860,19 +992,8 @@ public class InformalFinance {
         for (int i = 0; i + 1 < monies.size(); i++) {
             int from = monies.get(i).end;
             int to = monies.get(i + 1).start;
-            int b = -1;
-            for (Span tok : tokens) {
-                if (tok.start < from || tok.end > to) continue;
-                if (tok.text.equals("e") || tok.text.equals("mas")
-                        || tok.text.equals("porem")) { b = tok.start; break; }
-            }
-            if (b < 0) {
-                for (Span tok : tokens) {
-                    if (tok.start < from || tok.end > to) continue;
-                    if (isPositiveVerbToken(tok.text)) { b = tok.start; break; }
-                }
-            }
-            boundary[i] = b >= 0 ? b : (from + to) / 2;
+            boundary[i] = clauseBoundary(text, tokens, hits, from, to,
+                    i == 0 ? 0 : boundary[i - 1]);
         }
         for (int i = 0; i < monies.size(); i++) {
             int territoryStart = i == 0 ? 0 : boundary[i - 1];
@@ -900,8 +1021,107 @@ public class InformalFinance {
         return out;
     }
 
+    /**
+     * Fronteira semântica entre duas ações vizinhas, sem depender de
+     * conector: o marcador temporal colado ANTES do verbo da ação
+     * seguinte abre a cláusula dela ("ontem recebi 500 hoje paguei
+     * 200", com vírgula ou sem nada), enquanto marcador DEPOIS do
+     * valor/categoria fecha a cláusula anterior ("mercado ontem e
+     * gastei 40 hoje"). Sem verbo (par implícito), marcador no vão
+     * abre a seguinte só quando a anterior já tem tempo próprio;
+     * senão fecha a anterior ("mercado 50 ontem farmácia 30 hoje").
+     */
+    static int clauseBoundary(String text, List<Span> tokens,
+            List<TimeHit> hits, int from, int to, int prevTerritoryStart) {
+        // verbo que governa o próximo valor: último verbo do vão
+        Span verb = null;
+        for (Span tok : tokens) {
+            if (tok.start < from || tok.end > to) continue;
+            if (isPositiveVerbToken(tok.text)) verb = tok;
+        }
+        if (verb != null) {
+            // marcador temporal imediatamente antes do verbo (só
+            // conector/cortesia no meio) pertence a esta ação
+            TimeHit opener = null;
+            for (TimeHit h : hits) {
+                if (h.start < from || h.end > verb.start) continue;
+                String between = text.substring(h.end, verb.start).trim();
+                // marcador abrindo cláusula vem logo depois do valor
+                // anterior (ou de conector); marcador depois de
+                // categoria ("mercado ontem e gastei") fecha a anterior
+                String before = text.substring(from, h.start).trim();
+                boolean clauseStart = before.isEmpty()
+                        || before.equals("e") || before.equals("mas")
+                        || before.equals("ai") || before.equals("depois");
+                // "ontem recebi 500 no mercado hoje paguei 200": a
+                // anterior já tem tempo próprio e o marcador está
+                // colado no verbo seguinte, então abre a seguinte
+                // mesmo depois da categoria. Sem tempo anterior
+                // ("paguei 20 no mercado ontem gastei 40"), o
+                // marcador fecha a anterior.
+                boolean prevHasTime = false;
+                for (TimeHit other : hits) {
+                    if (other.start >= prevTerritoryStart
+                            && other.end <= from) prevHasTime = true;
+                }
+                if ((clauseStart || (prevHasTime && between.isEmpty()))
+                        && (between.isEmpty()
+                        || between.equals("e") || between.equals("mas")
+                        || between.equals("ai"))) {
+                    opener = h;
+                }
+            }
+            if (opener != null) {
+                // conector colado antes do marcador também abre
+                int b = opener.start;
+                for (Span tok : tokens) {
+                    if (tok.end <= opener.start && tok.start >= from
+                            && (tok.text.equals("e") || tok.text.equals("mas"))) {
+                        if (text.substring(tok.end, opener.start)
+                                .trim().isEmpty()) b = tok.start;
+                    }
+                }
+                return b;
+            }
+            // sem marcador abrindo: conector antes do verbo, ou o verbo
+            for (Span tok : tokens) {
+                if (tok.start < from || tok.end > verb.start) continue;
+                if (tok.text.equals("e") || tok.text.equals("mas")
+                        || tok.text.equals("porem")) return tok.start;
+            }
+            return verb.start;
+        }
+        // par implícito sem verbo: tempo no vão
+        TimeHit gapTime = null;
+        for (TimeHit h : hits) {
+            if (h.start >= from && h.end <= to) { gapTime = h; break; }
+        }
+        if (gapTime != null) {
+            boolean prevHasTime = false;
+            for (TimeHit h : hits) {
+                if (h.start >= prevTerritoryStart && h.end <= from) {
+                    prevHasTime = true;
+                }
+            }
+            if (prevHasTime) return gapTime.start;
+            // fecha a anterior: fronteira depois do marcador
+            for (Span tok : tokens) {
+                if (tok.start >= gapTime.end && tok.end <= to) {
+                    return tok.start;
+                }
+            }
+            return gapTime.end;
+        }
+        for (Span tok : tokens) {
+            if (tok.start < from || tok.end > to) continue;
+            if (tok.text.equals("e") || tok.text.equals("mas")
+                    || tok.text.equals("porem")) return tok.start;
+        }
+        return (from + to) / 2;
+    }
+
     static void applyTime(Action a, String text, MoneyHit money,
-            TimeAssignment ta, List<TimeHit> hits) {
+            TimeAssignment ta, List<TimeHit> hits, long nowMs) {
         if (ta == null || ta.hit == null) return;
         TimeHit h = ta.hit;
         a.period = h.period;
@@ -913,6 +1133,21 @@ public class InformalFinance {
         a.explicitMonth = h.explicitMonth;
         a.explicitYear = h.explicitYear;
         a.timeInherited = ta.inherited;
+        // período passado sem dia definido não vira lançamento de hoje
+        a.dateImprecise = a.explicitDay == 0 && !a.hasDayOffset
+                && (a.period == PeriodKind.MES_PASSADO
+                || a.period == PeriodKind.MES_RETRASADO
+                || a.period == PeriodKind.SEMANA_PASSADA
+                || a.period == PeriodKind.SEMANA_RETRASADA
+                || a.period == PeriodKind.ANO
+                || a.period == PeriodKind.ANO_PASSADO
+                || a.period == PeriodKind.DIAS_7
+                || a.period == PeriodKind.DIAS_15
+                || a.period == PeriodKind.DIAS_30
+                || a.period == PeriodKind.DIAS_60
+                || a.period == PeriodKind.DIAS_90
+                || a.period == PeriodKind.DIAS_365
+                || a.period == PeriodKind.MES_NOMEADO);
         // "mes passado dia 5" / "dia 5 em dezembro": o mês vem do
         // contexto vizinho quando a data só citou o dia.
         if (a.explicitDay > 0 && a.explicitMonth == 0 && money != null) {
@@ -926,7 +1161,7 @@ public class InformalFinance {
                 }
                 if (other.period == PeriodKind.MES_PASSADO
                         || other.period == PeriodKind.MES) {
-                    Calendar cal = Calendar.getInstance();
+                    Calendar cal = FinanceTime.cal(nowMs);
                     int month = cal.get(Calendar.MONTH) + 1;
                     int year = cal.get(Calendar.YEAR);
                     if (other.period == PeriodKind.MES_PASSADO) {
@@ -1104,8 +1339,287 @@ public class InformalFinance {
         return s;
     }
 
+
+    // ---------- entidades numéricas / escopos / simulação ----------
+
+    static class EntityScan {
+        String masked;
+        int parcelCount = 0;
+        long parcelCents = -1;   // valor de cada parcela
+        long parcelTotalCents = -1; // total parcelado, quando citado
+        int parcelPos = -1;
+        long correctionCents = -1;
+        int correctionPos = -1;
+        java.util.List<Long> correctionChain =
+                new java.util.ArrayList<Long>();
+        boolean globalCancel = false;
+        String exclusiveCategory = null;
+        String exclusiveLabel = null;
+        long exclusiveCents = -1;
+        boolean exclusive = false;
+        int eachQty = 0;          // "2 camisetas de 30 cada"
+        long eachCents = -1;
+        int scaleNum = 0;         // metade / percentual de um valor
+        int scaleDen = 1;
+        int scalePos = -1;
+        boolean percentNoBase = false;
+        boolean zeroValue = false;
+        int cancelIndex = -2;     // -1 último, 0 primeiro, 1 segundo...
+        String exceptCategory = null; // "tudo menos aluguel"
+        boolean alreadyFirst = false; // "já lancei o primeiro"
+    }
+
+    static String maskRange(String text, int start, int end) {
+        char[] chars = text.toCharArray();
+        for (int i = Math.max(0, start); i < Math.min(end, chars.length); i++) {
+            chars[i] = ' ';
+        }
+        return new String(chars);
+    }
+
+    static long parseMoneyToken(String num) {
+        return Money.parseTokenCents(num);
+    }
+
+    /**
+     * Etapa de entidades: separa dinheiro de quantidade, horário,
+     * porcentagem, prazo, identificador e parcela ANTES de criar ação.
+     * Número que não é dinheiro sai mascarado (mesmo comprimento, para
+     * nenhuma posição deslocar) e nunca vira lançamento. Parcela e
+     * autocorreção voltam estruturadas para a etapa de validação.
+     */
+    static EntityScan scanEntities(String text) {
+        EntityScan scan = new EntityScan();
+        String t = text;
+        // fração de valor citado: "metade da dívida de 1000",
+        // "30% de 1500" — o valor citado escala, não entra inteiro
+        Matcher fm = Pattern.compile(
+                "\\bmetade\\s+(?:da|do|de)\\b[^0-9]{0,24}"
+                + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)")
+                .matcher(t);
+        if (fm.find()) {
+            scan.scaleNum = 1; scan.scaleDen = 2; scan.scalePos = fm.start();
+        } else {
+            fm = Pattern.compile(
+                    "\\b(\\d{1,3})\\s*%\\s+(?:de|da|do)\\s+"
+                    + "(?:r\\$\\s*)?"
+                    + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)")
+                    .matcher(t);
+            if (fm.find()) {
+                scan.scaleNum = Integer.parseInt(fm.group(1));
+                scan.scaleDen = 100; scan.scalePos = fm.start();
+            } else if (Pattern.compile("\\d\\s*%").matcher(t).find()
+                    && Pattern.compile("\\b(gastei|paguei|recebi|ganhei|comprei|guardei)\\b")
+                            .matcher(t).find()) {
+                // "gastei 30% do que recebi": sem base, pergunta
+                scan.percentNoBase = true;
+            }
+        }
+        // "50 dos 200 que tinha": o segundo é contexto de saldo
+        fm = Pattern.compile(
+                "\\b(?:dos|das)\\s+(?:r\\$\\s*)?"
+                + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)"
+                + "\\s+que\\s+(?:tinha|tenho|restou|sobrou)\\b").matcher(t);
+        while (fm.find()) t = maskRange(t, fm.start(1), fm.end(1));
+        // "2 camisetas de 30 cada": quantidade vezes preço unitário
+        fm = Pattern.compile(
+                "\\b(\\d{1,3})\\s+[a-z]{3,}s?\\s+de\\s+(?:r\\$\\s*)?"
+                + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)"
+                + "\\s+cada\\b").matcher(t);
+        if (fm.find()) {
+            scan.eachQty = Integer.parseInt(fm.group(1));
+            scan.eachCents = parseMoneyToken(fm.group(2));
+        }
+        if (Pattern.compile("\\b0(?:,00)?\\b").matcher(t).find()
+                && Pattern.compile("\\b(gastei|paguei|recebi|ganhei|comprei)\\b")
+                        .matcher(t).find()) {
+            scan.zeroValue = true;
+        }
+        // seleção posicional: "esquece o primeiro", "cancela só o
+        // último", "tudo menos aluguel", "já lancei o primeiro"
+        fm = Pattern.compile(
+                "\\b(?:esquece|cancela|apaga|remove|desconsidera)\\s+"
+                + "(?:so\\s+)?(?:o\\s+|a\\s+)?"
+                + "(primeiro|primeira|segundo|segunda|terceiro|terceira|ultimo|ultima)\\b")
+                .matcher(t);
+        if (fm.find()) {
+            String w = fm.group(1);
+            scan.cancelIndex = w.startsWith("primeir") ? 0
+                    : w.startsWith("segund") ? 1
+                    : w.startsWith("terceir") ? 2 : -1;
+            t = maskRange(t, fm.start(), fm.end());
+        }
+        fm = Pattern.compile("\\btudo\\s+menos\\s+(?:o\\s+|a\\s+)?([a-z ]{3,24})")
+                .matcher(t);
+        if (fm.find()) {
+            List<CatHit> exceptCats = categoryHits(fm.group(1));
+            if (!exceptCats.isEmpty()) {
+                scan.exceptCategory = exceptCats.get(0).category;
+            }
+            t = maskRange(t, fm.start(), fm.end());
+        }
+        if (Pattern.compile("\\bja\\s+(?:lancei|registrei|anotei)\\s+o\\s+primeiro\\b")
+                .matcher(t).find()) {
+            scan.alreadyFirst = true;
+        }
+        // horário, porcentagem, prazo
+        Matcher m = Pattern.compile(
+                "\\b\\d{1,2}:\\d{2}\\b|\\b\\d+(?:,\\d+)?\\s*(?:%|por\\s+cento)\\b"
+                + "|\\b\\d+\\s+(?:dias|meses|anos|semanas|horas|minutos)\\b")
+                .matcher(t);
+        while (m.find()) t = maskRange(t, m.start(), m.end());
+        // identificador: código/pedido/protocolo/número + dígitos,
+        // sequência longa de dígitos sem moeda (telefone, id)
+        m = Pattern.compile(
+                "\\b(?:codigo|pedido|protocolo|numero|nro|id|cpf|telefone|celular)"
+                + "\\s*(?:n\\s*)?(\\d[\\d.\\-]*)").matcher(t);
+        while (m.find()) t = maskRange(t, m.start(1), m.end(1));
+        m = Pattern.compile("(?<!r\\$\\s)(?<!\\d)\\d{8,}(?!\\d)").matcher(t);
+        while (m.find()) t = maskRange(t, m.start(), m.end());
+        // parcelas: "3 parcelas de 50", "3 vezes de 50"
+        m = Pattern.compile(
+                "\\b(\\d{1,2})\\s*(?:parcelas|vezes)\\s+de\\s+(?:r\\$\\s*)?"
+                + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)")
+                .matcher(t);
+        if (m.find()) {
+            scan.parcelCount = Integer.parseInt(m.group(1));
+            scan.parcelCents = parseMoneyToken(m.group(2));
+            scan.parcelPos = m.start();
+            t = maskRange(t, m.start(1), m.end(1));
+        } else {
+            // "parcelei 600 em 3 vezes", "dividi 900 em 3x"
+            m = Pattern.compile(
+                    "\\b(?:parcelei|parcelado|dividi|dividido)\\b[^0-9]{0,12}"
+                    + "(?:r\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)"
+                    + "\\s+em\\s+(\\d{1,2})\\s*(?:vezes|x|parcelas)?\\b")
+                    .matcher(t);
+            if (m.find()) {
+                scan.parcelTotalCents = parseMoneyToken(m.group(1));
+                scan.parcelCount = Integer.parseInt(m.group(2));
+                scan.parcelCents = scan.parcelCount > 0
+                        ? scan.parcelTotalCents / scan.parcelCount : -1;
+                scan.parcelPos = m.start();
+                t = maskRange(t, m.start(2), m.end(2));
+            }
+        }
+        // quantidade: número + substantivo no plural que não é moeda
+        // nem tempo ("2 cafés por 12", "50 com 2 camisetas",
+        // "comprei 2 cafés 12 reais"). O dinheiro é o outro número.
+        m = Pattern.compile("\\b(\\d{1,3})\\s+([a-z]{3,}s)\\b").matcher(t);
+        List<int[]> qty = new ArrayList<int[]>();
+        while (m.find()) {
+            String noun = m.group(2);
+            if (noun.equals("reais") || noun.equals("contos")
+                    || noun.equals("dias") || noun.equals("meses")
+                    || noun.equals("anos") || noun.equals("semanas")
+                    || noun.equals("vezes") || noun.equals("parcelas")
+                    || noun.equals("horas") || noun.equals("minutos")
+                    || noun.equals("milhoes") || noun.equals("depois")
+                    || noun.equals("antes") || noun.equals("mais")
+                    || noun.equals("menos") || noun.equals("apenas")) continue;
+            qty.add(new int[]{m.start(1), m.end(1)});
+        }
+        int digitTokens = 0;
+        Matcher dt = Pattern.compile("\\d[\\d.,]*").matcher(t);
+        while (dt.find()) digitTokens++;
+        if (digitTokens > qty.size()) {
+            for (int[] q : qty) t = maskRange(t, q[0], q[1]);
+        }
+        // autocorreção de valor, em cadeia: "quer dizer 35",
+        // "registra 100, não, 90, quer dizer 80" — o último vence,
+        // os intermediários são nomeados como substituídos
+        m = Pattern.compile(
+                "\\b(?:quer\\s+dizer|na\\s+verdade|corrigindo|retificando"
+                + "|corrige\\s+para|nao)\\s*,?\\s+(?:foi\\s+|e\\s+)?(?:r\\$\\s*)?"
+                + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)")
+                .matcher(t);
+        List<int[]> correctionSpans = new ArrayList<int[]>();
+        while (m.find()) {
+            // "não" solto só é correção se já houve valor antes dele
+            boolean bareNao = m.group().startsWith("nao");
+            if (bareNao && !Pattern.compile("\\d")
+                    .matcher(t.substring(0, m.start())).find()) continue;
+            if (bareNao && scan.correctionCents < 0
+                    && correctionSpans.isEmpty()) {
+                // primeiro "não, 90": intermediário da cadeia
+            }
+            long v = parseMoneyToken(m.group(1));
+            if (scan.correctionCents > 0) {
+                scan.correctionChain.add(scan.correctionCents);
+            }
+            scan.correctionCents = v;
+            scan.correctionPos = m.start();
+            correctionSpans.add(new int[]{m.start(), m.end()});
+        }
+        for (int[] span : correctionSpans) t = maskRange(t, span[0], span[1]);
+        scan.globalCancel = isGlobalCancel(t);
+        // exclusividade: "só registra a farmácia", "registra só o mercado"
+        m = Pattern.compile(
+                "\\b(?:so|somente|apenas)\\s+(?:registra|registre|lanca|lance"
+                + "|anota|adiciona|coloca)\\s+(?:a\\s+|o\\s+|as\\s+|os\\s+)?"
+                + "([a-z ]{3,30})"
+                + "|\\b(?:registra|registre|lanca|lance|anota|adiciona|coloca)"
+                + "\\s+(?:so|somente|apenas)\\s+(?:a\\s+|o\\s+|as\\s+|os\\s+)?"
+                + "([a-z ]{3,30})").matcher(t);
+        if (m.find()) {
+            String target = m.group(1) != null ? m.group(1) : m.group(2);
+            List<CatHit> targetCats = categoryHits(target);
+            scan.exclusive = true;
+            if (!targetCats.isEmpty()) {
+                scan.exclusiveCategory = targetCats.get(0).category;
+                scan.exclusiveLabel = targetCats.get(0).label;
+            }
+            List<MoneyHit> targetMoney = moneyHits(target);
+            if (!targetMoney.isEmpty()) {
+                scan.exclusiveCents = targetMoney.get(0).cents;
+            }
+            t = maskRange(t, m.start(), m.end());
+        }
+        scan.masked = t;
+        return scan;
+    }
+
+    /**
+     * Hipótese explícita vira simulação: cenário calculado, nenhuma
+     * proposta de lançamento. "Posso gastar?" continua consulta de
+     * viabilidade do caminho normal, não simulação estruturada.
+     */
+    /** Cancelamento global, detectado no texto sem máscara. */
+    static boolean isGlobalCancel(String t) {
+        return Pattern.compile(
+                "\\bnao\\s+(?:registra|registre|registrar|lanca|lance|lancar"
+                + "|anota|anote|adiciona|adicione|coloca|coloque)\\s+"
+                + "(?:nada|nenhum|nenhuma|nenhum\\s+dos\\s+dois"
+                + "|nenhuma\\s+das\\s+duas|nenhum\\s+deles|nenhuma\\s+delas)\\b"
+                + "|\\b(?:cancela|desconsidera)\\s+(?:tudo|todos|todas|os\\s+dois|as\\s+duas)\\b")
+                .matcher(t).find();
+    }
+
+    static boolean isSimulation(String t) {
+        return Pattern.compile(
+                "\\b(?:simula|simule|simulando|simulacao|hipoteticamente"
+                + "|supondo|imaginando\\s+que|finge\\s+que)\\b"
+                + "|\\b(?:se\\s+eu|caso\\s+eu|e\\s+se\\s+eu)\\s+"
+                + "(?:gastar|pagar|comprar|receber|guardar|devolver|for)\\b")
+                .matcher(t).find();
+    }
+
+    static String maskSimulationMarkers(String t) {
+        Matcher m = Pattern.compile(
+                "\\b(?:simula|simule|simulando|simulacao|hipoteticamente"
+                + "|supondo|imaginando\\s+que|finge\\s+que|se\\s+eu|caso\\s+eu"
+                + "|e\\s+se\\s+eu)\\b").matcher(t);
+        String out = t;
+        while (m.find()) out = maskRange(out, m.start(), m.end());
+        return out;
+    }
+
     public static Result parse(String message) {
-        return parse(message, ResolveMode.NONE);
+        return parse(message, ResolveMode.NONE, System.currentTimeMillis());
+    }
+
+    public static Result parse(String message, ResolveMode resolveMode) {
+        return parse(message, resolveMode, System.currentTimeMillis());
     }
 
     /**
@@ -1113,15 +1627,23 @@ public class InformalFinance {
      * categoria num lançamento só, "separado" lança os dois separados.
      * É a resposta do usuário ao esclarecimento, nunca chute do parser.
      */
-    public static Result parse(String message, ResolveMode resolveMode) {
+    public static Result parse(String message, ResolveMode resolveMode,
+            long nowMs) {
         if (resolveMode == null) resolveMode = ResolveMode.NONE;
         Result r = new Result();
         if (message == null) return r;
+        if (message.length() > 10000) {
+            r.handled = true;
+            r.ambiguityKind = AmbiguityKind.VALOR_SEM_CONTEXTO;
+            r.ambiguityDetail = "mensagem longa demais";
+            return r;
+        }
         r.normalized = expandAbbreviations(message);
         String t = plain(message);
         t = removeCourtesy(t, r);
         if (t.isEmpty()) return r;
-        if (bypass(t)) return r;
+        r.simulation = isSimulation(t);
+        if (!r.simulation && bypass(t)) return r;
 
         List<Span> qSpans = questionSpans(t);
         for (Span s : qSpans) {
@@ -1160,6 +1682,10 @@ public class InformalFinance {
         actionText = (" " + actionText + " ")
                 .replaceAll("\\s+(e mais|mais|tambem|ai|entao|depois(?!\\s+de\\s+amanha))\\s+", " ")
                 .replaceAll("\\s+", " ").trim();
+        if (r.simulation) {
+            actionText = maskSimulationMarkers(actionText)
+                    .replaceAll("\\s+", " ").trim();
+        }
 
         // negação/cancelamento/já registrado: cláusula mascarada
         // não gera ação nem rouba categoria/verbo da ação vizinha;
@@ -1173,9 +1699,35 @@ public class InformalFinance {
         }
         String masked = maskSpans(actionText, barriers);
         // data explícita mascarada: "05/12" não vira valor 5 e 12
-        List<TimeHit> dates = explicitDateHits(masked);
+        List<TimeHit> dates = explicitDateHits(masked, nowMs);
         String masked2 = maskSpans(masked, dates);
-        List<TimeHit> timeHits = timeHits(masked2, dates);
+        List<TimeHit> timeHits = timeHits(masked2, dates, nowMs);
+        // entidades: quantidade/horário/percentual/prazo/identificador
+        // saem antes de virar valor; parcela e autocorreção estruturadas
+        EntityScan scan = scanEntities(masked2);
+        masked2 = scan.masked;
+        // cláusula de supressão vem mascarada em masked2: o escopo
+        // global é lido do texto de ação original
+        if (isGlobalCancel(actionText)) scan.globalCancel = true;
+        if (scan.cancelIndex == -2) {
+            Matcher sel = Pattern.compile(
+                    "\\b(?:esquece|cancela|apaga|remove|desconsidera)\\s+"
+                    + "(?:so\\s+)?(?:o\\s+|a\\s+)?"
+                    + "(primeiro|primeira|segundo|segunda|terceiro|terceira|ultimo|ultima)\\b")
+                    .matcher(actionText);
+            if (sel.find()) {
+                String w = sel.group(1);
+                scan.cancelIndex = w.startsWith("primeir") ? 0
+                        : w.startsWith("segund") ? 1
+                        : w.startsWith("terceir") ? 2 : -1;
+            }
+        }
+        if (!scan.alreadyFirst && Pattern.compile(
+                "\\bja\\s+(?:lancei|registrei|anotei)\\s+o\\s+primeiro\\b")
+                .matcher(actionText).find()) {
+            scan.alreadyFirst = true;
+        }
+        if (scan.globalCancel) r.cancelled = true;
 
         // saldo citado não é lançamento: "estou com 300 paguei 45"
         Matcher balance = Pattern.compile(
@@ -1209,6 +1761,11 @@ public class InformalFinance {
         List<MoneyHit> suppressedRefs = new ArrayList<MoneyHit>();
         for (Clause clause : clauses) {
             String clauseText = actionText.substring(clause.start, clause.end);
+            if (scan.cancelIndex != -2
+                    && clauseText.matches(".*\\b(primeiro|primeira|segundo"
+                            + "|segunda|terceiro|terceira|ultimo|ultima)\\b.*")) {
+                continue;
+            }
             List<MoneyHit> refs = moneyHits(clauseText);
             for (MoneyHit ref : refs) {
                 ref.start += clause.start;
@@ -1304,10 +1861,111 @@ public class InformalFinance {
                 }
             }
         }
+        if (scan.globalCancel) {
+            // "não registra nada/nenhum dos dois": nenhuma ação pendente,
+            // e cada valor suprimido é nomeado, nunca silencioso
+            for (MoneyHit cand : mainMonies) {
+                if (suppressedMain.contains(cand)) continue;
+                suppressedMain.add(cand);
+                CatHit candCat = nearestCat(masked2, cats, cand);
+                r.suppressedValues.add(cand.cents);
+                r.suppressedLabels.add(candCat != null ? candCat.label : "");
+            }
+        }
         r.suppressedCount = r.suppressedValues.size();
         List<MoneyHit> monies = new ArrayList<MoneyHit>();
         for (MoneyHit h : mainMonies) {
             if (!suppressedMain.contains(h)) monies.add(h);
+        }
+        // "2 camisetas de 30 cada": total = quantidade x unitário
+        if (scan.eachQty > 1 && scan.eachCents > 0) {
+            for (MoneyHit h : monies) {
+                if (h.cents == scan.eachCents) {
+                    h.cents = scan.eachCents * scan.eachQty;
+                    break;
+                }
+            }
+        }
+        // metade/percentual de valor citado escala o lançamento
+        if (scan.scaleNum > 0) {
+            for (MoneyHit h : monies) {
+                if (h.start >= scan.scalePos) {
+                    h.cents = (h.cents * scan.scaleNum + scan.scaleDen / 2)
+                            / scan.scaleDen;
+                    break;
+                }
+            }
+        }
+        // seleção posicional e exceção, com suprimido nomeado
+        if (scan.cancelIndex != -2 && !monies.isEmpty()) {
+            int idx = scan.cancelIndex < 0 ? monies.size() - 1
+                    : Math.min(scan.cancelIndex, monies.size() - 1);
+            MoneyHit target = monies.remove(idx);
+            CatHit targetCat = nearestCat(masked2, cats, target);
+            r.suppressedValues.add(target.cents);
+            r.suppressedLabels.add(targetCat != null ? targetCat.label : "");
+            r.cancelled = true;
+            r.suppressedCount = r.suppressedValues.size();
+        }
+        if (scan.alreadyFirst && monies.size() > 1) {
+            MoneyHit target = monies.remove(0);
+            CatHit targetCat = nearestCat(masked2, cats, target);
+            r.suppressedValues.add(target.cents);
+            r.suppressedLabels.add(targetCat != null ? targetCat.label : "");
+            r.alreadyRegistered = true;
+            r.suppressedCount = r.suppressedValues.size();
+        }
+        if (scan.exceptCategory != null) {
+            List<MoneyHit> keptExcept = new ArrayList<MoneyHit>();
+            for (MoneyHit cand : monies) {
+                CatHit candCat = nearestCat(masked2, cats, cand);
+                if (candCat != null
+                        && scan.exceptCategory.equals(candCat.category)) {
+                    r.suppressedValues.add(cand.cents);
+                    r.suppressedLabels.add(candCat.label);
+                } else {
+                    keptExcept.add(cand);
+                }
+            }
+            monies = keptExcept;
+            r.cancelled = true;
+            r.suppressedCount = r.suppressedValues.size();
+        }
+        if (scan.exclusive && !monies.isEmpty()) {
+            // "só registra a farmácia": só o alvo fica pendente, o
+            // resto é suprimido com sinal explícito
+            List<MoneyHit> kept = new ArrayList<MoneyHit>();
+            for (MoneyHit cand : monies) {
+                CatHit candCat = nearestCat(masked2, cats, cand);
+                boolean match = (scan.exclusiveCategory != null
+                        && candCat != null
+                        && scan.exclusiveCategory.equals(candCat.category))
+                        || (scan.exclusiveCents > 0
+                        && cand.cents == scan.exclusiveCents
+                        && scan.exclusiveCategory == null);
+                if (match) {
+                    kept.add(cand);
+                } else {
+                    r.suppressedValues.add(cand.cents);
+                    r.suppressedLabels.add(candCat != null
+                            ? candCat.label : "");
+                }
+            }
+            if (kept.isEmpty()) {
+                r.handled = true;
+                r.ambiguityKind = AmbiguityKind.CATEGORIA;
+                r.ambiguityDetail = scan.exclusiveLabel != null
+                        ? scan.exclusiveLabel : "";
+                for (MoneyHit cand : monies) {
+                    r.ambiguityValues.add(cand.cents);
+                }
+                r.suppressedCount = r.suppressedValues.size();
+                for (MoneyHit cand : monies) r.allValues.add(cand.cents);
+                return r;
+            }
+            monies = kept;
+            r.cancelled = true;
+            r.suppressedCount = r.suppressedValues.size();
         }
         // todo valor citado aparece: ação, suprimido ou ambiguidade
         List<MoneyHit> allMonies = new ArrayList<MoneyHit>(mainMonies);
@@ -1316,7 +1974,44 @@ public class InformalFinance {
             public int compare(MoneyHit a, MoneyHit b) { return a.start - b.start; }
         });
         for (MoneyHit h : allMonies) r.allValues.add(h.cents);
+        if (scan.correctionCents > 0) r.allValues.add(scan.correctionCents);
         if (r.statedBalanceCents > 0) r.allValues.add(0, r.statedBalanceCents);
+
+        if (scan.percentNoBase && monies.isEmpty()) {
+            r.handled = true;
+            r.ambiguityKind = AmbiguityKind.VALOR_SEM_CONTEXTO;
+            r.ambiguityDetail = "percentual sem base";
+            return r;
+        }
+        if (scan.zeroValue && monies.isEmpty() && r.questions.isEmpty()) {
+            r.handled = true;
+            r.ambiguityKind = AmbiguityKind.VALOR_SEM_CONTEXTO;
+            r.ambiguityDetail = "valor zero";
+            return r;
+        }
+        // data explícita que não existe: pergunta, nunca desloca o dia
+        for (TimeHit h : dates) {
+            if (!h.invalid) continue;
+            r.handled = true;
+            r.ambiguityKind = AmbiguityKind.DATA_INVALIDA;
+            r.ambiguityDetail = h.text;
+            for (MoneyHit cand : monies) r.ambiguityValues.add(cand.cents);
+            return r;
+        }
+        // parcela sem resolução: nunca registrar a contagem nem chutar
+        // se é total ou uma parcela
+        if (scan.parcelCount > 0 && resolveMode == ResolveMode.NONE
+                && !monies.isEmpty()) {
+            r.handled = true;
+            r.ambiguityKind = AmbiguityKind.PARCELAS;
+            r.ambiguityDetail = scan.parcelCount + "x";
+            r.ambiguityValues.add(scan.parcelCents > 0
+                    ? scan.parcelCents : monies.get(0).cents);
+            if (scan.parcelTotalCents > 0) {
+                r.ambiguityValues.add(scan.parcelTotalCents);
+            }
+            return r;
+        }
 
         // pergunta pura ou lista de categorias em pergunta: caminho normal
         boolean hasActionVerb = false;
@@ -1410,7 +2105,7 @@ public class InformalFinance {
             Action a = new Action();
             a.cents = money.cents;
             a.position = money.start;
-            applyTime(a, masked2, money, timeAssignments.get(mi), timeHits);
+            applyTime(a, masked2, money, timeAssignments.get(mi), timeHits, nowMs);
             a.source = money.raw;
 
             boolean pairStartsNew = bestCat != null && bestCat.end <= money.start
@@ -1420,6 +2115,7 @@ public class InformalFinance {
                     && previous != null && verb.start < previous.position)) {
                 a.type = verb.type;
                 a.income = verb.income;
+                a.verbWord = verb.word;
                 if (verb.type == ActionType.COMMAND) {
                     if (bestCat == null) {
                         r.handled = true;
@@ -1520,7 +2216,7 @@ public class InformalFinance {
                     List<MoneyHit> one = new ArrayList<MoneyHit>();
                     one.add(anchor);
                     applyTime(a, masked2, anchor,
-                            assignTimes(masked2, one, timeHits).get(0), timeHits);
+                            assignTimes(masked2, one, timeHits).get(0), timeHits, nowMs);
                     r.actions.add(a);
                     break;
                 }
@@ -1531,8 +2227,74 @@ public class InformalFinance {
             }
         }
 
+        // autocorreção: o valor corrigido substitui o da ação alvo,
+        // categoria e direção preservadas, valor antigo nomeado
+        if (scan.correctionCents > 0 && !r.actions.isEmpty()) {
+            Action target = null;
+            for (Action a : r.actions) {
+                if (a.position < scan.correctionPos
+                        && (target == null
+                        || a.position > target.position)) target = a;
+            }
+            if (target == null) target = r.actions.get(r.actions.size() - 1);
+            for (Long intermediate : scan.correctionChain) {
+                r.suppressedValues.add(intermediate);
+                r.suppressedLabels.add(target.description);
+            }
+            r.suppressedValues.add(target.cents);
+            r.suppressedLabels.add(target.description);
+            r.suppressedCount = r.suppressedValues.size();
+            target.cents = scan.correctionCents;
+            r.corrected = true;
+            r.negated = true;
+        }
+        // "não foi 50 no mercado, foi 30": a correção herda a categoria
+        // da cláusula negada em vez de cair em Outros
+        for (Action a : r.actions) {
+            if (!"Outros".equals(a.category)) continue;
+            for (Clause clause : clauses) {
+                if (clause.kind != SUPPRESS_NEGATED
+                        || clause.end > a.position) continue;
+                List<CatHit> clauseCats = categoryHits(
+                        actionText.substring(clause.start, clause.end));
+                if (!clauseCats.isEmpty()) {
+                    a.setCategory(clauseCats.get(0).category);
+                    a.description = clauseCats.get(0).label;
+                }
+            }
+        }
+        // devolução/estorno: direção pelo sujeito, nunca duas entradas
+        for (Action a : r.actions) {
+            if ("devolvi".equals(a.verbWord) || "devolver".equals(a.verbWord)) {
+                a.income = false;
+                if ("Outros".equals(a.category)) a.description = "Devolução";
+            } else if ("devolveram".equals(a.verbWord)
+                    || "reembolsaram".equals(a.verbWord)
+                    || "estornaram".equals(a.verbWord)
+                    || "ressarciram".equals(a.verbWord)) {
+                a.income = true;
+                a.type = ActionType.INCOME;
+                if ("Entrada pelo Bibo".equals(a.description)) {
+                    a.description = "Reembolso";
+                }
+            }
+            // parcela resolvida pelo usuário: soma = total,
+            // separado = uma parcela; contagem nunca é valor
+            if (scan.parcelCount > 0 && resolveMode != ResolveMode.NONE
+                    && a.cents == (scan.parcelTotalCents > 0
+                    ? scan.parcelTotalCents : scan.parcelCents)) {
+                a.installments = scan.parcelCount;
+                if (resolveMode == ResolveMode.SUM
+                        && scan.parcelTotalCents < 0) {
+                    a.cents = scan.parcelCents * scan.parcelCount;
+                } else if (resolveMode == ResolveMode.SEPARATE
+                        && scan.parcelTotalCents > 0) {
+                    a.cents = scan.parcelCents;
+                }
+            }
+        }
         if (!r.actions.isEmpty() || r.hasAmbiguity()
-                || r.hasSuppressed()) r.handled = true;
+                || r.hasSuppressed() || r.simulation) r.handled = true;
         return r;
     }
 }

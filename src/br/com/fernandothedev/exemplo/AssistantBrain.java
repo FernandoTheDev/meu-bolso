@@ -791,12 +791,20 @@ public class AssistantBrain {
 
     // ---- período (valores existentes; não inventar novos aqui) ----
     static void extractPeriod(Entities e, String norm, String plain) {
-        if (norm.contains(" ontem ")) e.period = PeriodKind.ONTEM;
+        if (norm.contains(" semana retrasada ")) e.period = PeriodKind.SEMANA_RETRASADA;
+        else if (norm.contains(" mes retrasado ")) e.period = PeriodKind.MES_RETRASADO;
+        else if (norm.contains(" 7 dias ") || norm.contains(" sete dias ")) e.period = PeriodKind.DIAS_7;
+        else if (norm.contains(" 15 dias ") || norm.contains(" quinze dias ")) e.period = PeriodKind.DIAS_15;
+        else if (norm.contains(" 60 dias ") || norm.contains(" sessenta dias ")) e.period = PeriodKind.DIAS_60;
+        else if (norm.contains(" 90 dias ") || norm.contains(" noventa dias ")) e.period = PeriodKind.DIAS_90;
+        else if (norm.contains(" 365 dias ")) e.period = PeriodKind.DIAS_365;
+        else if (norm.contains(" ontem ")) e.period = PeriodKind.ONTEM;
         else if (norm.contains(" hoje ")) e.period = PeriodKind.HOJE;
         else if (norm.contains(" semana passada ") || norm.contains(" ultima semana ")) e.period = PeriodKind.SEMANA_PASSADA;
         else if (norm.contains(" essa semana ") || norm.contains(" nesta semana ")) e.period = PeriodKind.SEMANA;
         else if (norm.contains(" mes passado ") || norm.contains(" mes anterior ")) e.period = PeriodKind.MES_PASSADO;
         else if (norm.contains(" 30 dias ") || norm.contains(" trinta dias ")) e.period = PeriodKind.DIAS_30;
+        else if (norm.contains(" ano passado ")) e.period = PeriodKind.ANO_PASSADO;
         else if (norm.contains(" esse ano ") || norm.contains(" este ano ")) e.period = PeriodKind.ANO;
         else {
             for (int i = 0; i < MONTH_NAMES.length; i++) {

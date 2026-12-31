@@ -123,6 +123,9 @@ enum AmbiguityKind {
     VALOR_SEM_CONTEXTO(4, "valor_sem_contexto"),
     CAIXINHA(5, "caixinha"),
     FIXO_VALOR(6, "fixo_valor"),
+    DATA_INVALIDA(7, "data_invalida"),
+    DATA_IMPRECISA(8, "data_imprecisa"),
+    PARCELAS(9, "parcelas"),
     UNKNOWN(99, "");
     public final int code; public final String key;
     AmbiguityKind(int code, String key) { this.code = code; this.key = key; }
@@ -406,7 +409,11 @@ enum CalcKey {
 enum PeriodKind {
     NONE(0, ""), HOJE(1, "hoje"), ONTEM(2, "ontem"), SEMANA(3, "semana"),
     SEMANA_PASSADA(4, "semana_passada"), MES(5, "mes"), MES_PASSADO(6, "mes_passado"),
-    DIAS_30(7, "30dias"), ANO(8, "ano"), MES_NOMEADO(9, "mes_nome"), UNKNOWN(99, "");
+    DIAS_30(7, "30dias"), ANO(8, "ano"), MES_NOMEADO(9, "mes_nome"),
+    SEMANA_RETRASADA(10, "semana_retrasada"), MES_RETRASADO(11, "mes_retrasado"),
+    DIAS_7(12, "7dias"), DIAS_15(13, "15dias"), DIAS_60(14, "60dias"),
+    DIAS_90(15, "90dias"), DIAS_365(16, "365dias"), ANO_PASSADO(17, "ano_passado"),
+    UNKNOWN(99, "");
     public final int code; public final String key;
     PeriodKind(int code, String key) { this.code = code; this.key = key; }
     public static PeriodKind fromKey(String key) {
