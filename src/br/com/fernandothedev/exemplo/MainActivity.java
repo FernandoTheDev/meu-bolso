@@ -1852,7 +1852,7 @@ public class MainActivity extends Activity {
         setContentView(shell);
         // carrega os modelos locais fora da thread principal (classificador + GRU)
         new Thread(new Runnable() {
-            public void run() { brain(); generative(); }
+            public void run() { brain(); generative(); biboIntents(); }
         }).start();
         shell.requestApplyInsets();
         shellReady = true;
@@ -2944,6 +2944,13 @@ public class MainActivity extends Activity {
     void confirmSheet(final int iconRes, final String title, final String desc,
                       final String confirmLabel, final boolean destructive,
                       final Runnable onConfirm) {
+        confirmSheet(iconRes, title, desc, confirmLabel, destructive,
+                onConfirm, null);
+    }
+
+    void confirmSheet(final int iconRes, final String title, final String desc,
+                      final String confirmLabel, final boolean destructive,
+                      final Runnable onConfirm, final Runnable onCancel) {
         openSheet(new SheetBuilder() {
             public void build(LinearLayout sheet) {
                 sheet.addView(iconBadge(iconRes,
@@ -2969,7 +2976,7 @@ public class MainActivity extends Activity {
                 addSpace(sheet, 4);
                 Button cancel = bigButton("Cancelar", 2);
                 cancel.setOnClickListener(new View.OnClickListener() {
-                    public void onClick(View v) { closeSheet(null); }
+                    public void onClick(View v) { closeSheet(onCancel); }
                 });
                 sheet.addView(cancel, lp(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -5824,6 +5831,7 @@ public class MainActivity extends Activity {
     // ---------- assistente: mini modelo local (AssistantBrain) ----------
     AssistantBrain brain;
     GenerativeBrain generativeBrain;
+    BiboIntentEngine biboIntents;
     String lastIntent = null;
     AssistantBrain.Entities lastEntities = null;
     // v13: autonomia — anti-repetição, clarificação, aprendizado pessoal
@@ -5853,6 +5861,78 @@ public class MainActivity extends Activity {
     GenerativeBrain generative() {
         if (generativeBrain == null) generativeBrain = new GenerativeBrain(getAssets());
         return generativeBrain;
+    }
+
+    BiboIntentEngine biboIntents() {
+        if (biboIntents == null) biboIntents = new BiboIntentEngine(getAssets());
+        return biboIntents;
+    }
+
+    /**
+     * 1.5.0: segundo cérebro de intenções do Bibo. Só responde quando a
+     * classificação nova está confiante e com margem, para nunca roubar
+     * pergunta que o caminho antigo já respondia certo. Números vêm de
+     * BiboPowers/BiboCalc sobre os dados reais, nunca do modelo.
+     */
+    String expansionAnswer(String q, String norm) {
+        BiboIntentEngine.Intent hit = biboIntents().classify(q);
+        if (hit == null || hit.margin < 0.35 || hit.score < 1.2) return null;
+        // conceito x calculadora: número na pergunta pede conta,
+        // "o que é" pede explicação.
+        boolean hasNumber = q.matches(".*\\d.*");
+        if (hit.handler.startsWith("calc:") && !hasNumber
+                && (norm.startsWith("o que e") || norm.contains("conceito"))) return null;
+        String ans = null;
+        if (hit.handler.startsWith("power:")) {
+            ans = BiboPowers.answer(hit.handler.substring(6), biboContext(), q);
+        } else if (hit.handler.startsWith("calc:")) {
+            ans = BiboCalc.answer(hit.handler.substring(5), q);
+        } else if (hit.answer != null && !hit.answer.isEmpty()) {
+            ans = hit.answer;
+        }
+        if (ans == null) return null;
+        lastIntent = hit.name;
+        return ans;
+    }
+
+    BiboPowers.Context biboContext() {
+        BiboPowers.Context ctx = new BiboPowers.Context();
+        ctx.now = System.currentTimeMillis();
+        for (Tx t : txs) {
+            BiboPowers.Entry e = new BiboPowers.Entry(t.income, t.cents, t.ts,
+                    t.desc, t.cat, authorName(t), t.kind, countable(t));
+            e.account = t.accountId;
+            ctx.entries.add(e);
+        }
+        for (FixedCost fc : fixedCosts) {
+            ctx.fixed.add(new BiboPowers.Fixed(fc.name, fc.cents, fc.day,
+                    fixedPaidThisMonth(fc)));
+        }
+        for (Box bx : boxes) {
+            ctx.goals.add(new BiboPowers.Goal(bx.name, boxSaved(bx),
+                    bx.target, bx.deadlineTs));
+        }
+        ctx.budgets.putAll(features().budgets);
+        long balance = 0;
+        for (BolsoFeatures.Account ac : features().accounts)
+            balance += features().accountBalance(ac.id);
+        ctx.accountsBalance = balance;
+        long invoices = 0, available = 0, limit = 0;
+        for (BolsoFeatures.CreditCard card : features().cards) {
+            invoices += features().currentInvoiceTotal(card);
+            available += features().cardAvailable(card);
+            limit += card.limitCents;
+        }
+        ctx.invoicesTotal = invoices;
+        ctx.limitAvailable = available;
+        ctx.limitTotal = limit;
+        long future = 0;
+        for (BolsoFeatures.Installment in : features().installments)
+            if (!in.paid) future += in.cents;
+        ctx.futureInstallments = future;
+        ctx.memories = memories.size();
+        for (MemoryItem mi : activeMemories()) ctx.plans.add(mi.title);
+        return ctx;
     }
 
     void savePersonalLearning() {
@@ -5984,6 +6064,113 @@ public class MainActivity extends Activity {
         pendingCat = null;
         pendingDesc = null;
         pendingRef = null;
+    }
+
+    // 1.6.0: fila de confirmações quando uma mensagem traz mais de um
+    // comando ("adiciona 50 de mercado e guarda 100 na caixinha"):
+    // cada ação confirma no seu sheet, em ordem, sem sobrescrever.
+    final List<Object[]> pendingActionQueue = new ArrayList<Object[]>();
+    boolean inMultiIntent = false;
+
+    Object[] snapshotPendingAction() {
+        return new Object[]{pendingActionType, pendingCents, pendingTs,
+                pendingCat, pendingDesc, pendingRef};
+    }
+
+    void restorePendingAction(Object[] s) {
+        pendingActionType = (String) s[0];
+        pendingCents = (Long) s[1];
+        pendingTs = (Long) s[2];
+        pendingCat = (String) s[3];
+        pendingDesc = (String) s[4];
+        pendingRef = (String) s[5];
+    }
+
+    /** Depois de confirmar/cancelar um sheet, mostra o próximo da fila. */
+    Runnable nextQueuedAction() {
+        return new Runnable() {
+            public void run() {
+                if (pendingActionQueue.isEmpty()) return;
+                restorePendingAction(pendingActionQueue.remove(0));
+                handler.postDelayed(new Runnable() {
+                    public void run() { showPendingActionSheet(); }
+                }, 350);
+            }
+        };
+    }
+
+    boolean partLooksIntentful(String part) {
+        if (MultiIntent.looksIntentful(part)) return true;
+        try {
+            AssistantBrain.Result r = brain().classify(part);
+            if (r != null && r.confidence >= 0.40) return true;
+        } catch (Exception ignored) { }
+        try {
+            BiboIntentEngine.Intent hit = biboIntents().classify(part);
+            if (hit != null && hit.score >= 1.2 && hit.margin >= 0.35) return true;
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    /**
+     * 1.6.0: mensagem com mais de uma intenção. Segmenta, valida cada
+     * parte, executa em ordem pelo caminho normal (comando continua
+     * pedindo confirmação em sheet, um por vez) e responde tudo numa
+     * resposta só organizada. Parte incerta vira esclarecimento só
+     * daquela parte, sem derrubar o resto. Devolve null quando não é
+     * multi-intenção segura, e aí o caminho único segue intacto.
+     */
+    String multiIntentAnswer(String q) {
+        if (!dialogueStage.isEmpty()) return null;
+        MultiIntent.Segmentation seg = MultiIntent.segment(q);
+        if (seg.parts.size() < 2) return null;
+        List<String> parts = new ArrayList<String>();
+        List<Boolean> intentful = new ArrayList<Boolean>();
+        int good = 0;
+        for (int i = 0; i < seg.parts.size(); i++) {
+            String part = seg.parts.get(i);
+            boolean cont = i > 0 && MultiIntent.isContinuation(part);
+            if (cont) part = MultiIntent.expandContinuation(
+                    seg.parts.get(i - 1), part);
+            boolean ok = cont || partLooksIntentful(part);
+            parts.add(part);
+            intentful.add(ok);
+            if (ok) good++;
+        }
+        if (good < 2) return null;
+
+        List<String> answers = new ArrayList<String>();
+        pendingActionQueue.clear();
+        inMultiIntent = true;
+        try {
+            for (int i = 0; i < parts.size(); i++) {
+                if (!intentful.get(i)) {
+                    answers.add("Essa parte eu não peguei direito: “"
+                            + seg.parts.get(i) + "”. Me fala de outro jeito "
+                            + "que eu respondo essa também.");
+                    continue;
+                }
+                String ans = assistantAnswer(parts.get(i));
+                if (pendingActionType != null) {
+                    pendingActionQueue.add(snapshotPendingAction());
+                    clearPendingAction();
+                }
+                answers.add(ans == null ? "Essa eu não consegui responder."
+                        : ans);
+            }
+        } finally {
+            inMultiIntent = false;
+        }
+        // primeira confirmação volta para o slot que o chat já mostra;
+        // as seguintes esperam na fila, em ordem.
+        if (!pendingActionQueue.isEmpty()) {
+            restorePendingAction(pendingActionQueue.remove(0));
+        }
+        String composed = MultiIntent.compose(answers, seg.truncated);
+        pendingOffer = detectOffer(composed);
+        lastQuestion = q;
+        lastAssistantAnswer = composed;
+        return composed;
     }
 
     boolean isSocialIntent(String intent) {
@@ -6865,8 +7052,9 @@ public class MainActivity extends Activity {
                                 save();
                                 fillMemoryList();
                                 snack("Memória apagada");
+                                nextQueuedAction().run();
                             }
-                        });
+                        }, nextQueuedAction());
             }
         });
         memoryListHost.addView(wipe);
@@ -7727,6 +7915,13 @@ public class MainActivity extends Activity {
             lastAssistantAnswer = ans;
             return ans;
         }
+        // 1.6.0: múltiplas intenções numa mensagem só. Segmenta e
+        // responde parte por parte pelo caminho normal; intenção única
+        // não muda em nada.
+        if (!inMultiIntent) {
+            String multi = multiIntentAnswer(q);
+            if (multi != null) return multi;
+        }
         // 1.0.2: pergunta de motivo ("pq X gastou mais?") responde a
         // causa nos lançamentos, nunca confirmação — antes do
         // comparativo, que via nome + direção e confirmava.
@@ -7762,6 +7957,15 @@ public class MainActivity extends Activity {
             lastQuestion = q;
             lastAssistantAnswer = featureAns;
             return featureAns;
+        }
+        // 1.5.0: intenções novas do Bibo (análise, cálculo, educação,
+        // ajuda e social), só com confiança e margem.
+        String expansion = expansionAnswer(q, norm);
+        if (expansion != null) {
+            pendingOffer = detectOffer(expansion);
+            lastQuestion = q;
+            lastAssistantAnswer = expansion;
+            return expansion;
         }
         // família do erro do print: comparativo por categoria nunca vira dia da semana
         List<String> emptyNames = new ArrayList<String>();
@@ -8587,8 +8791,9 @@ public class MainActivity extends Activity {
                                 bubbleEnterAnim(bubble, false);
                                 scrollChatToBottom();
                             }
+                            nextQueuedAction().run();
                         }
-                    });
+                    }, nextQueuedAction());
             return;
         }
         String title;
@@ -8618,6 +8823,7 @@ public class MainActivity extends Activity {
                     for (FixedCost fc : fixedCosts) {
                         if (fc.id.equals(ref)) { payFixed(fc); break; }
                     }
+                    nextQueuedAction().run();
                     return;
                 }
                 final Tx t;
@@ -8641,8 +8847,9 @@ public class MainActivity extends Activity {
                                 if (overlayOpen) fillBoxList();
                             }
                         });
+                nextQueuedAction().run();
             }
-        });
+        }, nextQueuedAction());
     }
 
     // ---------- análises de tempo (dia da semana, mês, sequência) ----------

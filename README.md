@@ -64,6 +64,15 @@ modelo. Ele também guarda planos que a pessoa menciona na conversa
 (uma viagem, por exemplo) e pode lembrar de acompanhar, se a pessoa
 ativar os lembretes.
 
+Na versão 1.5.0 o Bibo ganhou um segundo cérebro de intenções:
+são 270 intenções no total (65 antigas e 205 novas de análise dos
+dados, calculadoras, educação financeira, ajuda do app e conversa),
+treinadas sobre um espaço combinatório de 114.831.360 exemplos
+sintéticos próprios agregados por estatísticas suficientes, sem dado
+externo novo. O relatório com método, métricas e limites honestos
+está em `training/EXPANSION_REPORT.md`. Os números continuam vindo
+dos dados e de cálculo determinístico, nunca do modelo.
+
 Os scripts de treino e os relatórios ficam na pasta `training/`. As
 fontes dos dados e as licenças de cada uma estão em
 `training/data/SOURCES.md`.

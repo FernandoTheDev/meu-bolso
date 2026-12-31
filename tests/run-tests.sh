@@ -54,3 +54,15 @@ grep -q 'AndroidKeyStore' "$SRC/OpenFinance.java"
 grep -q 'AES/GCM/NoPadding' "$SRC/OpenFinance.java"
 grep -q 'android.permission.INTERNET' "$APP/AndroidManifest.xml"
 echo "open finance: segredo fora do backup, Keystore e permissão presentes"
+
+# Expansao do Bibo: modelo novo, poderes e calculadoras (dezembro exato).
+ANDROID_JAR="${ANDROID_JAR:-$HOME/workspace/tools/android-sdk/platforms/android-34/android.jar}"
+javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
+  "$SRC/Money.java" \
+  "$SRC/AssistantBrain.java" \
+  "$SRC/BiboIntentEngine.java" \
+  "$SRC/BiboCalc.java" \
+  "$SRC/BiboPowers.java" \
+  "$APP/tests/BiboExpansionTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.BiboExpansionTest \
+  "$APP/assets/model/bibo_intents.bin"

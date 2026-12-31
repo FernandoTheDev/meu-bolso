@@ -1,5 +1,61 @@
 # Changelog
 
+## 1.6.0 (versionCode 37) — 2026-12-31
+- Múltiplas intenções numa mensagem só, a pedido do Fernando:
+  "quanto gastei esse mês e qual minha maior categoria?" agora é
+  segmentado (`MultiIntent.java`, lógica pura testável) por conectores
+  ("e", "também", vírgula, ponto, "depois", perguntas encadeadas),
+  cada parte é validada e respondida pelo caminho normal do Bibo
+  (cérebro antigo de 65 intenções, segundo cérebro de 205, comparativo,
+  memória e planos), em ordem, numa resposta só organizada parte por
+  parte. Antes a mensagem inteira era classificada uma vez e as outras
+  intenções eram ignoradas. Continuação curta funciona dentro da
+  mensagem ("quanto gastei hoje e ontem?", "quem gastou mais e a
+  Rayssa?"), parte incerta vira esclarecimento só daquela parte sem
+  derrubar o resto, e há limite de 5 partes com aviso amigável.
+- Comando em mensagem multi-intenção continua pedindo confirmação em
+  sheet, um por vez em ordem, com fila de confirmações: "adiciona 50 de
+  mercado e guarda 100 na caixinha" confirma o gasto e depois a
+  caixinha, sem um sobrescrever o outro. Intenção única, comparativo,
+  memória, planos e confirmações curtas não mudam.
+- Validação: bateria nova `MultiIntentTest` (23 verificações,
+  segmentação de 2, 3 e 4 intenções, mistura de pergunta e comando,
+  continuação, não-quebra de intenção única e de lista de coisas) e
+  validação amostrada sintética de 20.000 mensagens combinando
+  intenções reais, segmentação exata em 100% da amostra. Dezembro
+  intacto: R$ 2.981,75 / R$ 2.346,15 / R$ 635,60.
+
+## 1.5.0 (versionCode 36) — 2026-12-31
+- Expansão massiva de intenções do Bibo, a pedido do Fernando no
+  mesmo dia em que a 1.4.0 foi testada no aparelho: de 65 para 270
+  intenções. O segundo cérebro (`BiboIntentEngine.java` +
+  `assets/model/bibo_intents.bin`, 476.744 bytes) cobre 205 intenções
+  novas: análise determinística dos dados reais (médias, mediana,
+  ticket médio, frequência, recorrentes e assinaturas detectadas,
+  gasto formiga, anomalias, categoria que subiu/caiu, taxa de
+  poupança, reserva em meses, projeções, cenários, orçamento,
+  dívida, fatura, limite, parcelas, vencimentos, Pix, taxas,
+  rendimentos, estornos, duplicados, por pessoa, melhor/pior mês,
+  sequência sem gastar, nota de saúde financeira), calculadoras com
+  os números da pergunta (porcentagem, desconto, juros simples e
+  compostos, parcela, dividir conta, salário por dia/hora, meta,
+  reserva, preço de freela, margem, equilíbrio, regra dos 72),
+  educação financeira em primeira pessoa, ajuda/comandos do app e
+  conversa social do Bibo.
+- Dados: espaço combinatório de 114.831.360 exemplos sintéticos
+  próprios (861.235.200 tokens estimados), agregados por estatísticas
+  suficientes em vez de iterados um a um; método e limites em
+  `training/EXPANSION_REPORT.md`. Nenhum dado externo novo, nenhuma
+  licença nova. Validação: held-out amostrado de moldes distintos
+  95,54% (78.345/82.000) e bateria manual 49/49. O modelo generativo
+  continua o mesmo de cerca de 802 mil parâmetros; números das
+  respostas vêm dos dados e de cálculo, nunca de geração.
+- O caminho antigo do assistente não muda: o cérebro novo só responde
+  com confiança e margem, depois das guardas existentes, então
+  comparativos, memória, planos e os totais de dezembro
+  (R$ 2.981,75 / R$ 2.346,15 / R$ 635,60) seguem intactos, com teste
+  de regressão novo (`BiboExpansionTest`, 24 verificações).
+
 ## 1.4.0 (versionCode 35) — 2026-12-31
 - Bibo vivo de verdade, a pedido do Fernando: novo sistema de
   animação com máquina de estados e mistura contínua de pose
