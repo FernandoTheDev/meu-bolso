@@ -128,3 +128,16 @@ javac -encoding UTF-8 -d "$OUT" \
   "$SRC/InformalFinance.java" \
   "$APP/tests/FuzzBatteries.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.FuzzBatteries
+
+# 1.9.0: classificador unificado, frame, fatos e protótipos.
+javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
+  "$SRC/Types.java" \
+  "$SRC/AssistantBrain.java" \
+  "$SRC/BiboNormalize.java" \
+  "$SRC/BiboUnified.java" \
+  "$SRC/BiboFrame.java" \
+  "$SRC/BiboFactCheck.java" \
+  "$SRC/BiboPrototypes.java" \
+  "$APP/tests/BiboUnifiedTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.BiboUnifiedTest \
+  "$APP/assets/model/bibo_unified.bin"
