@@ -24,15 +24,23 @@ public class BiboIntentEngine {
 
     public static class Intent {
         public String name;
-        public String handler;
+        public String handler; // bruto do asset (borda)
+        public HandlerKind handlerKind = HandlerKind.UNKNOWN;
+        public PowerKey powerKey = PowerKey.UNKNOWN;
+        public CalcKey calcKey = CalcKey.UNKNOWN;
         public String label;
         public String answer;
         public double score;
         public double margin;
+        public double coverage;      // features da frase no vocabulário
+        public double positiveRatio; // das casadas, quantas pesam a favor
     }
 
     static class Def {
         String name, handler, label, answer;
+        HandlerKind handlerKind = HandlerKind.UNKNOWN;
+        PowerKey powerKey = PowerKey.UNKNOWN;
+        CalcKey calcKey = CalcKey.UNKNOWN;
         float scale;
         int[] featIds;
         byte[] weights;
@@ -77,6 +85,16 @@ public class BiboIntentEngine {
             Def d = new Def();
             d.name = readUtf(in);
             d.handler = readUtf(in);
+            // handler vira enum uma vez no carregamento, nunca por pergunta
+            if (d.handler.startsWith("power:")) {
+                d.handlerKind = HandlerKind.POWER;
+                d.powerKey = PowerKey.fromKey(d.handler.substring(6));
+            } else if (d.handler.startsWith("calc:")) {
+                d.handlerKind = HandlerKind.CALC;
+                d.calcKey = CalcKey.fromKey(d.handler.substring(5));
+            } else if (d.handler.startsWith("text")) {
+                d.handlerKind = HandlerKind.TEXT;
+            }
             d.label = readUtf(in);
             d.answer = readUtf(in);
             d.scale = in.readFloat();
@@ -110,6 +128,24 @@ public class BiboIntentEngine {
 
     public int intentCount() { return defs.size(); }
 
+    /** Definição por nome (arbitragem unificada escolhe, motor responde). */
+    public Intent byName(String name) {
+        if (!loaded || name == null) return null;
+        for (Def d : defs) {
+            if (!d.name.equals(name)) continue;
+            Intent r = new Intent();
+            r.name = d.name;
+            r.handler = d.handler;
+            r.handlerKind = d.handlerKind;
+            r.powerKey = d.powerKey;
+            r.calcKey = d.calcKey;
+            r.label = d.label;
+            r.answer = d.answer;
+            return r;
+        }
+        return null;
+    }
+
     static List<String> features(String norm) {
         List<String> out = new ArrayList<String>();
         if (norm == null || norm.isEmpty()) return out;
@@ -127,11 +163,14 @@ public class BiboIntentEngine {
         if (!loaded) return null;
         String norm = AssistantBrain.normalize(question);
         Map<Integer, Integer> x = new HashMap<Integer, Integer>();
-        for (String f : features(norm)) {
+        List<String> feats = features(norm);
+        for (String f : feats) {
             Integer id = vocab.get(f);
+            // contagem com teto 2: repetição é sinal ("juros sobre
+            // juros"), mas repetir 5x não infla o score sem limite
             if (id != null) {
                 Integer c = x.get(id);
-                x.put(id, c == null ? 1 : c + 1);
+                x.put(id, c == null ? 1 : Math.min(2, c + 1));
             }
         }
         if (x.isEmpty()) return null;
@@ -164,10 +203,26 @@ public class BiboIntentEngine {
         Intent r = new Intent();
         r.name = best.name;
         r.handler = best.handler;
+        r.handlerKind = best.handlerKind;
+        r.powerKey = best.powerKey;
+        r.calcKey = best.calcKey;
         r.label = best.label;
         r.answer = best.answer;
         r.score = bestScore;
         r.margin = bestScore - secondScore;
+        r.coverage = feats.isEmpty() ? 0
+                : (double) x.size() / feats.size();
+        int positive = 0;
+        for (Integer id : x.keySet()) {
+            int lo = 0, hi = best.featIds.length - 1, found = -1;
+            while (lo <= hi) {
+                int mid = (lo + hi) / 2;
+                if (best.featIds[mid] == id) { found = mid; break; }
+                if (best.featIds[mid] < id) lo = mid + 1; else hi = mid - 1;
+            }
+            if (found >= 0 && best.weights[found] > 0) positive++;
+        }
+        r.positiveRatio = x.isEmpty() ? 0 : (double) positive / x.size();
         return r;
     }
 }

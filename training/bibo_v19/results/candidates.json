@@ -1,0 +1,48 @@
+{
+ "emb32": {
+  "dev_acc": 0.9213756031216606,
+  "dev_macro_f1": 0.9239390887863776,
+  "params": 533198,
+  "train_seconds": 425.4
+ },
+ "emb64": {
+  "dev_acc": 0.9390563777079758,
+  "dev_macro_f1": 0.9417390574538493,
+  "params": 2114702,
+  "train_seconds": 810.5
+ },
+ "mlp64": {
+  "dev_acc": 0.8800233153071468,
+  "dev_macro_f1": 0.8877917296081119,
+  "params": 2140302,
+  "train_seconds": 866.6
+ },
+ "lin": {
+  "dev_acc": 0.9488,
+  "dev_macro_f1": 0.9505,
+  "params": 2212110,
+  "train_seconds": 394.8
+ },
+ "cnn": {
+  "dev_acc": 0.8497,
+  "dev_macro_f1": 0.859,
+  "params": 433326,
+  "train_seconds": 260.9
+ },
+ "winner": {
+  "name": "lin",
+  "temperature": 0.7,
+  "asset_bytes": 2250748,
+  "dev_odd_acc": 0.9498056994818653,
+  "dev_odd_macro_f1": 0.9510431560508934
+ },
+ "frozen": {
+  "baseline_acc": 0.7906,
+  "baseline_macro_f1": 0.8109,
+  "unified_acc": 0.9455,
+  "unified_macro_f1": 0.9431,
+  "route_acc": 0.9341,
+  "route_macro_f1": 0.9381,
+  "n": 15987
+ }
+}

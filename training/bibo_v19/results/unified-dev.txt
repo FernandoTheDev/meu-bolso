@@ -1,0 +1,19 @@
+unified loaded=true classes=270 buckets=8192 dim=270 params=2212110
+unified n=30881 acc=0.9489 macroF1=0.9505 classes=270 latMs p50=0.041 p95=0.089 p99=0.165
+unified ECE=0.0073 abstain<0.30=154 (0.005)
+arbitrated-route n=30881 acc=0.9474 macroF1=0.9511 classes=270 latMs p50=0.041 p95=0.089 p99=0.165
+confusion 62 __fora__ -> gasto_fim_de_semana
+confusion 47 __fora__ -> memoria_quantidade
+confusion 46 __fora__ -> fixos_vencimento
+confusion 32 memoria_esquecer -> memoria_listar
+confusion 23 entradas -> gastos_total
+confusion 22 comparar_meses -> comparar_pessoas
+confusion 22 conceito_meta -> conceito_caixinha
+confusion 21 social_piada_nova -> piada
+confusion 20 gastos_total -> entradas
+confusion 19 projecao -> fluxo_caixa
+confusion 18 piada -> plano_compra
+confusion 18 __fora__ -> quem_e_voce
+confusion 18 orcamento_categoria -> frustracao
+confusion 17 economizar -> comparar_categorias
+confusion 17 perdido -> saldo_total_contas

@@ -29,13 +29,13 @@ public final class CategorizerTest {
     }
 
     private static Categorizer.Result classify(String desc, boolean income) {
-        return Categorizer.classify(desc, "", "", "", income, "p1", null);
+        return Categorizer.classify(desc, "", "", 0, income, "p1", null);
     }
 
     private static void testDictionary() {
         checkEq("iFood delivery", "Alimentação/Delivery",
                 classify("MP *IFOOD", false).cat);
-        checkEq("iFood alta confiança", Categorizer.HIGH,
+        checkEq("iFood alta confiança", CatConfidence.HIGH,
                 classify("Pagamento Pix iFood.com Agencia", false).confidence);
         checkEq("Uber transporte", "Transporte",
                 classify("UBER *TRIP SAO PAULO BR", false).cat);
@@ -91,14 +91,14 @@ public final class CategorizerTest {
     private static void testConfidence() {
         Categorizer.Result medium = classify("Salao Exemplo", false);
         checkEq("palavra genérica sugere Beleza", "Beleza", medium.cat);
-        checkEq("confiança média", Categorizer.MEDIUM, medium.confidence);
-        checkEq("origem sugerida", Categorizer.SRC_SUGGESTED, medium.source);
+        checkEq("confiança média", CatConfidence.MEDIUM, medium.confidence);
+        checkEq("origem sugerida", CatSource.SUGGESTED, medium.source);
         Categorizer.Result low = classify("Pix enviado para Maria Oliveira", false);
         checkEq("sem informação fica Outros", "Outros", low.cat);
-        checkEq("confiança baixa", Categorizer.NONE, low.confidence);
+        checkEq("confiança baixa", CatConfidence.NONE, low.confidence);
         Categorizer.Result rent = classify("Aluguel dezembro", false);
         checkEq("aluguel sugere Moradia", "Moradia", rent.cat);
-        checkEq("aluguel é média", Categorizer.MEDIUM, rent.confidence);
+        checkEq("aluguel é média", CatConfidence.MEDIUM, rent.confidence);
     }
 
     private static void testLearning() {
@@ -108,39 +108,39 @@ public final class CategorizerTest {
         Categorizer.learn(learned, "p1", "maria oliveira", "Maria Oliveira",
                 "Beleza", false, true, 1000);
         Categorizer.Result next = Categorizer.classify(
-                "Pix enviado para MARIA OLIVEIRA", "", "", "", false, "p1", learned);
+                "Pix enviado para MARIA OLIVEIRA", "", "", 0, false, "p1", learned);
         checkEq("aprendido aplica nas próximas", "Beleza", next.cat);
-        checkEq("aprendido alta confiança", Categorizer.HIGH, next.confidence);
-        checkEq("origem aprendida", Categorizer.SRC_LEARNED, next.source);
+        checkEq("aprendido alta confiança", CatConfidence.HIGH, next.confidence);
+        checkEq("origem aprendida", CatSource.LEARNED, next.source);
 
         // Modo só sugerir.
         Categorizer.learn(learned, "p1", "maria oliveira", "Maria Oliveira",
                 "Beleza", false, false, 2000);
         Categorizer.Result suggest = Categorizer.classify(
-                "Pix enviado para Maria Oliveira", "", "", "", false, "p1", learned);
-        checkEq("modo sugerir é média", Categorizer.MEDIUM, suggest.confidence);
+                "Pix enviado para Maria Oliveira", "", "", 0, false, "p1", learned);
+        checkEq("modo sugerir é média", CatConfidence.MEDIUM, suggest.confidence);
         checkEq("modo sugerir sugere Beleza", "Beleza", suggest.cat);
 
         // Perfis separados não misturam aprendizado.
         Categorizer.Result otherProfile = Categorizer.classify(
-                "Pix enviado para Maria Oliveira", "", "", "", false, "p2", learned);
+                "Pix enviado para Maria Oliveira", "", "", 0, false, "p2", learned);
         checkEq("outro perfil não herda", "Outros", otherProfile.cat);
 
         // Direção separada: entrada da Maria não vira Beleza.
         Categorizer.Result income = Categorizer.classify(
-                "Pix recebido de Maria Oliveira", "", "", "", true, "p1", learned);
+                "Pix recebido de Maria Oliveira", "", "", 0, true, "p1", learned);
         checkEq("entrada não herda gasto aprendido", "Outros", income.cat);
 
         // Editar e remover.
         Categorizer.learn(learned, "p1", "maria oliveira", "Maria Oliveira",
                 "Saúde", false, true, 3000);
         checkEq("editar troca categoria", "Saúde", Categorizer.classify(
-                "Pix enviado para Maria Oliveira", "", "", "", false, "p1",
+                "Pix enviado para Maria Oliveira", "", "", 0, false, "p1",
                 learned).cat);
         check("remover associação",
                 Categorizer.remove(learned, "p1", "maria oliveira", false));
         checkEq("removida volta a Outros", "Outros", Categorizer.classify(
-                "Pix enviado para Maria Oliveira", "", "", "", false, "p1",
+                "Pix enviado para Maria Oliveira", "", "", 0, false, "p1",
                 learned).cat);
 
         // Persistência JSON ida e volta.
@@ -158,7 +158,7 @@ public final class CategorizerTest {
     private static PluggyImport.Account bank() {
         PluggyImport.Account ac = new PluggyImport.Account();
         ac.id = "acc-bank";
-        ac.type = "BANK";
+        ac.type = PluggyAccountKind.BANK;
         ac.subtype = "CHECKING_ACCOUNT";
         return ac;
     }
@@ -206,7 +206,7 @@ public final class CategorizerTest {
                 page.txs, existing, new HashSet<String>(), "Fernando");
         checkEq("re-sync atualiza o antigo", 1, plan.toUpdate.size());
         PluggyImport.MergedCategory merged = PluggyImport.mergeCategory(
-                "Outros", "", "", false, plan.toUpdate.get(0));
+                "Outros", CatSource.NONE, "", false, plan.toUpdate.get(0));
         checkEq("antigo Outros vira interna no re-sync",
                 "Movimentação interna", merged.cat);
         check("antigo ganha tag interna no re-sync",
@@ -285,9 +285,9 @@ public final class CategorizerTest {
         PluggyImport.Tx incoming = page.txs.get(0);
         // Correção manual sobrevive ao re-sync com valor/descrição novos.
         PluggyImport.MergedCategory merged = PluggyImport.mergeCategory(
-                "Beleza", Categorizer.SRC_MANUAL, "", false, incoming);
+                "Beleza", CatSource.MANUAL, "", false, incoming);
         checkEq("manual preservada no re-sync", "Beleza", merged.cat);
-        checkEq("origem manual preservada", Categorizer.SRC_MANUAL,
+        checkEq("origem manual preservada", CatSource.MANUAL,
                 merged.source);
         // Sugestão dispensada para a mesma categoria é respeitada.
         String json2 = "{\"results\":["
@@ -299,7 +299,7 @@ public final class CategorizerTest {
         checkEq("sugestão guardada", "Beleza", sug.suggestedCat);
         checkEq("sugestão mantém Outros", "Outros", sug.cat);
         PluggyImport.MergedCategory dismissed = PluggyImport.mergeCategory(
-                "Outros", Categorizer.SRC_SUGGESTED, "Beleza", true, sug);
+                "Outros", CatSource.SUGGESTED, "Beleza", true, sug);
         check("dispensada continua dispensada",
                 dismissed.suggestionDismissed);
     }

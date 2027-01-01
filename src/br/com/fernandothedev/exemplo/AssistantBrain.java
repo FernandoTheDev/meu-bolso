@@ -52,20 +52,38 @@ import java.util.regex.Pattern;
  * com intent=null/confiança 0 (o app mostra o fallback dele).
  */
 public class AssistantBrain {
+    // regex recorrentes pré-compiladas (normalize roda por pergunta)
+    static final java.util.regex.Pattern MARKS_PATTERN =
+            java.util.regex.Pattern.compile("\\p{M}");
+    static final java.util.regex.Pattern NON_ALNUM_PATTERN =
+            java.util.regex.Pattern.compile("[^a-z0-9 ]");
+    static final java.util.regex.Pattern NON_ALNUM_SLASH_PATTERN =
+            java.util.regex.Pattern.compile("[^a-z0-9/ ]");
+    static final java.util.regex.Pattern SPACES_PATTERN =
+            java.util.regex.Pattern.compile("\\s+");
+
 
     public static class Result {
-        public String intent;
+        public IntentKind intent = IntentKind.UNKNOWN;
+        public String intentName = ""; // nome bruto do modelo (borda/rótulo)
         public double confidence;
-        public String secondIntent;
+        public IntentKind secondIntent = IntentKind.UNKNOWN;
+        public String secondIntentName = "";
         public double secondConfidence;
-        public String thirdIntent;
+        public IntentKind thirdIntent = IntentKind.UNKNOWN;
+        public String thirdIntentName = "";
         public double thirdConfidence;
+        void setIntent(IntentKind k, String name) { intent = k; intentName = name == null ? "" : name; }
+        void setSecond(IntentKind k, String name) { secondIntent = k; secondIntentName = name == null ? "" : name; }
+        void setThird(IntentKind k, String name) { thirdIntent = k; thirdIntentName = name == null ? "" : name; }
     }
 
     public static class Entities {
         public long moneyCents = -1;
-        public String period = null;      // hoje|ontem|semana|semana_passada|mes|mes_passado|30dias|ano|mes_nome:N
+        public PeriodKind period = PeriodKind.NONE;
+        public int periodMonth = 0; // 1..12 quando period == MES_NOMEADO (dezembro = 12)
         public List<String> categories = new ArrayList<String>();
+        public List<CategoryKind> categoryKinds = new ArrayList<CategoryKind>();
         public String person = null;      // nome do perfil como cadastrado
         public String box = null;
         public String fixed = null;
@@ -116,16 +134,48 @@ public class AssistantBrain {
         for (String[] pair : syn) SYNONYMS.put(pair[0], pair[1]);
     }
 
+    // 1.9.0: conceitos que a normalização antiga apagava. Eles entram
+    // em representação dupla (token próprio + categoria), preservando
+    // a distinção sem perder a feature que o modelo antigo aprendeu:
+    // padaria != supermercado, reserva != poupanca != objetivo,
+    // luz != internet, restaurante != delivery.
+    static final java.util.Set<String> PRESERVE_TOKEN =
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+                    "padaria", "supermercado", "almoco", "janta", "restaurante",
+                    "delivery", "feira", "reserva", "poupanca", "objetivo",
+                    "cofrinho", "luz", "agua", "internet", "telefone",
+                    "assinatura", "gasolina", "uber", "onibus", "aluguel",
+                    "condominio", "farmacia", "remedio", "academia"));
+
     public static String normalize(String s) {
         if (s == null) return "";
         String n = Normalizer.normalize(s.toLowerCase(new Locale("pt", "BR")),
-                Normalizer.Form.NFD).replaceAll("\\p{M}", "");
-        n = n.replaceAll("[^a-z0-9 ]", " ");
+                Normalizer.Form.NFD);
+        n = MARKS_PATTERN.matcher(n).replaceAll("");
+        n = NON_ALNUM_PATTERN.matcher(n).replaceAll(" ");
+        String[] toks = SPACES_PATTERN.split(n.trim());
         StringBuilder sb = new StringBuilder();
-        for (String tok : n.trim().split("\\s+")) {
+        for (int i = 0; i < toks.length; i++) {
+            String tok = toks[i];
             if (tok.isEmpty()) continue;
+            // "fala" só é saudação sozinho ou chamando o Bibo; como
+            // verbo ("me fala meu saldo") ele fica verbo.
+            if (tok.equals("fala")) {
+                boolean greeting = toks.length == 1
+                        || (i + 1 < toks.length && (toks[i + 1].equals("bolso")
+                                || toks[i + 1].equals("ai")
+                                || toks[i + 1].equals("tu")));
+                sb.append(greeting ? "oi" : "fala").append(' ');
+                continue;
+            }
             String syn = SYNONYMS.get(tok);
-            sb.append(stem(syn != null ? syn : tok)).append(' ');
+            if (syn != null && PRESERVE_TOKEN.contains(tok)
+                    && !syn.equals(tok)) {
+                sb.append(stem(tok)).append(' ')
+                        .append(stem(syn)).append(' ');
+            } else {
+                sb.append(stem(syn != null ? syn : tok)).append(' ');
+            }
         }
         return sb.toString().trim();
     }
@@ -150,23 +200,23 @@ public class AssistantBrain {
     // Atenção: normalize() aplica stemming (criar->cri, pagar->pag,
     // economizar->economiz, lançado->lanc), então os padrões abaixo já
     // estão na forma normalizada.
-    public static String detectOffer(String answer) {
+    public static OfferKind detectOffer(String answer) {
         if (answer == null) return null;
         String a = normalize(answer);
         if (a.contains("quer que eu cri a caixinha")
                 || a.contains("apague da memoria")) return null;
         if (a.contains("monte um plano") || a.contains("montar um plano")
                 || a.contains("fazer ele ficar mais tempo")
-                || a.contains("economiz de verdade")) return "plano_segurar";
-        if (a.contains("monte esse ritmo")) return "ritmo_plano";
-        if (a.contains("detalhe ou prefere ver o resumo")) return "detalhe_fixos";
-        if (a.contains("veja onde o dinheiro foi")) return "onde_foi";
+                || a.contains("economiz de verdade")) return OfferKind.PLANO_SEGURAR;
+        if (a.contains("monte esse ritmo")) return OfferKind.RITMO_PLANO;
+        if (a.contains("detalhe ou prefere ver o resumo")) return OfferKind.DETALHE_FIXOS;
+        if (a.contains("veja onde o dinheiro foi")) return OfferKind.ONDE_FOI;
         if (a.contains("resuma o que ja tem")
-                || a.contains("ver como esta o mes")) return "resumo_mes";
-        if (a.contains("quer retomar de onde paramo")) return "retomar_plano";
-        if (a.contains("marque quando pag")) return "lembrete_pagar";
-        if (a.contains("quer que eu detalhe")) return "detalhe_categoria";
-        if (a.contains("experimenta perguntar")) return "sugestoes";
+                || a.contains("ver como esta o mes")) return OfferKind.RESUMO_MES;
+        if (a.contains("quer retomar de onde paramo")) return OfferKind.RETOMAR_PLANO;
+        if (a.contains("marque quando pag")) return OfferKind.LEMBRETE_PAGAR;
+        if (a.contains("quer que eu detalhe")) return OfferKind.DETALHE_CATEGORIA;
+        if (a.contains("experimenta perguntar")) return OfferKind.SUGESTOES;
         return null;
     }
 
@@ -204,6 +254,7 @@ public class AssistantBrain {
     float[][] intentCentroids = new float[0][]; // por intenção, normalizados
 
     String[] intentNames = new String[0];
+    IntentKind[] intentKinds = new IntentKind[0];
     float[] bias = new float[0];
     Map<String, Integer> vocab = new HashMap<String, Integer>();
     float[] idf = new float[0];
@@ -294,6 +345,7 @@ public class AssistantBrain {
             vocab.put(feat, i);
         }
         intentNames = new String[intentCount];
+        intentKinds = new IntentKind[intentCount];
         bias = new float[intentCount];
         // entradas por intenção, depois monta o índice invertido
         int[][] entryFeat = new int[intentCount][];
@@ -301,6 +353,7 @@ public class AssistantBrain {
         int[] invCount = new int[vocabSize];
         for (int c = 0; c < intentCount; c++) {
             intentNames[c] = readUtf(in);
+            intentKinds[c] = IntentKind.fromKey(intentNames[c]);
             bias[c] = in.readFloat();
             float scale = in.readFloat();
             int n = in.readInt();
@@ -481,19 +534,17 @@ public class AssistantBrain {
         String normQ = normalize(question);
         // conversa curta social nunca cai no fallback: reconhecimento direto
         // (o centroide dilui frases de uma palavra; e funciona sem o asset)
-        String social = socialIntent(normQ);
-        if (social != null) {
+        IntentKind social = socialIntent(normQ);
+        if (social != IntentKind.UNKNOWN) {
             Result r = new Result();
-            r.intent = social;
+            r.setIntent(social, social.key);
             r.confidence = 0.95;
-            r.secondIntent = "ajuda";
+            r.setSecond(IntentKind.AJUDA, IntentKind.AJUDA.key);
             r.secondConfidence = 0.10;
             return r;
         }
         Result r = new Result();
-        r.intent = null;
         r.confidence = 0;
-        r.secondIntent = null;
         r.secondConfidence = 0;
         if (!modelLoaded || normQ.isEmpty()) return r;
 
@@ -547,13 +598,13 @@ public class AssistantBrain {
         // v13: aprendizado pessoal local (correções/confirmações do usuário)
         if (!personalCentroids.isEmpty()) {
             float[] docEmb = embed(question);
-            for (Map.Entry<String, float[]> e : personalCentroids.entrySet()) {
+            for (Map.Entry<IntentKind, float[]> e : personalCentroids.entrySet()) {
                 double cos = cosine(docEmb, e.getValue());
                 if (cos <= 0) continue;
                 Integer cnt = personalCounts.get(e.getKey());
                 double strength = 0.12 * Math.min(1.0, (cnt == null ? 1 : cnt) / 3.0);
                 for (int c = 0; c < intentCount; c++) {
-                    if (intentNames[c].equals(e.getKey())) {
+                    if (intentKinds[c] == e.getKey()) {
                         scores[c] += strength * cos;
                         break;
                     }
@@ -562,20 +613,20 @@ public class AssistantBrain {
         }
         for (int c = 0; c < intentCount; c++) {
             double dot = scores[c];
-            if (r.intent == null || dot > r.confidence) {
-                r.thirdIntent = r.secondIntent;
+            if (r.intentName.isEmpty() || dot > r.confidence) {
+                r.setThird(r.secondIntent, r.secondIntentName);
                 r.thirdConfidence = r.secondConfidence;
-                r.secondIntent = r.intent;
+                r.setSecond(r.intent, r.intentName);
                 r.secondConfidence = r.confidence;
-                r.intent = intentNames[c];
+                r.setIntent(intentKinds[c], intentNames[c]);
                 r.confidence = dot;
             } else if (dot > r.secondConfidence) {
-                r.thirdIntent = r.secondIntent;
+                r.setThird(r.secondIntent, r.secondIntentName);
                 r.thirdConfidence = r.secondConfidence;
-                r.secondIntent = intentNames[c];
+                r.setSecond(intentKinds[c], intentNames[c]);
                 r.secondConfidence = dot;
             } else if (dot > r.thirdConfidence) {
-                r.thirdIntent = intentNames[c];
+                r.setThird(intentKinds[c], intentNames[c]);
                 r.thirdConfidence = dot;
             }
         }
@@ -593,11 +644,11 @@ public class AssistantBrain {
     // Centroide de embedding por intenção, ajustado quando o usuário corrige
     // ou confirma uma interpretação. Persistido pelo app (serializePersonal),
     // sem internet e sem tocar no modelo base. Resetável no perfil.
-    final Map<String, float[]> personalCentroids = new HashMap<String, float[]>();
-    final Map<String, Integer> personalCounts = new HashMap<String, Integer>();
+    final Map<IntentKind, float[]> personalCentroids = new HashMap<IntentKind, float[]>();
+    final Map<IntentKind, Integer> personalCounts = new HashMap<IntentKind, Integer>();
 
-    public void learnPersonal(String text, String intent) {
-        if (!modelLoaded || text == null || intent == null) return;
+    public void learnPersonal(String text, IntentKind intent) {
+        if (!modelLoaded || text == null || intent == null || intent == IntentKind.UNKNOWN) return;
         float[] v = embed(text);
         if (v.length == 0) return;
         float[] cur = personalCentroids.get(intent);
@@ -631,9 +682,9 @@ public class AssistantBrain {
     /** Formato: intent|count|v0,v1,...;intent|count|... (floats 4 casas). */
     public String serializePersonal() {
         StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, float[]> e : personalCentroids.entrySet()) {
+        for (Map.Entry<IntentKind, float[]> e : personalCentroids.entrySet()) {
             if (sb.length() > 0) sb.append(';');
-            sb.append(e.getKey()).append('|')
+            sb.append(e.getKey().key).append('|')
                     .append(personalCounts.containsKey(e.getKey())
                             ? personalCounts.get(e.getKey()) : 1).append('|');
             float[] v = e.getValue();
@@ -655,8 +706,10 @@ public class AssistantBrain {
                 String[] nums = fields[2].split(",");
                 float[] v = new float[nums.length];
                 for (int i = 0; i < nums.length; i++) v[i] = Float.parseFloat(nums[i]);
-                personalCentroids.put(fields[0], v);
-                personalCounts.put(fields[0], Integer.parseInt(fields[1]));
+                IntentKind kind = IntentKind.fromKey(fields[0]);
+                if (kind == IntentKind.UNKNOWN) continue;
+                personalCentroids.put(kind, v);
+                personalCounts.put(kind, Integer.parseInt(fields[1]));
             }
         } catch (Exception ignored) {
             resetPersonal();
@@ -670,15 +723,15 @@ public class AssistantBrain {
         x.put(fid, (cur == null ? 0f : cur) + idf[fid]);
     }
 
-    static String socialIntent(String normQ) {
-        if (!SOCIAL.contains(normQ)) return null;
-        if (normQ.equals("tchau") || normQ.equals("xau")) return "despedida";
-        if (normQ.equals("valeu") || normQ.equals("obrigado")) return "agradecimento";
-        if (normQ.equals("nao")) return "negacao";
+    static IntentKind socialIntent(String normQ) {
+        if (!SOCIAL.contains(normQ)) return IntentKind.UNKNOWN;
+        if (normQ.equals("tchau") || normQ.equals("xau")) return IntentKind.DESPEDIDA;
+        if (normQ.equals("valeu") || normQ.equals("obrigado")) return IntentKind.AGRADECIMENTO;
+        if (normQ.equals("nao")) return IntentKind.NEGACAO;
         if (normQ.equals("sim") || normQ.equals("beleza") || normQ.equals("entendi")
                 || normQ.equals("continua") || normQ.equals("aham") || normQ.equals("uhum"))
-            return "confirmacao";
-        return "saudacao";
+            return IntentKind.CONFIRMACAO;
+        return IntentKind.SAUDACAO;
     }
 
     // ---------------- extração de entidades ----------------
@@ -728,7 +781,7 @@ public class AssistantBrain {
         for (String[] cat : CATEGORY_KEYS) {
             for (int i = 1; i < cat.length; i++) {
                 if (norm.contains(" " + stem(cat[i]) + " ") || norm.contains(" " + cat[i] + " ")) {
-                    if (!e.categories.contains(cat[0])) e.categories.add(cat[0]);
+                    if (!e.categories.contains(cat[0])) { e.categories.add(cat[0]); e.categoryKinds.add(CategoryKind.fromKey(cat[0])); }
                     break;
                 }
             }
@@ -742,7 +795,8 @@ public class AssistantBrain {
     }
 
     static String stripAccents(String s) {
-        return Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("\\p{M}", "");
+        return MARKS_PATTERN.matcher(
+                Normalizer.normalize(s, Normalizer.Form.NFD)).replaceAll("");
     }
 
     static String matchList(String plainPadded, String[] options) {
@@ -768,19 +822,31 @@ public class AssistantBrain {
 
     // ---- período (valores existentes; não inventar novos aqui) ----
     static void extractPeriod(Entities e, String norm, String plain) {
-        if (norm.contains(" ontem ")) e.period = "ontem";
-        else if (norm.contains(" hoje ")) e.period = "hoje";
-        else if (norm.contains(" semana passada ") || norm.contains(" ultima semana ")) e.period = "semana_passada";
-        else if (norm.contains(" essa semana ") || norm.contains(" nesta semana ")) e.period = "semana";
-        else if (norm.contains(" mes passado ") || norm.contains(" mes anterior ")) e.period = "mes_passado";
-        else if (norm.contains(" 30 dias ") || norm.contains(" trinta dias ")) e.period = "30dias";
-        else if (norm.contains(" esse ano ") || norm.contains(" este ano ")) e.period = "ano";
+        if (norm.contains(" semana retrasada ")) e.period = PeriodKind.SEMANA_RETRASADA;
+        else if (norm.contains(" mes retrasado ")) e.period = PeriodKind.MES_RETRASADO;
+        else if (norm.contains(" 7 dias ") || norm.contains(" sete dias ")) e.period = PeriodKind.DIAS_7;
+        else if (norm.contains(" 15 dias ") || norm.contains(" quinze dias ")) e.period = PeriodKind.DIAS_15;
+        else if (norm.contains(" 60 dias ") || norm.contains(" sessenta dias ")) e.period = PeriodKind.DIAS_60;
+        else if (norm.contains(" 90 dias ") || norm.contains(" noventa dias ")) e.period = PeriodKind.DIAS_90;
+        else if (norm.contains(" 365 dias ")) e.period = PeriodKind.DIAS_365;
+        else if (norm.contains(" ontem ")) e.period = PeriodKind.ONTEM;
+        else if (norm.contains(" hoje ")) e.period = PeriodKind.HOJE;
+        else if (norm.contains(" semana passada ") || norm.contains(" ultima semana ")) e.period = PeriodKind.SEMANA_PASSADA;
+        else if (norm.contains(" essa semana ") || norm.contains(" nesta semana ")) e.period = PeriodKind.SEMANA;
+        else if (norm.contains(" mes passado ") || norm.contains(" mes anterior ")) e.period = PeriodKind.MES_PASSADO;
+        else if (norm.contains(" 30 dias ") || norm.contains(" trinta dias ")) e.period = PeriodKind.DIAS_30;
+        else if (norm.contains(" ano passado ")) e.period = PeriodKind.ANO_PASSADO;
+        else if (norm.contains(" esse ano ") || norm.contains(" este ano ")) e.period = PeriodKind.ANO;
         else {
             for (int i = 0; i < MONTH_NAMES.length; i++) {
-                if (norm.contains(" " + MONTH_NAMES[i] + " ")) { e.period = "mes_nome:" + i; break; }
+                if (norm.contains(" " + MONTH_NAMES[i] + " ")) {
+                    e.period = PeriodKind.MES_NOMEADO;
+                    e.periodMonth = i + 1; // janeiro=1 ... dezembro=12
+                    break;
+                }
             }
-            if (e.period == null && (norm.contains(" esse mes ") || norm.contains(" este mes ")
-                    || norm.contains(" no mes "))) e.period = "mes";
+            if (e.period == PeriodKind.NONE && (norm.contains(" esse mes ") || norm.contains(" este mes ")
+                    || norm.contains(" no mes "))) e.period = PeriodKind.MES;
         }
     }
 

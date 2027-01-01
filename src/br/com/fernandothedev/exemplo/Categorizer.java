@@ -22,22 +22,18 @@ public final class Categorizer {
 
     private Categorizer() { }
 
-    public static final int NONE = 0;
-    public static final int MEDIUM = 1;
-    public static final int HIGH = 2;
+    // Confiança: enum CatConfidence (Types.java).
 
-    // Origem da categoria gravada no lançamento.
-    public static final String SRC_AUTO = "automatica";
-    public static final String SRC_LEARNED = "aprendida";
-    public static final String SRC_MANUAL = "manual";
-    public static final String SRC_SUGGESTED = "sugerida";
+    // Origem da categoria: enum CatSource (Types.java), código estável.
 
     public static class Result {
         public String cat = "Outros";   // categoria aplicada ou sugerida
-        public int confidence = NONE;
+        public CategoryKind catKind = CategoryKind.OUTROS;
+        public void setCat(String c) { cat = c; catKind = CategoryKind.fromKey(c); }
+        public CatConfidence confidence = CatConfidence.NONE;
         public String key = "";         // chave do destinatário/estabelecimento
         public String label = "";       // nome legível da chave
-        public String source = "";      // SRC_* quando há categoria
+        public CatSource source = CatSource.NONE;
     }
 
     /** Associação aprendida com a pessoa, por perfil e direção do dinheiro. */
@@ -46,6 +42,8 @@ public final class Categorizer {
         public String key = "";
         public String label = "";
         public String cat = "Outros";
+        public CategoryKind catKind = CategoryKind.OUTROS;
+        public void setCat(String c) { cat = c; catKind = CategoryKind.fromKey(c); }
         public boolean income = false;
         public boolean auto = true;     // true aplica sozinho, false só sugere
         public long updatedTs = 0;
@@ -54,7 +52,7 @@ public final class Categorizer {
     // ---------- classificação ----------
 
     public static Result classify(String desc, String descRaw, String pluggyCat,
-                                  String operationType, boolean income,
+                                  int opFlags, boolean income,
                                   String profileId, List<Association> learned) {
         Result r = new Result();
         String text = desc == null || desc.trim().isEmpty() ? descRaw : desc;
@@ -70,37 +68,35 @@ public final class Categorizer {
             if (mid.length() > 3) full = full.replace(mid, " ");
         }
         full = full.replaceAll("\\s+", " ").trim();
-        String op = operationType == null ? "" : operationType.toUpperCase(Locale.US);
 
         // 1) Aprendizado manual manda mais que qualquer regra.
         Association a = find(learned, profileId, r.key, income);
         if (a != null) {
-            r.cat = a.cat;
+            r.setCat(a.cat);
             r.label = a.label == null || a.label.isEmpty() ? r.label : a.label;
             if (a.auto) {
-                r.confidence = HIGH;
-                r.source = SRC_LEARNED;
+                r.confidence = CatConfidence.HIGH;
+                r.source = CatSource.LEARNED;
             } else {
-                r.confidence = MEDIUM;
-                r.source = SRC_SUGGESTED;
+                r.confidence = CatConfidence.MEDIUM;
+                r.source = CatSource.SUGGESTED;
             }
             return r;
         }
 
         // 2) Tipo de operação inequívoco da instituição.
-        if (op.contains("TARIFA") || op.contains("ENCARGOS")) {
+        if (OpFlag.has(opFlags, OpFlag.TARIFA) || OpFlag.has(opFlags, OpFlag.ENCARGOS)) {
             return high(r, "Taxas");
         }
-        if (op.contains("RENDIMENTO")) return high(r, "Rendimentos");
-        if (!income && PluggyImport.isDebtPaymentSignal(full, op)) {
+        if (OpFlag.has(opFlags, OpFlag.RENDIMENTO)) return high(r, "Rendimentos");
+        if (!income && PluggyImport.isDebtPaymentSignal(full, opFlags)) {
             return high(r, PluggyImport.CAT_DEBT);
         }
         if (!income && containsAny(" " + full + " ", "tarifa", "juros",
                 " iof", "anuidade", "encargos", "taxa de", "taxas")) {
             return high(r, "Taxas");
         }
-        if (income && (op.contains("FOLHA_PAGAMENTO")
-                || op.contains("PORTABILIDADE_SALARIO"))) {
+        if (income && OpFlag.has(opFlags, OpFlag.FOLHA)) {
             return high(r, "Salário/Freela");
         }
 
@@ -129,9 +125,9 @@ public final class Categorizer {
         if (!income) {
             String byKeyword = keyword(full);
             if (byKeyword != null) {
-                r.cat = byKeyword;
-                r.confidence = MEDIUM;
-                r.source = SRC_SUGGESTED;
+                r.setCat(byKeyword);
+                r.confidence = CatConfidence.MEDIUM;
+                r.source = CatSource.SUGGESTED;
                 return r;
             }
         }
@@ -139,9 +135,9 @@ public final class Categorizer {
     }
 
     static Result high(Result r, String cat) {
-        r.cat = cat;
-        r.confidence = HIGH;
-        r.source = SRC_AUTO;
+        r.setCat(cat);
+        r.confidence = CatConfidence.HIGH;
+        r.source = CatSource.AUTO;
         return r;
     }
 
@@ -169,7 +165,7 @@ public final class Categorizer {
             learned.add(a);
         }
         a.label = label == null || label.isEmpty() ? labelOf(key) : label;
-        a.cat = cat;
+        a.setCat(cat);
         a.income = income;
         a.auto = auto;
         a.updatedTs = nowTs;
@@ -476,7 +472,7 @@ public final class Categorizer {
             a.profileId = PluggyImport.str(m.get("prof"));
             a.key = PluggyImport.str(m.get("key"));
             a.label = PluggyImport.str(m.get("label"));
-            a.cat = PluggyImport.str(m.get("cat"));
+            a.setCat(PluggyImport.str(m.get("cat")));
             a.income = Boolean.TRUE.equals(m.get("in"));
             a.auto = !Boolean.FALSE.equals(m.get("auto"));
             a.updatedTs = m.get("ts") instanceof Number

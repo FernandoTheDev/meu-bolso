@@ -9,6 +9,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 SRC="$APP/src/br/com/fernandothedev/exemplo"
 javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
   "$SRC/CaixaImport.java" \
   "$APP/tests/CaixaImportTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.CaixaImportTest
@@ -32,6 +33,7 @@ echo "backup/integração: bloco presente na escrita e na leitura"
 
 # Open Finance pessoal: lógica pura com JSON fictício.
 javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
   "$SRC/Categorizer.java" \
   "$SRC/PluggyImport.java" \
   "$APP/tests/PluggyImportTest.java" \
@@ -58,10 +60,13 @@ echo "open finance: segredo fora do backup, Keystore e permissão presentes"
 # Expansao do Bibo: modelo novo, poderes e calculadoras (dezembro exato).
 ANDROID_JAR="${ANDROID_JAR:-$HOME/workspace/tools/android-sdk/platforms/android-34/android.jar}"
 javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
+  "$SRC/Types.java" \
   "$SRC/Money.java" \
   "$SRC/AssistantBrain.java" \
   "$SRC/BiboIntentEngine.java" \
   "$SRC/BiboCalc.java" \
+  "$SRC/Categorizer.java" \
+  "$SRC/PluggyImport.java" \
   "$SRC/BiboPowers.java" \
   "$APP/tests/BiboExpansionTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.BiboExpansionTest \
@@ -69,10 +74,13 @@ java -cp "$OUT" br.com.fernandothedev.exemplo.BiboExpansionTest \
 
 # Multi-intenção + texto rico do Bibo + fluxo genérico x Pix (1.7.0).
 javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
+  "$SRC/Types.java" \
   "$SRC/Money.java" \
   "$SRC/AssistantBrain.java" \
   "$SRC/BiboIntentEngine.java" \
   "$SRC/BiboCalc.java" \
+  "$SRC/Categorizer.java" \
+  "$SRC/PluggyImport.java" \
   "$SRC/BiboPowers.java" \
   "$SRC/BiboRichText.java" \
   "$SRC/MultiIntent.java" \
@@ -84,6 +92,52 @@ java -cp "$OUT" br.com.fernandothedev.exemplo.BiboRichTextTest
 # Linguagem informal brasileira (1.8.0): ações sem conector, verbo
 # implícito, abreviações, cortesia e ambiguidade que pergunta.
 javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
+  "$SRC/Money.java" \
+  "$SRC/FinanceTime.java" \
+  "$SRC/FinanceProjection.java" \
   "$SRC/InformalFinance.java" \
-  "$APP/tests/InformalFinanceTest.java"
+  "$APP/tests/InformalFinanceTest.java" \
+  "$APP/tests/FinanceLanguageTest.java"
 java -cp "$OUT" br.com.fernandothedev.exemplo.InformalFinanceTest
+java -cp "$OUT" br.com.fernandothedev.exemplo.FinanceLanguageTest
+
+# Refatoração string -> enum com índice numérico: dado antigo, código
+# desconhecido, mês como número (dezembro = 12), tags/operação em bits.
+javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
+  "$SRC/Categorizer.java" \
+  "$SRC/PluggyImport.java" \
+  "$APP/tests/TypesTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.TypesTest
+
+# Regressão 1.8.3: conciliação Caixa x banco (sintético) e baterias
+# de fuzz reproduzíveis com seeds fixas (tests/FuzzBatteries.java).
+javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
+  "$SRC/Categorizer.java" \
+  "$SRC/PluggyImport.java" \
+  "$SRC/Reconcile.java" \
+  "$APP/tests/ReconcileTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.ReconcileTest
+javac -encoding UTF-8 -d "$OUT" \
+  "$SRC/Types.java" \
+  "$SRC/Money.java" \
+  "$SRC/FinanceTime.java" \
+  "$SRC/FinanceProjection.java" \
+  "$SRC/InformalFinance.java" \
+  "$APP/tests/FuzzBatteries.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.FuzzBatteries
+
+# 1.9.0: classificador unificado, frame, fatos e protótipos.
+javac -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT" \
+  "$SRC/Types.java" \
+  "$SRC/AssistantBrain.java" \
+  "$SRC/BiboNormalize.java" \
+  "$SRC/BiboUnified.java" \
+  "$SRC/BiboFrame.java" \
+  "$SRC/BiboFactCheck.java" \
+  "$SRC/BiboPrototypes.java" \
+  "$APP/tests/BiboUnifiedTest.java"
+java -cp "$OUT" br.com.fernandothedev.exemplo.BiboUnifiedTest \
+  "$APP/assets/model/bibo_unified.bin"

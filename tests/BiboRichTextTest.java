@@ -101,13 +101,13 @@ public class BiboRichTextTest {
 
         // ---- regressao do print: fluxo generico x Pix ----
         check("quanto entrou e fluxo",
-                "in".equals(BiboPowers.genericFlow("quanto entrou")),
+                BiboPowers.genericFlow("quanto entrou") == PowerKey.FLUXO_ENTRADA,
                 String.valueOf(BiboPowers.genericFlow("quanto entrou")));
         check("quanto saiu e fluxo",
-                "out".equals(BiboPowers.genericFlow("quanto saiu")),
+                BiboPowers.genericFlow("quanto saiu") == PowerKey.FLUXO_SAIDA,
                 String.valueOf(BiboPowers.genericFlow("quanto saiu")));
         check("quanto sobrou e fluxo",
-                "left".equals(BiboPowers.genericFlow("quanto sobrou")),
+                BiboPowers.genericFlow("quanto sobrou") == PowerKey.FLUXO_SOBRA,
                 String.valueOf(BiboPowers.genericFlow("quanto sobrou")));
         check("pix explicito nao e fluxo generico",
                 BiboPowers.genericFlow("quanto entrou no Pix") == null
@@ -126,17 +126,17 @@ public class BiboRichTextTest {
         ctx.accountsBalance = 123;
         ctx.entries.add(new BiboPowers.Entry(true, 298175, ts(5),
                 "Pix recebido de terceiros", "Renda", "Fernando",
-                "income", true));
+                TxKind.NORMAL, true));
         ctx.entries.add(new BiboPowers.Entry(false, 169164, ts(6),
                 "Pix enviado outros", "Outros", "Fernando",
-                "expense", true));
+                TxKind.NORMAL, true));
         ctx.entries.add(new BiboPowers.Entry(false, 25765, ts(7),
-                "Mercado", "Mercado", "Fernando", "expense", true));
+                "Mercado", "Mercado", "Fernando", TxKind.NORMAL, true));
         ctx.entries.add(new BiboPowers.Entry(false, 20790, ts(8),
                 "Fatura externa", "Dívidas e financiamentos", "Fernando",
-                "expense", true));
+                TxKind.NORMAL, true));
         ctx.entries.add(new BiboPowers.Entry(false, 18896, ts(9),
-                "Resto do mes", "Contas", "Fernando", "expense", true));
+                "Resto do mes", "Contas", "Fernando", TxKind.NORMAL, true));
 
         String phrase = "quanto entrou, quanto saiu, quanto sobrou "
                 + "e qual minha média por dia?";
@@ -144,13 +144,11 @@ public class BiboRichTextTest {
         check("frase do print segmenta em 4", parts.size() == 4,
                 parts.toString());
         List<String> answers = new ArrayList<String>();
-        String[] keys = {"fluxo_entrada", "fluxo_saida", "fluxo_sobra",
-                "media_diaria"};
+        PowerKey[] keys = {PowerKey.FLUXO_ENTRADA, PowerKey.FLUXO_SAIDA,
+                PowerKey.FLUXO_SOBRA, PowerKey.MEDIA_DIARIA};
         for (int i = 0; i < parts.size() && i < keys.length; i++) {
-            String flow = BiboPowers.genericFlow(parts.get(i));
-            String key = flow == null ? keys[i]
-                    : flow.equals("in") ? "fluxo_entrada"
-                    : flow.equals("out") ? "fluxo_saida" : "fluxo_sobra";
+            PowerKey flow = BiboPowers.genericFlow(parts.get(i));
+            PowerKey key = flow == null ? keys[i] : flow;
             answers.add(BiboPowers.answer(key, ctx, parts.get(i)));
         }
         String composed = MultiIntent.compose(answers, false);
@@ -181,7 +179,7 @@ public class BiboRichTextTest {
                 composed);
 
         // Pix explicito continua respondendo o recorte do Pix
-        String pixIn = BiboPowers.answer("pix_entrada", ctx,
+        String pixIn = BiboPowers.answer(PowerKey.PIX_ENTRADA, ctx,
                 "quanto entrou no Pix");
         check("pix explicito responde pix",
                 pixIn != null && pixIn.contains("entrando no Pix"),

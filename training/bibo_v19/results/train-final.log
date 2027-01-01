@@ -1,0 +1,8 @@
+  ep 0 dev acc 0.9483 macroF1 0.9499 177.8s
+  ep 1 dev acc 0.9488 macroF1 0.9505 174.6s
+lin dev_acc 0.9488 macroF1 0.9505 params 2212110 segundos 394.8
+winner lin temperature 0.7 calibNLL 0.18989794316899694 devOddHalf acc 0.9498056994818653 macroF1 0.9510431560508934 assetBytes 2250748
+  ep 0 dev acc 0.8497 macroF1 0.8590 95.9s
+  ep 1 dev acc 0.8270 macroF1 0.8377 91.2s
+  ep 2 dev acc 0.8267 macroF1 0.8359 68.8s
+cnn dev_acc 0.8497 macroF1 0.8590 params 433326 segundos 260.9

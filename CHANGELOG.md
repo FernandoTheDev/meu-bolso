@@ -1,5 +1,173 @@
 # Changelog
 
+## 1.9.0 (versionCode 43) — 2027-01-01
+- Evolução arquitetural do Bibo: um espaço de decisão só. As 65
+  intenções históricas e as 205 da expansão (269 nomes únicos +
+  fora de domínio) passam a ser decididas por um classificador
+  unificado treinado em CPU (linear hasheado tipo fastText,
+  palavra uni/bigrama + char 3-5 gramas, 8.192 buckets,
+  2.212.110 parâmetros, pesos INT8 por linha, asset de
+  2.250.748 bytes, formato próprio BIBU v3, probabilidade
+  calibrada por temperatura; venceu embedding médio e MLP nos
+  mesmos dados). Acaba o roubo de rota por ordem de execução:
+  "como tá meu saldo?" não vira duração e "posso gastar 200
+  reais por favor" não vira câmbio. `wideMargin` não aceita mais
+  score negativo sem evidência positiva.
+- Medido em dev independente (30.881 frases, moldes disjuntos do
+  treino, vazamento zero): rota 1.8.3 com 81,60% de acurácia e
+  macro-F1 0,8350; unificado 94,89% e 0,9505; rota arbitrada
+  94,74% e 0,9511. ECE 0,0073. Latência JVM do unificado p50
+  0,041 ms. Paráfrases livres escritas à mão (48): 35,4% na
+  1.8.3, 75,0% na rota 1.9.0. Fuzz metamórfico de 100 mil variantes:
+  estabilidade de intenção 98,60%.
+- Normalização leve que preserva significado (padaria,
+  supermercado, almoço, restaurante, delivery, poupança, reserva,
+  investimento e objetivo não colapsam; "me fala meu saldo" não
+  vira "me oi meu saldo"). A normalização antiga ganhou
+  representação dupla para os conceitos que ela apagava.
+- Frame semântico com modalidade (pergunta, relato, comando,
+  hipótese, desejo, correção, cancelamento), direção, negação e
+  confiança necessária por risco da ação. Desejo com valor
+  ("queria gastar 200") não propõe lançamento; oferece simulação.
+- Verificador de fatos: trecho gerado com valor fora dos fatos
+  autorizados é descartado; fato financeiro continua vindo só do
+  motor determinístico.
+- Aprendizado personalizado por protótipos estruturados, isolado
+  por perfil, só de correção confirmada, influência limitada,
+  editável e reversível no Perfil, sem backpropagation no
+  aparelho e sem aprender de resposta do próprio modelo.
+- Performance: GRU sem ordenar o vocabulário por token (seleção
+  parcial top-k e buffers reutilizados); parser informal com
+  cache de regex pré-compiladas.
+- Treino reproduzível em `training/bibo_v19/` (dados, seeds,
+  candidatos, baseline, bateria congelada com hash e limites
+  honestos no README da pasta). Sem dado pessoal no treino.
+- Testes: suítes existentes verdes mais `BiboUnifiedTest`
+  (25 verificações). Dezembro intacto.
+
+## 1.8.3 (versionCode 42) — 2026-12-31
+- Correções de regressões da 1.8.2 encontradas em bateria
+  independente. Associação temporal bidirecional: marcador depois
+  do valor/categoria fecha a cláusula anterior e antes do verbo
+  abre a seguinte, considerando tempo próprio de cada ação
+  ("recebi 500 ontem e paguei 200 hoje" e "recebi 1000 ontem
+  paguei 250 de aluguel hoje" respeitam as duas datas). Bateria
+  combinatória de 648 permutações de posição do marcador passa
+  inteira, validando o timestamp final da projeção.
+- Identidade semântica por rótulo textual: exclusividade,
+  negação e exceção resolvem pela identidade da ação ("padaria"),
+  não só pela categoria normalizada onde padaria e mercado caem
+  juntos. "Só registra a padaria" mantém só a padaria e "não
+  lança o mercado" suprime o mercado, preservando a padaria.
+- Performance: atribuição valor-categoria é programação dinâmica
+  O(n x m) em valores x categorias — não linear. Documentado no
+  código; distância de cada célula virou O(1) por índice de token
+  (antes substring+split por célula) e as matrizes de custo
+  viraram linhas rolantes O(m), restando O(n x m) bytes da tabela
+  de escolhas. Benchmark JVM: parse de lista de 50 gastos
+  ~7,8 ms/frase.
+- Reprodutibilidade: geradores e seeds das baterias de fuzz no
+  repositório (`tests/FuzzBatteries.java`, guia em
+  `tests/FUZZ.md`). Rodada ampliada executada: 300.648 casos
+  (648 temporais exaustivos + 100 mil informais + 100 mil de
+  identidade + 100 mil numéricos), 0 falhas.
+- Conciliação Meu Caixa x Open Finance (`Reconcile.java`): banco
+  é a fonte da movimentação efetiva, Caixa é a fonte comercial,
+  Bolso vincula sem duplicar. Vínculo automático só com soma
+  exata, conta mapeada, sinal de forma de pagamento e unicidade;
+  ambíguo pede confirmação no extrato e os dois lados continuam
+  contando. Linha conciliada da loja sai de fluxo e saldo, o
+  crédito do banco carrega categoria/tags da loja, metadados das
+  duas origens preservados, par rejeitado nunca é re-sugerido e
+  cartão concilia pela liquidação líquida de taxas. Nunca
+  deduplica só por valor e data.
+- Testes: 1.581 verificações, 0 falhas, mais a bateria de fuzz
+  acima. Dezembro intacto: recebido R$ 2.981,75, gasto
+  R$ 2.346,15, sobrou R$ 635,60, saldo R$ 1,23.
+
+## 1.8.2 (versionCode 41) — 2026-12-31
+- Correção estrutural da linguagem financeira após bateria externa
+  de testes de borda na 1.8.1. Associação temporal individual por
+  posição semântica do marcador (antes do verbo abre a cláusula da
+  ação, com ou sem vírgula/conector; no fim fecha a anterior):
+  bateria combinatória de 162 combinações de verbos e períodos
+  passa inteira, incluindo "ontem recebi 500 hoje paguei 200".
+- Projeção centralizada em `FinanceProjection.java` (classe pura):
+  confirmados e pendentes somam pelo mesmo critério de período,
+  categoria, perfil, conta e natureza; saldo acumulado, resultado
+  do período e disponibilidade são respostas distintas. Receita de
+  dezembro não alimenta o resultado de janeiro.
+- Calendário estrito em `FinanceTime.java`: 29/02/2026 e 31/04 não
+  existem e pedem esclarecimento, sem deslocar o dia; últimos 30
+  dias são 30 dias de calendário com fim exclusivo; período passado
+  sem dia ("mês passado") pergunta o dia em vez de lançar hoje.
+  Relógio injetável para testes de virada de mês/ano.
+- Negação com alcance: "não registra nada" e "nenhum dos dois"
+  cancelam tudo, "só registra a farmácia" mantém só a farmácia,
+  "quer dizer 35" corrige o valor preservando a categoria.
+- Entidades numéricas antes da ação: quantidade ("2 cafés por 12"),
+  horário (14:30), percentual, prazo e identificador nunca viram
+  dinheiro; "3 parcelas de 50" pergunta total ou uma parcela e a
+  contagem nunca registra R$ 3.
+- Hipótese é simulação sem proposta ("se eu gastar 50 quanto
+  sobra?"); devolução/estorno/reembolso invertem a direção no
+  contexto ("recebi 500 mas devolvi 100" não são duas entradas).
+- Dezembro intacto: recebido R$ 2.981,75, gasto R$ 2.346,15,
+  sobrou R$ 635,60.
+- Auditoria profunda na mesma versão: valor por extenso completo
+  ("mil e meio", "vinte e cinco e cinquenta" = 25,50), decimal com
+  ponto ("1000.50"), preço unitário ("2 camisetas de 30 cada" = 60),
+  metade/percentual de valor citado, contexto de saldo sem duplicar,
+  cadeia de autocorreção, seleção posicional ("cancela só o
+  último", "tudo menos aluguel", "já lancei o primeiro"), letras
+  repetidas, semana/mês retrasado e últimos 7/15/60/90/365 dias,
+  mensagem gigante sem estourar pilha. BiboCalc com número
+  brasileiro de verdade e papel pelo contexto (desconto, parcela,
+  margem negativa, regra dos 72, taxa ao ano, overflow recusado).
+  Gate das 205 intenções recalibrado por cobertura/margem e
+  continuação acentuada do multi-intenção corrigida. Padrões de
+  categoria/verbo pré-compilados.
+- Motor financeiro auditado com dados sintéticos: leitura incompleta
+  por teto de páginas não avança o checkpoint (teto 20 -> 200),
+  lançamento sem id separa débito de crédito no hash, estorno
+  parcial abate o mês na categoria do gasto, categoria manual
+  remove a tag de estorno, moeda estrangeira não conta como real,
+  data inexistente da API não rola de mês, JSON profundo é
+  rejeitado sem derrubar a sincronização, tolerância do Caixa
+  volta a 1 real e resumo não apaga linha de outro fechamento.
+
+## 1.8.1 (versionCode 40) — 2026-12-31
+- Refatoração de tipagem, a pedido do Fernando: tipo/kind/estado/
+  categoria/direção/origem internos deixam de ser string comparada com
+  equals e viram enums Java com código numérico explícito e estável
+  (`Types.java`), incluindo `AmbiguityKind.DIRECAO` e
+  `AmbiguityKind.VALORES_MESMA_CATEGORIA` comparados com `==`.
+  String fica só na borda (JSON salvo, backup, descrição do banco,
+  texto exibido, asset do modelo), convertida uma vez na entrada e
+  uma vez na saída; valor desconhecido de versão futura é preservado
+  na chave original e não some. Mês circula como número (dezembro =
+  12), chave "2026-12" só existe no JSON; tags internas e
+  operationType do Pluggy viram bits numéricos calculados uma vez.
+  Nenhuma regra, resposta, classificação ou total de dezembro muda
+  (recebido R$ 2.981,75, gasto R$ 2.346,15, sobrou R$ 635,60).
+- Quatro correções do InformalFinance de testes externos da 1.8.0,
+  generalizáveis: tempo individual por ação (ontem/hoje/anteontem/
+  amanhã/dia da semana/data explícita/herdado), negação, cancelamento
+  e já registrado sem proposta indevida e sem bloquear a ação vizinha,
+  vocabulário cotidiano (almoço, janta, café, lanche, marmita...) e
+  vocativos/cortesias ("Bibo, me diz, por favor, quanto tenho
+  disponível" responde o saldo). Supressão nunca é silenciosa.
+- Performance medida antes de otimizar (benchmark JVM reproduzível
+  `tests/PerfBenchmark.java`, 1k/10k/100k lançamentos): índice de mês
+  por aritmética sem alocar Calendar por lançamento, mês-alvo e
+  configurações de fluxo calculados uma vez por agregação, regex de
+  normalização pré-compiladas e busca sem re-dividir a consulta por
+  lançamento. Agregação da home em 100k: 128,0 ms -> 58,5 ms e
+  178,5 MB -> 3,7 MB alocados na JVM da VM (não é medição no A54).
+- Testes: suítes existentes verdes, `InformalFinanceTest` 81 -> 134
+  verificações e regressão nova `TypesTest` (38) de dado antigo,
+  código desconhecido, mês numérico e bits de tag/operação.
+
 ## 1.8.0 (versionCode 39) — 2026-12-31
 - Bibo entende linguagem informal brasileira, a pedido do Fernando:
   novo parser leve e offline (`InformalFinance.java`, lógica pura

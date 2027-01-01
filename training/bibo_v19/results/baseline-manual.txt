@@ -1,0 +1,18 @@
+loaded old=true intents=65 new=true intents=205
+baseline-1.8.3 n=48 acc=0.3542 macroF1=0.3295 classes=43 latMs p50=0.788 p95=7.016 p99=62.245
+confusion 1 agradecimento -> social_obrigado_bibo
+confusion 1 media_diaria_gasto -> tendencia_gasto
+confusion 1 dias_saldo_dura -> dias_sem_gastar
+confusion 1 economizar -> projecao
+confusion 1 memoria_listar -> memoria_quantidade
+confusion 1 acao_entrada -> categoria_que_caiu
+confusion 1 meses_de_reserva -> caixinha_status
+confusion 1 fluxo_caixa -> ajuda_integracao_caixa
+confusion 1 piada -> social_piada_nova
+confusion 1 assinaturas_detectadas -> saldo
+confusion 1 projecao -> projecao_fim_mes_detalhe
+confusion 1 motivacao -> social_ansioso_dinheiro
+confusion 1 saldo -> contas_saldo
+confusion 1 __fora__ -> piada
+confusion 1 frustracao -> dias_saldo_dura
+routeSteals=19 oldWouldBeRight=16

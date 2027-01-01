@@ -47,8 +47,10 @@ public class CheckinReceiver extends BroadcastReceiver {
             JSONArray txs = new JSONArray(prefs.getString("txs", "[]"));
             for (int i = 0; i < mems.length(); i++) {
                 JSONObject mi = mems.getJSONObject(i);
-                String state = mi.optString("state", "planejando");
-                if ("arquivado".equals(state) || "concluido".equals(state)) continue;
+                MemoryState state = MemoryState.fromKey(
+                        mi.optString("state", "planejando"));
+                if (state == MemoryState.ARCHIVED
+                        || state == MemoryState.DONE) continue;
                 long date = mi.optLong("date", 0);
                 long last = mi.optLong("last", 0);
                 boolean near = date > now && date - now < 60L * 24 * 3600 * 1000;
@@ -71,7 +73,7 @@ public class CheckinReceiver extends BroadcastReceiver {
                             long saved = 0;
                             for (int k = 0; k < txs.length(); k++) {
                                 JSONObject t = txs.getJSONObject(k);
-                                if ("box".equals(t.optString("kind"))
+                                if (TxKind.fromKey(t.optString("kind")) == TxKind.BOX
                                         && boxId.equals(t.optString("ref"))) {
                                     saved += t.optBoolean("in") ? -t.optLong("cents") : t.optLong("cents");
                                 }
@@ -90,11 +92,13 @@ public class CheckinReceiver extends BroadcastReceiver {
             // custo fixo vencendo em até 3 dias e pendente
             JSONArray fixed = new JSONArray(prefs.getString("fixed_costs", "[]"));
             Calendar cal = Calendar.getInstance();
-            String monthKey = cal.get(Calendar.YEAR) + "-" + (cal.get(Calendar.MONTH) + 1);
+            int monthKey = MonthKeys.encode(cal.get(Calendar.YEAR),
+                    cal.get(Calendar.MONTH) + 1); // dezembro = 12
+            String monthKeyJson = MonthKeys.keyString(monthKey);
             for (int i = 0; i < fixed.length(); i++) {
                 JSONObject fc = fixed.getJSONObject(i);
                 JSONObject paid = fc.optJSONObject("paid");
-                boolean isPaid = paid != null && paid.has(monthKey);
+                boolean isPaid = paid != null && paid.has(monthKeyJson);
                 int diff = fc.optInt("day", 10) - cal.get(Calendar.DAY_OF_MONTH);
                 if (!isPaid && diff >= 0 && diff <= 3) {
                     return "Passando pra avisar: " + fc.optString("name") + " ("
@@ -150,16 +154,17 @@ public class CheckinReceiver extends BroadcastReceiver {
     static void scheduleNext(Context context, SharedPreferences prefs) {
         try {
             if (!prefs.getBoolean("reminders_on", false)) return;
-            String freq = prefs.getString("reminder_freq", "2x");
+            ReminderFreq freq = ReminderFreq.fromKey(
+                    prefs.getString("reminder_freq", "2x"));
             Calendar cal = Calendar.getInstance();
             cal.set(Calendar.HOUR_OF_DAY, 18);
             cal.set(Calendar.MINUTE, 30);
             cal.set(Calendar.SECOND, 0);
             cal.set(Calendar.MILLISECOND, 0);
             cal.add(Calendar.DAY_OF_MONTH, 1);
-            if ("semanal".equals(freq)) {
+            if (freq == ReminderFreq.WEEKLY) {
                 while (cal.get(Calendar.DAY_OF_WEEK) != Calendar.THURSDAY) cal.add(Calendar.DAY_OF_MONTH, 1);
-            } else if ("2x".equals(freq)) {
+            } else if (freq == ReminderFreq.TWICE_WEEK) {
                 while (cal.get(Calendar.DAY_OF_WEEK) != Calendar.MONDAY
                         && cal.get(Calendar.DAY_OF_WEEK) != Calendar.THURSDAY) {
                     cal.add(Calendar.DAY_OF_MONTH, 1);
