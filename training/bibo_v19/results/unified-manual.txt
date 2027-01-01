@@ -1,0 +1,16 @@
+unified loaded=true classes=270 buckets=8192 dim=270 params=2212110
+unified n=48 acc=0.7292 macroF1=0.7248 classes=43 latMs p50=0.402 p95=3.120 p99=60.202
+unified ECE=0.1383 abstain<0.30=2 (0.042)
+arbitrated-route n=48 acc=0.7500 macroF1=0.7326 classes=43 latMs p50=0.402 p95=3.120 p99=60.202
+confusion 1 acao_gasto -> acao_pagar_fixo
+confusion 1 fixos_status -> fixos_vencimento
+confusion 1 __fora__ -> despedida
+confusion 1 projecao -> projecao_fim_mes_detalhe
+confusion 1 meses_de_reserva -> entradas
+confusion 1 dias_saldo_dura -> dias_sem_gastar
+confusion 1 saldo -> contas_saldo
+confusion 1 gastos_total -> entradas
+confusion 1 __fora__ -> piada
+confusion 1 media_diaria_gasto -> media
+confusion 1 gasto_formiga -> gastos_pessoa
+confusion 1 semana_gasto -> gastos_total

@@ -1,0 +1,30 @@
+train 179500 dev 30881 classes 270
+== candidato emb32
+  ep 0 loss 0.5781 dev acc 0.9191 macroF1 0.9223 32.2s
+  ep 1 loss 0.0571 dev acc 0.9173 macroF1 0.9203 27.3s
+  ep 2 loss 0.0503 dev acc 0.9153 macroF1 0.9180 27.1s
+  ep 3 loss 0.0482 dev acc 0.9144 macroF1 0.9182 27.5s
+  ep 4 loss 0.0463 dev acc 0.9147 macroF1 0.9183 28.0s
+  ep 5 loss 0.0458 dev acc 0.9132 macroF1 0.9162 27.6s
+  ep 6 loss 0.0452 dev acc 0.9214 macroF1 0.9239 30.0s
+  ep 7 loss 0.0444 dev acc 0.9113 macroF1 0.9147 54.6s
+  ep 8 loss 0.0444 dev acc 0.9189 macroF1 0.9218 40.4s
+  ep 9 loss 0.0440 dev acc 0.9169 macroF1 0.9204 49.8s
+  ep 10 loss 0.0439 dev acc 0.9173 macroF1 0.9207 27.3s
+  ep 11 loss 0.0435 dev acc 0.9161 macroF1 0.9194 27.5s
+emb32 {'dev_acc': 0.9213756031216606, 'dev_macro_f1': 0.9239390887863776, 'params': 533198, 'train_seconds': 425.4}
+== candidato emb64
+  ep 0 loss 0.4111 dev acc 0.9391 macroF1 0.9417 65.5s
+  ep 1 loss 0.0500 dev acc 0.9360 macroF1 0.9392 65.4s
+  ep 2 loss 0.0463 dev acc 0.9374 macroF1 0.9396 66.0s
+  ep 3 loss 0.0450 dev acc 0.9368 macroF1 0.9393 65.2s
+  ep 4 loss 0.0444 dev acc 0.9337 macroF1 0.9359 65.8s
+  ep 5 loss 0.0436 dev acc 0.9317 macroF1 0.9336 65.0s
+  ep 6 loss 0.0430 dev acc 0.9330 macroF1 0.9346 65.6s
+  ep 7 loss 0.0424 dev acc 0.9307 macroF1 0.9337 65.0s
+  ep 8 loss 0.0431 dev acc 0.9334 macroF1 0.9362 64.6s
+  ep 9 loss 0.0437 dev acc 0.9351 macroF1 0.9371 64.6s
+  ep 10 loss 0.0428 dev acc 0.9315 macroF1 0.9332 65.0s
+  ep 11 loss 0.0424 dev acc 0.9316 macroF1 0.9339 65.2s
+emb64 {'dev_acc': 0.9390563777079758, 'dev_macro_f1': 0.9417390574538493, 'params': 2114702, 'train_seconds': 810.5}
+winner emb64 temperature 0.7 calibNLL 0.25512661049921387 devOddHalf acc 0.9397020725388601 macroF1 0.942064293138951 assetBytes 2252724

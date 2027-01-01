@@ -1,0 +1,19 @@
+unified loaded=true classes=270 buckets=8192 dim=270 params=2212110
+unified n=15987 acc=0.9455 macroF1=0.9431 classes=270 latMs p50=0.056 p95=0.109 p99=0.212
+unified ECE=0.0236 abstain<0.30=269 (0.017)
+arbitrated-route n=15987 acc=0.9341 macroF1=0.9381 classes=270 latMs p50=0.056 p95=0.109 p99=0.212
+confusion 74 __fora__ -> comparar_pessoas
+confusion 51 __fora__ -> ajuda_lancar
+confusion 49 __fora__ -> ajuda_tema
+confusion 44 __fora__ -> resumo
+confusion 35 __fora__ -> despedida
+confusion 27 __fora__ -> ajuda_perfil
+confusion 26 __fora__ -> plano_sonho
+confusion 24 __fora__ -> gasto_fim_de_semana
+confusion 14 __fora__ -> ajuda
+confusion 14 entradas -> gastos_total
+confusion 13 comparar_meses -> comparar_pessoas
+confusion 13 __fora__ -> saudacao
+confusion 13 gastos_total -> entradas
+confusion 11 quem_e_voce -> ajuda_privacidade
+confusion 10 social_tchau_bibo -> despedida
