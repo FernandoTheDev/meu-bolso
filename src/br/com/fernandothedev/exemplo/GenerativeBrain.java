@@ -134,7 +134,9 @@ public class GenerativeBrain {
             int xt = step < prompt.size() ? prompt.get(step) : prev;
             h = gruStep(xt, h);
             if (step < prompt.size() - 1) continue;
-            float[] logits = new float[vocabSize];
+            if (logitsBuf == null || logitsBuf.length != vocabSize)
+                logitsBuf = new float[vocabSize];
+            float[] logits = logitsBuf;
             System.arraycopy(bv, 0, logits, 0, vocabSize);
             for (int i = 0; i < hidden; i++) {
                 float hi = h[i];
@@ -171,7 +173,7 @@ public class GenerativeBrain {
     }
 
     // buffers reutilizados (sem alocação no loop quente)
-    float[] bufXw, bufHu;
+    float[] bufXw, bufHu, logitsBuf;
 
     float[] gruStep(int xt, float[] hPrev) {
         int H = hidden;
@@ -205,31 +207,48 @@ public class GenerativeBrain {
         return h;
     }
 
+    /**
+     * Amostragem top-k com seleção parcial O(vocab x k) e alocação
+     * O(k): antes alocava e ordenava vetores do tamanho do vocabulário
+     * a cada token (1.9.0).
+     */
     static int sampleTopK(float[] logits, int k, double temperature, Random rng) {
         int n = logits.length;
-        float[] scaled = new float[n];
-        float max = -Float.MAX_VALUE;
+        int kk = Math.max(1, Math.min(k, n));
+        int[] topId = new int[kk];
+        float[] topVal = new float[kk];
+        int filled = 0;
+        float minVal = Float.MAX_VALUE;
+        int minPos = 0;
         for (int i = 0; i < n; i++) {
-            scaled[i] = (float) (logits[i] / temperature);
-            if (scaled[i] > max) max = scaled[i];
+            float v = (float) (logits[i] / temperature);
+            if (filled < kk) {
+                topId[filled] = i;
+                topVal[filled] = v;
+                if (v < minVal) { minVal = v; minPos = filled; }
+                filled++;
+            } else if (v > minVal) {
+                topId[minPos] = i;
+                topVal[minPos] = v;
+                minVal = Float.MAX_VALUE;
+                for (int j = 0; j < kk; j++)
+                    if (topVal[j] < minVal) { minVal = topVal[j]; minPos = j; }
+            }
         }
-        // limiar top-k por seleção parcial simples (vocab pequeno)
-        float[] copy = scaled.clone();
-        java.util.Arrays.sort(copy);
-        float kth = copy[Math.max(0, n - k)];
+        float max = -Float.MAX_VALUE;
+        for (int j = 0; j < kk; j++) if (topVal[j] > max) max = topVal[j];
         double sum = 0;
-        double[] p = new double[n];
-        for (int i = 0; i < n; i++) {
-            if (scaled[i] < kth) continue;
-            p[i] = Math.exp(scaled[i] - max);
-            sum += p[i];
+        double[] p = new double[kk];
+        for (int j = 0; j < kk; j++) {
+            p[j] = Math.exp(topVal[j] - max);
+            sum += p[j];
         }
         double draw = rng.nextDouble() * sum;
-        for (int i = 0; i < n; i++) {
-            draw -= p[i];
-            if (draw <= 0) return i;
+        for (int j = 0; j < kk; j++) {
+            draw -= p[j];
+            if (draw <= 0) return topId[j];
         }
-        return n - 1;
+        return topId[kk - 1];
     }
 
     static String join(List<String> toks) {

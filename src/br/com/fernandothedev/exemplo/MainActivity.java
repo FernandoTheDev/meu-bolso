@@ -2181,7 +2181,7 @@ public class MainActivity extends Activity {
         setContentView(shell);
         // carrega os modelos locais fora da thread principal (classificador + GRU)
         new Thread(new Runnable() {
-            public void run() { brain(); generative(); biboIntents(); }
+            public void run() { brain(); generative(); biboIntents(); unified(); }
         }).start();
         shell.requestApplyInsets();
         shellReady = true;
@@ -6225,6 +6225,10 @@ public class MainActivity extends Activity {
     AssistantBrain brain;
     GenerativeBrain generativeBrain;
     BiboIntentEngine biboIntents;
+    BiboUnified unifiedBrain;
+    BiboPrototypes prototypes;
+    String prototypesProfileId = null;
+    BiboFrame.Frame lastFrame = null;
     IntentKind lastIntent = null;
     String lastIntentName = ""; // nome bruto só p/ expansão/rótulo
     AssistantBrain.Entities lastEntities = null;
@@ -6262,6 +6266,34 @@ public class MainActivity extends Activity {
         return biboIntents;
     }
 
+    /** 1.9.0: classificador unificado (269 intenções + fora de domínio). */
+    BiboUnified unified() {
+        if (unifiedBrain == null) unifiedBrain = new BiboUnified(getAssets());
+        return unifiedBrain;
+    }
+
+    /** Protótipos pessoais isolados por perfil, reversíveis no Perfil. */
+    BiboPrototypes prototypes() {
+        String pid = activeProfile().id;
+        if (prototypes == null || !pid.equals(prototypesProfileId)) {
+            prototypes = new BiboPrototypes();
+            prototypes.restore(prefs.getString("bibo_prototypes_" + pid, ""));
+            prototypesProfileId = pid;
+        }
+        return prototypes;
+    }
+
+    void learnPrototype(String text, String intentName, String origin) {
+        try {
+            BiboUnified u = unified();
+            if (!u.loaded || intentName == null || intentName.isEmpty()) return;
+            prototypes().learn(intentName, u.embed(text), origin,
+                    System.currentTimeMillis());
+            prefs.edit().putString("bibo_prototypes_" + activeProfile().id,
+                    prototypes().serialize()).apply();
+        } catch (Exception ignored) { }
+    }
+
     /**
      * 1.5.0: segundo cérebro de intenções do Bibo. Só responde quando a
      * classificação nova está confiante e com margem, para nunca roubar
@@ -6270,15 +6302,49 @@ public class MainActivity extends Activity {
      */
     String expansionAnswer(String q, String norm) {
         BiboIntentEngine.Intent hit = biboIntents().classify(q);
-        // gate recalibrado na auditoria: score cru do Complement NB
-        // pune paráfrase (certo com score negativo) e premia palavra
-        // gatilho fora de escopo. Aceita template forte com cobertura
-        // mínima ou margem larga com cobertura alta.
-        boolean strongTemplate = hit != null && hit.score >= 1.2
-                && hit.margin >= 0.35 && hit.coverage >= 0.34;
-        boolean wideMargin = hit != null && hit.margin >= 3.0
-                && hit.coverage >= 0.5;
-        if (!strongTemplate && !wideMargin) return null;
+        // 1.9.0: arbitragem conjunta calibrada. O classificador
+        // unificado enxerga todas as intenções no mesmo espaço e
+        // decide; o segundo cérebro só responde com concordância ou
+        // evidência forte, nunca mais por ordem de execução. Scores
+        // de modelos diferentes não são comparados sem calibração:
+        // o unificado fala em probabilidade calibrada, o motor antigo
+        // em score/margem/cobertura/evidência positiva.
+        BiboUnified.Result uni = null;
+        try {
+            if (unified().loaded) uni = unified().classify(q);
+        } catch (Exception ignored) { }
+        if (uni != null && uni.embedding != null) {
+            double boost = prototypes().boostFor(uni.intent, uni.embedding);
+            if (boost > 0) uni.probability =
+                    Math.min(0.99, uni.probability + boost);
+        }
+        if (uni != null && uni.outOfDomain && uni.probability >= 0.55)
+            return null; // fora de domínio: não rouba rota
+        // Medido no dev: rota arbitrada com veto dos cérebros antigos
+        // (89,6%) fica abaixo do unificado sozinho (93,9%). Com
+        // probabilidade calibrada >= 0,55 o unificado é a decisão;
+        // intenção histórica volta para o handler antigo, que ainda
+        // pode discordar se estiver mais confiante que ele.
+        if (uni != null && uni.probability >= 0.55) {
+            BiboIntentEngine.Intent chosen = biboIntents().byName(uni.intent);
+            if (chosen == null) return null;
+            hit = chosen;
+        } else {
+            boolean agree = uni != null && hit != null
+                    && uni.intent.equals(hit.name);
+            boolean strongTemplate = hit != null && hit.score >= 1.2
+                    && hit.margin >= 0.35 && hit.coverage >= 0.34;
+            // wideMargin corrigido: margem larga com score negativo e
+            // sem evidência positiva não aceita mais (era o roubo).
+            boolean wideMargin = hit != null && hit.margin >= 3.0
+                    && hit.coverage >= 0.5 && hit.positiveRatio >= 0.34;
+            boolean calibratedAgree = agree && uni.probability >= 0.30;
+            if (!strongTemplate && !wideMargin && !calibratedAgree)
+                return null;
+            if (uni != null && hit != null && !agree
+                    && uni.probability >= 0.35)
+                return null; // discordância moderada: não chutar
+        }
         // 1.7.0: recorte do Pix só quando a pessoa fala Pix. Sem a
         // palavra, "quanto entrou/saiu" é o fluxo do mês inteiro.
         if ((hit.powerKey == PowerKey.PIX_ENTRADA
@@ -8809,6 +8875,7 @@ public class MainActivity extends Activity {
                 pendingClarifyQuestion = null;
                 brain().learnPersonal(original, chosen);
                 savePersonalLearning();
+                learnPrototype(original, chosen.key, "clarificacao");
                 forcedIntent = chosen;
                 String ans = assistantAnswerInner(original);
                 forcedIntent = null;
@@ -8830,6 +8897,7 @@ public class MainActivity extends Activity {
             if (corrected != null) {
                 brain().learnPersonal(lastQuestion, corrected);
                 savePersonalLearning();
+                learnPrototype(lastQuestion, corrected.key, "correcao");
                 forcedIntent = corrected;
                 String ans = assistantAnswerInner(q);
                 forcedIntent = null;
@@ -8842,6 +8910,9 @@ public class MainActivity extends Activity {
                 || norm.equals("era isso")) && lastQuestion != null && lastIntent != null) {
             brain().learnPersonal(lastQuestion, lastIntent);
             savePersonalLearning();
+            learnPrototype(lastQuestion,
+                    lastIntentName.isEmpty() ? lastIntent.key : lastIntentName,
+                    "confirmacao");
             String ans = pick("Boa, registrei aqui no aparelho pra acertar mais fácil da próxima.",
                     "Perfeito, aprendi com essa. Quer ver mais algum número?");
             lastQuestion = q;
@@ -8852,6 +8923,20 @@ public class MainActivity extends Activity {
         // conector, verbo implícito e ambiguidade que pergunta em vez
         // de ignorar valor. Diálogo de plano em curso não é roubado.
         if (!inMultiIntent && !inInformal && dialogueStage == DialogueStage.NONE) {
+            // 1.9.0: desejo/hipótese não é lançamento ("estava
+            // pensando em gastar 200" != "gastei 200").
+            BiboFrame.Frame frame = BiboFrame.build(q, "", 0);
+            lastFrame = frame;
+            if (frame.modality == BiboFrame.Modality.DESEJO
+                    && frame.direction == BiboFrame.Direction.SAIDA
+                    && q.matches(".*\\d.*")) {
+                String ans = "Entendi como ideia, não lancei nada. "
+                        + "Se quiser, eu simulo o impacto antes de tu "
+                        + "decidir — é só pedir **simula** com o valor.";
+                lastQuestion = q;
+                lastAssistantAnswer = ans;
+                return ans;
+            }
             String follow = informalClarificationFollowUp(q, norm);
             if (follow != null) return follow;
             InformalFinance.Result informal = InformalFinance.parse(q);
@@ -9033,6 +9118,10 @@ public class MainActivity extends Activity {
         try {
             String gen = generative().generate(topic, null, seed);
             if (gen == null) return answer;
+            // verificador de fatos: trecho gerado sem fato autorizado
+            // (nenhum número) ou é descartado inteiro.
+            if (!BiboFactCheck.generatedTextIsGrounded(gen, null, null))
+                return answer;
             String genNorm = AssistantBrain.normalize(gen);
             if (AssistantBrain.normalize(answer).contains(
                     genNorm.substring(0, Math.min(30, genNorm.length())))) return answer;
@@ -9052,6 +9141,23 @@ public class MainActivity extends Activity {
         for (FixedCost fc : fixedCosts) fNames.add(fc.name);
         AssistantBrain.Entities e = b.extract(q, pNames, bNames, fNames);
         AssistantBrain.Result r = b.classify(q);
+        // 1.9.0: paráfrase que o cérebro antigo não reconhece pode ser
+        // resgatada pelo unificado quando ele está confiante e a
+        // intenção é das históricas (handler existente).
+        if (forcedIntent == null) {
+            try {
+                BiboUnified.Result uni = unified().classify(q);
+                IntentKind kind = IntentKind.fromKey(uni.intent);
+                // decisão unificada: probabilidade calibrada alta
+                // vence o cérebro antigo (medido no dev: veto dele
+                // derrubava a rota abaixo do unificado sozinho).
+                if (kind != IntentKind.UNKNOWN && uni.probability >= 0.55
+                        && !uni.outOfDomain) {
+                    r.setIntent(kind, uni.intent);
+                    r.confidence = uni.probability;
+                }
+            } catch (Exception ignored) { }
+        }
         if (forcedIntent != null) {
             r.intent = forcedIntent;
             r.intentName = forcedIntent.key;
@@ -11164,6 +11270,9 @@ public class MainActivity extends Activity {
                             public void run() {
                                 brain().resetPersonal();
                                 savePersonalLearning();
+                                prototypes().clear();
+                                prefs.edit().remove("bibo_prototypes_"
+                                        + activeProfile().id).apply();
                                 snack("Aprendizado pessoal resetado");
                                 dirty.add(TabKind.PROFILE);
                                 refreshVisible();

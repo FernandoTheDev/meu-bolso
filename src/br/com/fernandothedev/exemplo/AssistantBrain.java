@@ -134,17 +134,48 @@ public class AssistantBrain {
         for (String[] pair : syn) SYNONYMS.put(pair[0], pair[1]);
     }
 
+    // 1.9.0: conceitos que a normalização antiga apagava. Eles entram
+    // em representação dupla (token próprio + categoria), preservando
+    // a distinção sem perder a feature que o modelo antigo aprendeu:
+    // padaria != supermercado, reserva != poupanca != objetivo,
+    // luz != internet, restaurante != delivery.
+    static final java.util.Set<String> PRESERVE_TOKEN =
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+                    "padaria", "supermercado", "almoco", "janta", "restaurante",
+                    "delivery", "feira", "reserva", "poupanca", "objetivo",
+                    "cofrinho", "luz", "agua", "internet", "telefone",
+                    "assinatura", "gasolina", "uber", "onibus", "aluguel",
+                    "condominio", "farmacia", "remedio", "academia"));
+
     public static String normalize(String s) {
         if (s == null) return "";
         String n = Normalizer.normalize(s.toLowerCase(new Locale("pt", "BR")),
                 Normalizer.Form.NFD);
         n = MARKS_PATTERN.matcher(n).replaceAll("");
         n = NON_ALNUM_PATTERN.matcher(n).replaceAll(" ");
+        String[] toks = SPACES_PATTERN.split(n.trim());
         StringBuilder sb = new StringBuilder();
-        for (String tok : SPACES_PATTERN.split(n.trim())) {
+        for (int i = 0; i < toks.length; i++) {
+            String tok = toks[i];
             if (tok.isEmpty()) continue;
+            // "fala" só é saudação sozinho ou chamando o Bibo; como
+            // verbo ("me fala meu saldo") ele fica verbo.
+            if (tok.equals("fala")) {
+                boolean greeting = toks.length == 1
+                        || (i + 1 < toks.length && (toks[i + 1].equals("bolso")
+                                || toks[i + 1].equals("ai")
+                                || toks[i + 1].equals("tu")));
+                sb.append(greeting ? "oi" : "fala").append(' ');
+                continue;
+            }
             String syn = SYNONYMS.get(tok);
-            sb.append(stem(syn != null ? syn : tok)).append(' ');
+            if (syn != null && PRESERVE_TOKEN.contains(tok)
+                    && !syn.equals(tok)) {
+                sb.append(stem(tok)).append(' ')
+                        .append(stem(syn)).append(' ');
+            } else {
+                sb.append(stem(syn != null ? syn : tok)).append(' ');
+            }
         }
         return sb.toString().trim();
     }

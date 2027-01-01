@@ -128,6 +128,24 @@ public class BiboIntentEngine {
 
     public int intentCount() { return defs.size(); }
 
+    /** Definição por nome (arbitragem unificada escolhe, motor responde). */
+    public Intent byName(String name) {
+        if (!loaded || name == null) return null;
+        for (Def d : defs) {
+            if (!d.name.equals(name)) continue;
+            Intent r = new Intent();
+            r.name = d.name;
+            r.handler = d.handler;
+            r.handlerKind = d.handlerKind;
+            r.powerKey = d.powerKey;
+            r.calcKey = d.calcKey;
+            r.label = d.label;
+            r.answer = d.answer;
+            return r;
+        }
+        return null;
+    }
+
     static List<String> features(String norm) {
         List<String> out = new ArrayList<String>();
         if (norm == null || norm.isEmpty()) return out;

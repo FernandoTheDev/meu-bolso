@@ -25,6 +25,22 @@ import java.util.regex.Pattern;
  */
 public class InformalFinance {
 
+    // 1.9.0: regex pré-compiladas com cache limitado. O parser
+    // compilava dezenas de padrões por frase; padrão é imutável e
+    // thread-safe, matcher continua novo por uso.
+    private static final java.util.Map<String, Pattern> PATTERN_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<String, Pattern>();
+
+    static Pattern pattern(String regex) {
+        Pattern p = PATTERN_CACHE.get(regex);
+        if (p == null) {
+            if (PATTERN_CACHE.size() > 512) PATTERN_CACHE.clear();
+            p = Pattern.compile(regex);
+            PATTERN_CACHE.put(regex, p);
+        }
+        return p;
+    }
+
     public static class Action {
         public ActionType type = ActionType.EXPENSE;
         public boolean income = false;
@@ -153,7 +169,7 @@ public class InformalFinance {
     public static String expandAbbreviations(String s) {
         if (s == null) return "";
         StringBuilder out = new StringBuilder();
-        Matcher m = Pattern.compile("[A-Za-zÀ-ÿ]+|[^A-Za-zÀ-ÿ]+").matcher(s);
+        Matcher m = pattern("[A-Za-zÀ-ÿ]+|[^A-Za-zÀ-ÿ]+").matcher(s);
         while (m.find()) {
             String tok = m.group();
             String key = strip(tok.toLowerCase(new Locale("pt", "BR")));
@@ -286,7 +302,7 @@ public class InformalFinance {
 
     static List<MoneyHit> moneyHits(String text) {
         List<MoneyHit> out = new ArrayList<MoneyHit>();
-        Pattern p = Pattern.compile(
+        Pattern p = pattern(
             "(r\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?"
             + "|\\d+\\.\\d{2}(?!\\d)|\\d+(?:,\\d{1,2})?)"
             + "\\s*(milhoes|milhao|mil|k|reais|real|conto|contos|pila)?\\b");
@@ -342,7 +358,7 @@ public class InformalFinance {
                     + "|duzentos|trezentos|quatrocentos|quinhentos|seiscentos"
                     + "|setecentos|oitocentos|novecentos)";
             // "mil e meio" = 1500; "dois mil e meio" = 2500
-            Matcher mm = Pattern.compile(
+            Matcher mm = pattern(
                     "\\b(?:" + word + "\\s+)?mil\\s+e\\s+meio\\b")
                     .matcher(text);
             while (mm.find()) {
@@ -353,7 +369,7 @@ public class InformalFinance {
                 out.add(h);
             }
             // "dois milhoes", "tres mil", "dois mil e quinhentos"
-            mm = Pattern.compile(
+            mm = pattern(
                     "\\b" + word + "\\s+(milhoes|milhao|mil)\\b"
                     + "(?:\\s+e\\s+" + word + ")?").matcher(text);
             while (mm.find()) {
@@ -371,7 +387,7 @@ public class InformalFinance {
                 out.add(h);
             }
             // "vinte e cinco e cinquenta" = 25,50 (reais e centavos)
-            mm = Pattern.compile(
+            mm = pattern(
                     "\\b(vinte|trinta|quarenta|cinquenta|sessenta|setenta"
                     + "|oitenta|noventa)\\s+e\\s+"
                     + "(um|dois|tres|quatro|cinco|seis|sete|oito|nove)"
@@ -386,7 +402,7 @@ public class InformalFinance {
             }
         }
         if (out.isEmpty()) {
-            Matcher wm = Pattern.compile(
+            Matcher wm = pattern(
                 "\\b(cem|cento|duzentos|trezentos|quatrocentos|quinhentos|seiscentos|setecentos|oitocentos|novecentos|cinquenta|quarenta|trinta|vinte|dez)\\b"
                 + "(\\s+e\\s+(cinco|dez|quinze|vinte|trinta|quarenta|cinquenta))?").matcher(text);
             Map<String, Long> words = new HashMap<String, Long>();
@@ -420,7 +436,7 @@ public class InformalFinance {
         for (int r = 0; r < rows.length; r++) {
             out[r] = new Pattern[Math.max(0, rows[r].length - from)];
             for (int i = from; i < rows[r].length; i++) {
-                out[r][i - from] = Pattern.compile(
+                out[r][i - from] = pattern(
                         "\\b" + Pattern.quote(rows[r][i]) + "\\b");
             }
         }
@@ -512,11 +528,11 @@ public class InformalFinance {
         // entidade numérica, não calculadora: só desvia quando é
         // pergunta/cálculo sem verbo financeiro no passado.
         if ((t.contains("%") || t.contains("por cento"))
-                && !Pattern.compile("\\b(gastei|recebi|paguei|ganhei|comprei|guardei|devolvi)\\b")
+                && !pattern("\\b(gastei|recebi|paguei|ganhei|comprei|guardei|devolvi)\\b")
                         .matcher(t).find()) return true;
-        if (Pattern.compile("\\b(posso|consigo|da para|vale a pena)\\b.*\\b(gastar|comprar|pagar)\\b").matcher(t).find()) return true;
-        if (Pattern.compile("\\b(vou|vai|quero|preciso|pretendo)\\b.*\\b(pagar|gastar|comprar|receber|guardar|viajar)\\b").matcher(t).find()
-                && !Pattern.compile("\\b(gastei|recebi|paguei|ganhei|comprei)\\b").matcher(t).find()) return true;
+        if (pattern("\\b(posso|consigo|da para|vale a pena)\\b.*\\b(gastar|comprar|pagar)\\b").matcher(t).find()) return true;
+        if (pattern("\\b(vou|vai|quero|preciso|pretendo)\\b.*\\b(pagar|gastar|comprar|receber|guardar|viajar)\\b").matcher(t).find()
+                && !pattern("\\b(gastei|recebi|paguei|ganhei|comprei)\\b").matcher(t).find()) return true;
         // negação NÃO é bypass da mensagem inteira: "não gastei 50,
         // gastei 30" suprime só o 50 (ver cláusulas de supressão).
         if (t.contains("quanto custa") || t.contains("qual o preco")) return true;
@@ -528,7 +544,7 @@ public class InformalFinance {
     static List<Span> questionSpans(String t) {
         List<Span> spans = new ArrayList<Span>();
         // pergunta invertida: "sobrou quanto", "deu quanto", "ficou quanto"
-        Matcher inv = Pattern.compile(
+        Matcher inv = pattern(
             "\\b(sobrou|restou|ficou|deu|entrou|saiu)\\s+quanto\\b").matcher(t);
         while (inv.find()) {
             Span s = new Span(); s.start = inv.start(); s.end = inv.end();
@@ -536,7 +552,7 @@ public class InformalFinance {
             if (inv.group(1).equals("deu") || inv.group(1).equals("ficou")) s.text = "quanto sobrou";
             spans.add(s);
         }
-        Matcher m = Pattern.compile(
+        Matcher m = pattern(
             "\\b(quanto|quantos|quantas|qual|quais|quem|onde|como|porque|quando)\\b").matcher(t);
         while (m.find()) {
             boolean inside = false;
@@ -545,7 +561,7 @@ public class InformalFinance {
             int end = t.length();
             // a pergunta termina onde começa outra ação clara depois dela,
             // mas verbo dentro da própria pergunta ("quanto gastei") fica.
-            Matcher next = Pattern.compile(
+            Matcher next = pattern(
                 "\\b(depois que|depois|ai)\\s+(recebi|paguei|gastei|ganhei|comprei|guardei)\\b"
                 + "|\\b(recebi|paguei|gastei|ganhei|comprei|guardei)\\s+(r\\$\\s*)?\\d").matcher(t);
             next.region(m.end(), t.length());
@@ -686,7 +702,7 @@ public class InformalFinance {
         // por célula (que tornava a DP O(n x m x comprimento)).
         int n = monies.size(), m = cats.size();
         List<Span> tokens = new ArrayList<Span>();
-        Matcher tm = Pattern.compile("\\S+").matcher(text);
+        Matcher tm = pattern("\\S+").matcher(text);
         while (tm.find()) {
             Span sp = new Span();
             sp.start = tm.start(); sp.end = tm.end(); sp.text = tm.group();
@@ -830,7 +846,7 @@ public class InformalFinance {
         List<TimeHit> out = new ArrayList<TimeHit>();
         String months = "(janeiro|fevereiro|marco|abril|maio|junho|julho|"
                 + "agosto|setembro|outubro|novembro|dezembro)";
-        Matcher m = Pattern.compile(
+        Matcher m = pattern(
                 "\\b(\\d{1,2})/(\\d{1,2})(?:/(\\d{2,4}))?\\b").matcher(text);
         while (m.find()) {
             int d = Integer.parseInt(m.group(1));
@@ -847,7 +863,7 @@ public class InformalFinance {
             h.invalid = FinanceTime.resolveYearMonth(d, mo, yr, nowMs) == null;
             out.add(h);
         }
-        m = Pattern.compile("\\bdia\\s+(\\d{1,2})(?:\\s+de\\s+" + months
+        m = pattern("\\bdia\\s+(\\d{1,2})(?:\\s+de\\s+" + months
                 + ")?(?:\\s+de\\s+(\\d{4}))?\\b").matcher(text);
         while (m.find()) {
             int d = Integer.parseInt(m.group(1));
@@ -864,7 +880,7 @@ public class InformalFinance {
                     h.explicitYear, nowMs) == null;
             out.add(h);
         }
-        m = Pattern.compile("\\b(\\d{1,2})\\s+de\\s+" + months
+        m = pattern("\\b(\\d{1,2})\\s+de\\s+" + months
                 + "(?:\\s+de\\s+(\\d{4}))?\\b").matcher(text);
         while (m.find()) {
             int d = Integer.parseInt(m.group(1));
@@ -907,7 +923,7 @@ public class InformalFinance {
             {"amanha", "1"}
         };
         for (String[] row : relative) {
-            Matcher m = Pattern.compile("\\b" + row[0] + "\\b").matcher(text);
+            Matcher m = pattern("\\b" + row[0] + "\\b").matcher(text);
             while (m.find()) {
                 if (overlapsAny(out, m.start(), m.end())) continue;
                 TimeHit h = new TimeHit();
@@ -919,7 +935,7 @@ public class InformalFinance {
                 out.add(h);
             }
         }
-        Matcher m = Pattern.compile(
+        Matcher m = pattern(
                 "\\b(?:ha|faz)\\s+(\\d{1,3})\\s+dias\\b|\\b(\\d{1,3})\\s+dias\\s+atras\\b")
                 .matcher(text);
         while (m.find()) {
@@ -935,7 +951,7 @@ public class InformalFinance {
         String[] dayNames = {"domingo", "segunda", "terca", "quarta",
                 "quinta", "sexta", "sabado"};
         String days = "(domingo|segunda|terca|quarta|quinta|sexta|sabado)";
-        m = Pattern.compile("\\b(proxima|proximo)\\s+" + days
+        m = pattern("\\b(proxima|proximo)\\s+" + days
                 + "(?:\\s+feira)?\\b").matcher(text);
         while (m.find()) {
             if (overlapsAny(out, m.start(), m.end())) continue;
@@ -949,7 +965,7 @@ public class InformalFinance {
             h.hasDayOffset = true;
             out.add(h);
         }
-        m = Pattern.compile("\\b(?:(nesta|nessa)\\s+)?" + days
+        m = pattern("\\b(?:(nesta|nessa)\\s+)?" + days
                 + "(?:\\s+feira)?(?:\\s+(passada|passado|que\\s+vem))?\\b")
                 .matcher(text);
         while (m.find()) {
@@ -994,7 +1010,7 @@ public class InformalFinance {
             {"esse ano", PeriodKind.ANO},
         };
         for (Object[] row : periods) {
-            Matcher pm = Pattern.compile("\\b" + row[0] + "\\b").matcher(text);
+            Matcher pm = pattern("\\b" + row[0] + "\\b").matcher(text);
             while (pm.find()) {
                 if (overlapsAny(out, pm.start(), pm.end())) continue;
                 TimeHit h = new TimeHit();
@@ -1004,7 +1020,7 @@ public class InformalFinance {
             }
         }
         // mês nomeado sem dia: "em dezembro gastei 500"
-        m = Pattern.compile("\\bem\\s+(janeiro|fevereiro|marco|abril|maio|"
+        m = pattern("\\bem\\s+(janeiro|fevereiro|marco|abril|maio|"
                 + "junho|julho|agosto|setembro|outubro|novembro|dezembro)\\b")
                 .matcher(text);
         while (m.find()) {
@@ -1064,7 +1080,7 @@ public class InformalFinance {
         }
         // fronteiras entre ações vizinhas
         List<Span> tokens = new ArrayList<Span>();
-        Matcher tm = Pattern.compile("\\S+").matcher(text);
+        Matcher tm = pattern("\\S+").matcher(text);
         while (tm.find()) {
             Span sp = new Span();
             sp.start = tm.start(); sp.end = tm.end(); sp.text = tm.group();
@@ -1332,7 +1348,7 @@ public class InformalFinance {
         };
         List<Clause> raw = new ArrayList<Clause>();
         for (Object[] row : patterns) {
-            Matcher m = Pattern.compile((String) row[1]).matcher(text);
+            Matcher m = pattern((String) row[1]).matcher(text);
             while (m.find()) {
                 Clause c = new Clause();
                 c.kind = (Integer) row[0];
@@ -1345,7 +1361,7 @@ public class InformalFinance {
         });
         // tokens com posição, para fechar o escopo de cada cláusula
         List<Span> tokens = new ArrayList<Span>();
-        Matcher tm = Pattern.compile("\\S+").matcher(text);
+        Matcher tm = pattern("\\S+").matcher(text);
         while (tm.find()) {
             Span s = new Span();
             s.start = tm.start(); s.end = tm.end(); s.text = tm.group();
@@ -1424,7 +1440,7 @@ public class InformalFinance {
      * pergunta, e fica para o statedBalance.
      */
     static Span saldoPhraseSpan(String actionText) {
-        Matcher m = Pattern.compile(
+        Matcher m = pattern(
                 "\\b(meu saldo|saldo disponivel|saldo atual|valor disponivel|quanto tenho disponivel)\\b")
                 .matcher(actionText);
         if (!m.find()) return null;
@@ -1493,14 +1509,14 @@ public class InformalFinance {
         String t = text;
         // fração de valor citado: "metade da dívida de 1000",
         // "30% de 1500" — o valor citado escala, não entra inteiro
-        Matcher fm = Pattern.compile(
+        Matcher fm = pattern(
                 "\\bmetade\\s+(?:da|do|de)\\b[^0-9]{0,24}"
                 + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)")
                 .matcher(t);
         if (fm.find()) {
             scan.scaleNum = 1; scan.scaleDen = 2; scan.scalePos = fm.start();
         } else {
-            fm = Pattern.compile(
+            fm = pattern(
                     "\\b(\\d{1,3})\\s*%\\s+(?:de|da|do)\\s+"
                     + "(?:r\\$\\s*)?"
                     + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)")
@@ -1508,21 +1524,21 @@ public class InformalFinance {
             if (fm.find()) {
                 scan.scaleNum = Integer.parseInt(fm.group(1));
                 scan.scaleDen = 100; scan.scalePos = fm.start();
-            } else if (Pattern.compile("\\d\\s*%").matcher(t).find()
-                    && Pattern.compile("\\b(gastei|paguei|recebi|ganhei|comprei|guardei)\\b")
+            } else if (pattern("\\d\\s*%").matcher(t).find()
+                    && pattern("\\b(gastei|paguei|recebi|ganhei|comprei|guardei)\\b")
                             .matcher(t).find()) {
                 // "gastei 30% do que recebi": sem base, pergunta
                 scan.percentNoBase = true;
             }
         }
         // "50 dos 200 que tinha": o segundo é contexto de saldo
-        fm = Pattern.compile(
+        fm = pattern(
                 "\\b(?:dos|das)\\s+(?:r\\$\\s*)?"
                 + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)"
                 + "\\s+que\\s+(?:tinha|tenho|restou|sobrou)\\b").matcher(t);
         while (fm.find()) t = maskRange(t, fm.start(1), fm.end(1));
         // "2 camisetas de 30 cada": quantidade vezes preço unitário
-        fm = Pattern.compile(
+        fm = pattern(
                 "\\b(\\d{1,3})\\s+[a-z]{3,}s?\\s+de\\s+(?:r\\$\\s*)?"
                 + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)"
                 + "\\s+cada\\b").matcher(t);
@@ -1530,14 +1546,14 @@ public class InformalFinance {
             scan.eachQty = Integer.parseInt(fm.group(1));
             scan.eachCents = parseMoneyToken(fm.group(2));
         }
-        if (Pattern.compile("\\b0(?:,00)?\\b").matcher(t).find()
-                && Pattern.compile("\\b(gastei|paguei|recebi|ganhei|comprei)\\b")
+        if (pattern("\\b0(?:,00)?\\b").matcher(t).find()
+                && pattern("\\b(gastei|paguei|recebi|ganhei|comprei)\\b")
                         .matcher(t).find()) {
             scan.zeroValue = true;
         }
         // seleção posicional: "esquece o primeiro", "cancela só o
         // último", "tudo menos aluguel", "já lancei o primeiro"
-        fm = Pattern.compile(
+        fm = pattern(
                 "\\b(?:esquece|cancela|apaga|remove|desconsidera)\\s+"
                 + "(?:so\\s+)?(?:o\\s+|a\\s+)?"
                 + "(primeiro|primeira|segundo|segunda|terceiro|terceira|ultimo|ultima)\\b")
@@ -1549,7 +1565,7 @@ public class InformalFinance {
                     : w.startsWith("terceir") ? 2 : -1;
             t = maskRange(t, fm.start(), fm.end());
         }
-        fm = Pattern.compile("\\btudo\\s+menos\\s+(?:o\\s+|a\\s+)?([a-z ]{3,24})")
+        fm = pattern("\\btudo\\s+menos\\s+(?:o\\s+|a\\s+)?([a-z ]{3,24})")
                 .matcher(t);
         if (fm.find()) {
             List<CatHit> exceptCats = categoryHits(fm.group(1));
@@ -1559,26 +1575,26 @@ public class InformalFinance {
             }
             t = maskRange(t, fm.start(), fm.end());
         }
-        if (Pattern.compile("\\bja\\s+(?:lancei|registrei|anotei)\\s+o\\s+primeiro\\b")
+        if (pattern("\\bja\\s+(?:lancei|registrei|anotei)\\s+o\\s+primeiro\\b")
                 .matcher(t).find()) {
             scan.alreadyFirst = true;
         }
         // horário, porcentagem, prazo
-        Matcher m = Pattern.compile(
+        Matcher m = pattern(
                 "\\b\\d{1,2}:\\d{2}\\b|\\b\\d+(?:,\\d+)?\\s*(?:%|por\\s+cento)\\b"
                 + "|\\b\\d+\\s+(?:dias|meses|anos|semanas|horas|minutos)\\b")
                 .matcher(t);
         while (m.find()) t = maskRange(t, m.start(), m.end());
         // identificador: código/pedido/protocolo/número + dígitos,
         // sequência longa de dígitos sem moeda (telefone, id)
-        m = Pattern.compile(
+        m = pattern(
                 "\\b(?:codigo|pedido|protocolo|numero|nro|id|cpf|telefone|celular)"
                 + "\\s*(?:n\\s*)?(\\d[\\d.\\-]*)").matcher(t);
         while (m.find()) t = maskRange(t, m.start(1), m.end(1));
-        m = Pattern.compile("(?<!r\\$\\s)(?<!\\d)\\d{8,}(?!\\d)").matcher(t);
+        m = pattern("(?<!r\\$\\s)(?<!\\d)\\d{8,}(?!\\d)").matcher(t);
         while (m.find()) t = maskRange(t, m.start(), m.end());
         // parcelas: "3 parcelas de 50", "3 vezes de 50"
-        m = Pattern.compile(
+        m = pattern(
                 "\\b(\\d{1,2})\\s*(?:parcelas|vezes)\\s+de\\s+(?:r\\$\\s*)?"
                 + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)")
                 .matcher(t);
@@ -1589,7 +1605,7 @@ public class InformalFinance {
             t = maskRange(t, m.start(1), m.end(1));
         } else {
             // "parcelei 600 em 3 vezes", "dividi 900 em 3x"
-            m = Pattern.compile(
+            m = pattern(
                     "\\b(?:parcelei|parcelado|dividi|dividido)\\b[^0-9]{0,12}"
                     + "(?:r\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)"
                     + "\\s+em\\s+(\\d{1,2})\\s*(?:vezes|x|parcelas)?\\b")
@@ -1606,7 +1622,7 @@ public class InformalFinance {
         // quantidade: número + substantivo no plural que não é moeda
         // nem tempo ("2 cafés por 12", "50 com 2 camisetas",
         // "comprei 2 cafés 12 reais"). O dinheiro é o outro número.
-        m = Pattern.compile("\\b(\\d{1,3})\\s+([a-z]{3,}s)\\b").matcher(t);
+        m = pattern("\\b(\\d{1,3})\\s+([a-z]{3,}s)\\b").matcher(t);
         List<int[]> qty = new ArrayList<int[]>();
         while (m.find()) {
             String noun = m.group(2);
@@ -1621,7 +1637,7 @@ public class InformalFinance {
             qty.add(new int[]{m.start(1), m.end(1)});
         }
         int digitTokens = 0;
-        Matcher dt = Pattern.compile("\\d[\\d.,]*").matcher(t);
+        Matcher dt = pattern("\\d[\\d.,]*").matcher(t);
         while (dt.find()) digitTokens++;
         if (digitTokens > qty.size()) {
             for (int[] q : qty) t = maskRange(t, q[0], q[1]);
@@ -1629,7 +1645,7 @@ public class InformalFinance {
         // autocorreção de valor, em cadeia: "quer dizer 35",
         // "registra 100, não, 90, quer dizer 80" — o último vence,
         // os intermediários são nomeados como substituídos
-        m = Pattern.compile(
+        m = pattern(
                 "\\b(?:quer\\s+dizer|na\\s+verdade|corrigindo|retificando"
                 + "|corrige\\s+para|nao)\\s*,?\\s+(?:foi\\s+|e\\s+)?(?:r\\$\\s*)?"
                 + "(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:,\\d{1,2})?)")
@@ -1638,7 +1654,7 @@ public class InformalFinance {
         while (m.find()) {
             // "não" solto só é correção se já houve valor antes dele
             boolean bareNao = m.group().startsWith("nao");
-            if (bareNao && !Pattern.compile("\\d")
+            if (bareNao && !pattern("\\d")
                     .matcher(t.substring(0, m.start())).find()) continue;
             if (bareNao && scan.correctionCents < 0
                     && correctionSpans.isEmpty()) {
@@ -1666,7 +1682,7 @@ public class InformalFinance {
         for (int[] span : correctionSpans) t = maskRange(t, span[0], span[1]);
         scan.globalCancel = isGlobalCancel(t);
         // exclusividade: "só registra a farmácia", "registra só o mercado"
-        m = Pattern.compile(
+        m = pattern(
                 "\\b(?:so|somente|apenas)\\s+(?:registra|registre|lanca|lance"
                 + "|anota|adiciona|coloca)\\s+(?:a\\s+|o\\s+|as\\s+|os\\s+)?"
                 + "([a-z0-9 ]{3,30})"
@@ -1701,7 +1717,7 @@ public class InformalFinance {
      */
     /** Cancelamento global, detectado no texto sem máscara. */
     static boolean isGlobalCancel(String t) {
-        return Pattern.compile(
+        return pattern(
                 "\\bnao\\s+(?:registra|registre|registrar|lanca|lance|lancar"
                 + "|anota|anote|adiciona|adicione|coloca|coloque)\\s+"
                 + "(?:nada|nenhum|nenhuma|nenhum\\s+dos\\s+dois"
@@ -1711,7 +1727,7 @@ public class InformalFinance {
     }
 
     static boolean isSimulation(String t) {
-        return Pattern.compile(
+        return pattern(
                 "\\b(?:simula|simule|simulando|simulacao|hipoteticamente"
                 + "|supondo|imaginando\\s+que|finge\\s+que)\\b"
                 + "|\\b(?:se\\s+eu|caso\\s+eu|e\\s+se\\s+eu)\\s+"
@@ -1720,7 +1736,7 @@ public class InformalFinance {
     }
 
     static String maskSimulationMarkers(String t) {
-        Matcher m = Pattern.compile(
+        Matcher m = pattern(
                 "\\b(?:simula|simule|simulando|simulacao|hipoteticamente"
                 + "|supondo|imaginando\\s+que|finge\\s+que|se\\s+eu|caso\\s+eu"
                 + "|e\\s+se\\s+eu)\\b").matcher(t);
@@ -1825,7 +1841,7 @@ public class InformalFinance {
         // global é lido do texto de ação original
         if (isGlobalCancel(actionText)) scan.globalCancel = true;
         if (scan.cancelIndex == -2) {
-            Matcher sel = Pattern.compile(
+            Matcher sel = pattern(
                     "\\b(?:esquece|cancela|apaga|remove|desconsidera)\\s+"
                     + "(?:so\\s+)?(?:o\\s+|a\\s+)?"
                     + "(primeiro|primeira|segundo|segunda|terceiro|terceira|ultimo|ultima)\\b")
@@ -1837,7 +1853,7 @@ public class InformalFinance {
                         : w.startsWith("terceir") ? 2 : -1;
             }
         }
-        if (!scan.alreadyFirst && Pattern.compile(
+        if (!scan.alreadyFirst && pattern(
                 "\\bja\\s+(?:lancei|registrei|anotei)\\s+o\\s+primeiro\\b")
                 .matcher(actionText).find()) {
             scan.alreadyFirst = true;
@@ -1845,7 +1861,7 @@ public class InformalFinance {
         if (scan.globalCancel) r.cancelled = true;
 
         // saldo citado não é lançamento: "estou com 300 paguei 45"
-        Matcher balance = Pattern.compile(
+        Matcher balance = pattern(
             "\\b(estou com|estava com|tenho|saldo de|saldo e)\\s+(r\\$\\s*)?(\\d[\\d.,]*)")
             .matcher(masked2);
         List<MoneyHit> mainMonies = moneyHits(masked2);
@@ -2297,7 +2313,7 @@ public class InformalFinance {
                 a.setCategory(a.income ? "Salário/Freela" : "Outros");
                 a.description = a.income ? "Entrada pelo Bibo" : "Outros";
                 // pessoa citada: "recebi 500 da maria", "paguei 200 para o joao"
-                Matcher person = Pattern.compile(
+                Matcher person = pattern(
                     "\\b(?:da|do|de|para o|para a|para)\\s+([a-z]{3,})\\b")
                     .matcher(masked2.substring(money.end,
                             Math.min(masked2.length(), money.end + 28)));
