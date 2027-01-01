@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.9.0 (versionCode 43) — 2027-01-01
+- Evolução arquitetural do Bibo: um espaço de decisão só. As 65
+  intenções históricas e as 205 da expansão (269 nomes únicos +
+  fora de domínio) passam a ser decididas por um classificador
+  unificado treinado em CPU (linear hasheado tipo fastText,
+  palavra uni/bigrama + char 3-5 gramas, 8.192 buckets,
+  2.212.110 parâmetros, pesos INT8 por linha, asset de
+  2.250.748 bytes, formato próprio BIBU v3, probabilidade
+  calibrada por temperatura; venceu embedding médio e MLP nos
+  mesmos dados). Acaba o roubo de rota por ordem de execução:
+  "como tá meu saldo?" não vira duração e "posso gastar 200
+  reais por favor" não vira câmbio. `wideMargin` não aceita mais
+  score negativo sem evidência positiva.
+- Medido em dev independente (30.881 frases, moldes disjuntos do
+  treino, vazamento zero): rota 1.8.3 com 81,60% de acurácia e
+  macro-F1 0,8350; unificado 94,89% e 0,9505; rota arbitrada
+  94,74% e 0,9511. ECE 0,0073. Latência JVM do unificado p50
+  0,041 ms. Paráfrases livres escritas à mão (48): 35,4% na
+  1.8.3, 75,0% na rota 1.9.0. Fuzz metamórfico de 100 mil variantes:
+  estabilidade de intenção 98,60%.
+- Normalização leve que preserva significado (padaria,
+  supermercado, almoço, restaurante, delivery, poupança, reserva,
+  investimento e objetivo não colapsam; "me fala meu saldo" não
+  vira "me oi meu saldo"). A normalização antiga ganhou
+  representação dupla para os conceitos que ela apagava.
+- Frame semântico com modalidade (pergunta, relato, comando,
+  hipótese, desejo, correção, cancelamento), direção, negação e
+  confiança necessária por risco da ação. Desejo com valor
+  ("queria gastar 200") não propõe lançamento; oferece simulação.
+- Verificador de fatos: trecho gerado com valor fora dos fatos
+  autorizados é descartado; fato financeiro continua vindo só do
+  motor determinístico.
+- Aprendizado personalizado por protótipos estruturados, isolado
+  por perfil, só de correção confirmada, influência limitada,
+  editável e reversível no Perfil, sem backpropagation no
+  aparelho e sem aprender de resposta do próprio modelo.
+- Performance: GRU sem ordenar o vocabulário por token (seleção
+  parcial top-k e buffers reutilizados); parser informal com
+  cache de regex pré-compiladas.
+- Treino reproduzível em `training/bibo_v19/` (dados, seeds,
+  candidatos, baseline, bateria congelada com hash e limites
+  honestos no README da pasta). Sem dado pessoal no treino.
+- Testes: suítes existentes verdes mais `BiboUnifiedTest`
+  (25 verificações). Dezembro intacto.
+
 ## 1.8.3 (versionCode 42) — 2026-12-31
 - Correções de regressões da 1.8.2 encontradas em bateria
   independente. Associação temporal bidirecional: marcador depois
